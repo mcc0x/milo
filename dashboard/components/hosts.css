@@ -8,8 +8,10 @@
 .host-mark { display: grid; place-items: center; inline-size: 2.2rem; block-size: 2.2rem; border-radius: .65rem; background: #dfedfb; color: var(--blue); }
 .host-command { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .host-command code { padding: .45rem .65rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); font-size: .85rem; overflow-wrap: anywhere; }
-.host-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .1rem .9rem; margin: 0; padding: 0; border: 0; min-width: 0; }
+.host-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .1rem .9rem; margin: 0; padding: 0; border: 0; min-width: 0; }
 .host-choice { display: flex; align-items: center; gap: .6rem; min-height: 44px; padding-block: .2rem; cursor: pointer; }
+.hosts .choice-strip { flex-wrap: wrap; flex: 0 1 auto; }
+.hosts .choice-strip label { flex: 1 1 auto; }
 .host-choice input { flex: none; inline-size: 1.1rem; block-size: 1.1rem; accent-color: var(--blue); }
 .host-bundle { inline-size: 100%; min-block-size: 6rem; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); font: .78rem/1.45 var(--mono); resize: vertical; }
 #import-preview-button[aria-disabled="true"] { cursor: default; opacity: .56; }
