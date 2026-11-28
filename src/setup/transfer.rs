@@ -35,13 +35,19 @@ const VERSION: u32 = 1;
 const MAX_PROJECTS: usize = 16;
 const JOURNAL: &str = "settings-import-undo";
 const JOURNAL_HEADER: &str = "milo-settings-undo 2";
+/// A journal under one of these headers was written before an import or undo
+/// changed a file, and is replaced only once every file has its new image.
+const IMPORTING: &str = "milo-settings-importing 1";
+const UNDOING: &str = "milo-settings-undoing 1";
 const NOT_A_BUNDLE: &str = "This is not a Milo settings bundle. Export one with milo settings export.";
 const NEWER_BUNDLE: &str = "This bundle was written by a newer Milo. Update Milo on this host, then import it again.";
 pub(crate) const STALE: &str = "Settings on this host changed after the preview. Preview the import again.";
 const NOTHING_TO_UNDO: &str = "There is no import to take back on this host.";
 const CHANGED_SINCE_IMPORT: &str =
     "A setting was changed after the import, so the import was not taken back. Nothing was changed.";
-pub(crate) const HELP: &str = "Usage: milo settings export GROUPS [--scope global|worktree|all] [--output FILE]\n       milo settings import FILE [--map NAME=DIR]... [--apply]\n       milo settings undo\n\nCopy chosen pane settings to another host as a text file.\n\nGROUPS is a comma-separated choice of appearance, workflow, usage and layout, or all. --scope picks the global defaults, this worktree's own settings, or both (the default is global). The file goes to standard output unless --output names a new file.\n\nimport shows what FILE would change here and changes nothing; add --apply to make the changes. A project in the file is applied to a worktree here only when both start from the same commit, or when you name the worktree with --map NAME=DIR. FILE may be - for standard input.\n\nundo takes back the last import, unless a setting it changed has been changed again.\n\nA file never holds tokens, alert destinations, accounts, integration switches or state. Set those up on each host.";
+const UNREADABLE_RECORD: &str = "Milo's record of the last import could not be read. Nothing was changed.";
+const INTERRUPTED: &str = "Milo was stopped during the last import or undo. Undo the last import first, then import again. Nothing was changed.";
+pub(crate) const HELP: &str = "Usage: milo settings export GROUPS [--scope global|worktree|all] [--output FILE]\n       milo settings import FILE [--map NAME=DIR]... [--apply]\n       milo settings undo\n\nCopy chosen pane settings to another host as a text file.\n\nGROUPS is a comma-separated choice of appearance, workflow, usage and layout, or all. --scope picks the global defaults, this worktree's own settings, or both (the default is global). The file goes to standard output unless --output names a new file.\n\nimport shows what FILE would change here and changes nothing; add --apply to make the changes. A project in the file is applied to a worktree here only when both start from the same commit, or when you name the worktree with --map NAME=DIR. FILE may be - for standard input.\n\nundo takes back the last import, also one that Milo was stopped part way through, unless a setting it changed has been changed again.\n\nA file never holds tokens, alert destinations, accounts, integration switches or state. Set those up on each host.";
 
 /// A group of choices someone can pick to export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +245,10 @@ pub(crate) fn export(place: &Place<'_>, groups: &[Group], scopes: Scopes) -> Res
     }
     if scopes != Scopes::Global {
         let root = place.worktree.ok_or("Run this in a Git worktree to export that worktree's settings.")?;
+        // Panes ignore a layer that does not read whole, so none of it may travel.
+        Preferences::resolve_in(place.config, Some(root)).map_err(|error| {
+            format!("Nothing was exported, because Milo ignores this worktree's settings: {error}. Fix that file or run milo doctor.")
+        })?;
         let layer = preferences::read(&preferences::layer_file(place.config, Some(root)), BUNDLE_LIMIT as u64)
             .map_err(|_| "Could not read this worktree's preferences. Run milo doctor.".to_owned())?
             .unwrap_or_default();
@@ -657,34 +667,64 @@ fn plan_section(
     Ok((rows, unchanged))
 }
 
+fn image_field(image: Option<&Image>) -> String {
+    image.map_or_else(|| "-".to_owned(), |image| format!("{:o}:{}", image.mode, hex(&image.bytes)))
+}
+
+fn parse_image(field: &str) -> Option<Option<Image>> {
+    if field == "-" {
+        return Some(None);
+    }
+    let (mode, bytes) = field.split_once(':')?;
+    Some(Some(Image { bytes: unhex(bytes)?, mode: u32::from_str_radix(mode, 8).ok().filter(|mode| *mode <= 0o7777)? }))
+}
+
 fn journal(changes: &[Change]) -> Vec<u8> {
     let mut out = String::from(JOURNAL_HEADER);
     out.push('\n');
-    let image = |image: Option<&Image>| {
-        image.map_or_else(|| "-".to_owned(), |image| format!("{:o}:{}", image.mode, hex(&image.bytes)))
-    };
     for change in changes {
         let (before, after) = change.images();
-        writeln!(out, "{}\t{}\t{}", hex(change.path().as_os_str().as_encoded_bytes()), image(after), image(before))
-            .unwrap();
+        let path = hex(change.path().as_os_str().as_encoded_bytes());
+        writeln!(out, "{path}\t{}\t{}", image_field(after), image_field(before)).unwrap();
     }
     out.push_str("end\n");
     out.into_bytes()
 }
 
+/// An import or undo that a stopped process left part way, as its journal says.
+enum Stopped {
+    /// The record the import would have committed, and the journal it was to replace.
+    Import { record: String, earlier: Option<Image> },
+    /// The record of the import being taken back.
+    Undo { record: String },
+}
+
+fn under_way(journal: &[u8]) -> bool {
+    [IMPORTING, UNDOING]
+        .into_iter()
+        .any(|header| journal.strip_prefix(header.as_bytes()).is_some_and(|rest| rest.starts_with(b"\n")))
+}
+
+/// `None` for a finished import's record. A record of a stopped run must be whole to be read.
+fn stopped(text: &str) -> Result<Option<Stopped>, &'static str> {
+    if !under_way(text.as_bytes()) {
+        return Ok(None);
+    }
+    let (header, rest) = text.split_once('\n').ok_or(UNREADABLE_RECORD)?;
+    let fields: Vec<&str> = rest.strip_suffix("\nend\n").ok_or(UNREADABLE_RECORD)?.split('\n').collect();
+    let record = |field: &str| unhex(field).and_then(|bytes| String::from_utf8(bytes).ok()).ok_or(UNREADABLE_RECORD);
+    match (header, fields.as_slice()) {
+        (IMPORTING, [earlier, kept]) => {
+            Ok(Some(Stopped::Import { record: record(kept)?, earlier: parse_image(earlier).ok_or(UNREADABLE_RECORD)? }))
+        }
+        (UNDOING, [kept]) => Ok(Some(Stopped::Undo { record: record(kept)? })),
+        _ => Err(UNREADABLE_RECORD),
+    }
+}
+
 /// The edits that take a journal's import back. Each applies only to a file
 /// that still reads as the import left it, and only below the settings folder.
 fn reversal(place: &Place<'_>, text: &str) -> Option<Vec<Change>> {
-    let image = |field: &str| -> Option<Option<Image>> {
-        if field == "-" {
-            return Some(None);
-        }
-        let (mode, bytes) = field.split_once(':')?;
-        Some(Some(Image {
-            bytes: unhex(bytes)?,
-            mode: u32::from_str_radix(mode, 8).ok().filter(|mode| *mode <= 0o7777)?,
-        }))
-    };
     let (header, records) = text.split_once('\n')?;
     let records = match header {
         JOURNAL_HEADER => records.strip_suffix("end\n")?,
@@ -702,7 +742,7 @@ fn reversal(place: &Place<'_>, text: &str) -> Option<Vec<Change>> {
         if fields.next().is_some() || !inside {
             return None;
         }
-        changes.extend(Change::between(path, image(written)?, image(previous)?));
+        changes.extend(Change::between(path, parse_image(written)?, parse_image(previous)?));
     }
     Some(changes)
 }
@@ -715,35 +755,93 @@ pub(crate) fn apply(place: &Place<'_>, plan: Plan) -> Result<usize, String> {
         return Ok(0);
     }
     let _lock = lock::setup(place.state)?;
-    let path = place.state.join(JOURNAL);
-    let earlier = Image::read(&path).map_err(|_| "Could not read Milo's state folder. Nothing was changed.")?;
-    let mut changes: Vec<Change> = Change::new(path, earlier, Some(journal(&plan.changes))).into_iter().collect();
-    changes.extend(plan.changes);
-    files::install(&changes, || true)
+    files::install(&import_steps(place, plan.changes)?, || true)
         .map_err(|why| if why.starts_with("A settings file changed") { STALE.to_owned() } else { why.to_owned() })?;
     Ok(count)
 }
 
-/// Whether an import is kept that `undo` could take back.
+/// The files an import publishes, in order. Its journal says it is under way
+/// and keeps the journal it replaces until every setting is saved; only then
+/// does the finished record commit it.
+fn import_steps(place: &Place<'_>, changes: Vec<Change>) -> Result<Vec<Change>, String> {
+    let path = place.state.join(JOURNAL);
+    let earlier = Image::read(&path).map_err(|_| "Could not read Milo's state folder. Nothing was changed.")?;
+    if earlier.as_ref().is_some_and(|kept| under_way(&kept.bytes)) {
+        return Err(INTERRUPTED.into());
+    }
+    let record = journal(&changes);
+    let mode = earlier.as_ref().map_or(0o600, |kept| kept.mode);
+    let text = format!("{IMPORTING}\n{}\n{}\nend\n", image_field(earlier.as_ref()), hex(&record));
+    let importing = Image { bytes: text.into_bytes(), mode };
+    let mut steps: Vec<Change> = Change::between(path.clone(), earlier, Some(importing.clone())).into_iter().collect();
+    steps.extend(changes);
+    steps.extend(Change::between(path, Some(importing), Some(Image { bytes: record, mode })));
+    Ok(steps)
+}
+
+/// Whether an import is kept that `undo` could take back, or a stopped one that it would finish.
 pub(crate) fn undo_available(state: &Path) -> bool {
     state.join(JOURNAL).is_file()
 }
 
-/// Puts back what the last import replaced, all or none.
+/// Puts back what the last import replaced, all or none. After Milo was
+/// stopped part way through an import or an undo, it puts back what that run
+/// had changed, so the import is taken back either way.
 pub(crate) fn undo(place: &Place<'_>) -> Result<usize, String> {
     let _lock = lock::setup(place.state)?;
-    let path = place.state.join(JOURNAL);
-    let kept = Image::read(&path).map_err(|_| NOTHING_TO_UNDO)?.ok_or(NOTHING_TO_UNDO)?;
-    let mut changes = std::str::from_utf8(&kept.bytes)
-        .ok()
-        .and_then(|text| reversal(place, text))
-        .ok_or("Milo's record of the last import could not be read. Nothing was changed.")?;
-    let count = changes.len();
-    changes.extend(Change::between(path, Some(kept), None));
-    files::install(&changes, || true).map_err(|why| {
+    let (steps, count) = undo_steps(place)?;
+    files::install(&steps, || true).map_err(|why| {
         if why.starts_with("A settings file changed") { CHANGED_SINCE_IMPORT.to_owned() } else { why.to_owned() }
     })?;
     Ok(count)
+}
+
+/// The files an undo publishes, in order, and how many settings files the import had changed.
+fn undo_steps(place: &Place<'_>) -> Result<(Vec<Change>, usize), String> {
+    let path = place.state.join(JOURNAL);
+    let kept = Image::read(&path).map_err(|_| NOTHING_TO_UNDO)?.ok_or(NOTHING_TO_UNDO)?;
+    let text = std::str::from_utf8(&kept.bytes).map_err(|_| UNREADABLE_RECORD)?;
+    let stopped = stopped(text)?;
+    let record = match &stopped {
+        Some(Stopped::Import { record, .. } | Stopped::Undo { record }) => record.as_str(),
+        None => text,
+    };
+    let changes = reversal(place, record).ok_or(UNREADABLE_RECORD)?;
+    let count = changes.len();
+    let Some(stopped) = stopped else {
+        // Say an undo is under way before the first file changes, so a fresh process can finish it.
+        let undoing =
+            Image { bytes: format!("{UNDOING}\n{}\nend\n", hex(text.as_bytes())).into_bytes(), mode: kept.mode };
+        let mut steps: Vec<Change> =
+            Change::between(path.clone(), Some(kept), Some(undoing.clone())).into_iter().collect();
+        steps.extend(changes);
+        steps.extend(Change::between(path, Some(undoing), None));
+        return Ok((steps, count));
+    };
+    // The stopped run reached some files and not others. Any other image is a later edit, which is kept.
+    let mut steps = Vec::new();
+    for change in changes {
+        let current = Image::read(change.path())
+            .map_err(|_| format!("Could not read {}. Nothing was changed.", change.path().display()))?;
+        let (imported, previous) = change.images();
+        if current.as_ref() == previous {
+            continue;
+        }
+        if current.as_ref() != imported {
+            return Err(format!(
+                "Milo was stopped during the last import or undo, and {} has changed since. Nothing was changed. To take the import back, put that file back as it was; to keep the settings as they are, delete {}.",
+                change.path().display(),
+                path.display()
+            ));
+        }
+        steps.push(change);
+    }
+    let earlier = match stopped {
+        Stopped::Import { earlier, .. } => earlier,
+        Stopped::Undo { .. } => None,
+    };
+    steps.extend(Change::between(path, Some(kept), earlier));
+    Ok((steps, count))
 }
 
 /// What `milo settings` was asked to do.
