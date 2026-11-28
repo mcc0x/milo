@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use super::content::{CommittedTarget, WorkingTarget};
 use super::sets::{Collision, Entry, List, NAME_ROOM, Named, Refusal, Shelf};
-use crate::git::CommitId;
 use crate::help::{self, HintHits, Page};
 use crate::keys::Key;
 use crate::screen::{Screen, Style, YELLOW};
@@ -45,17 +44,12 @@ enum Found {
 }
 
 impl Found {
-    fn of(root: &Path, entry: &Entry) -> Self {
-        match &entry.commit {
-            None => {
-                let present = WorkingTarget::resolve(&root.join(&entry.path)).is_some_and(|target| target.present());
-                if present { Self::Ready } else { Self::Missing }
-            }
-            Some(id) => {
-                let resolved = CommitId::parse(id)
-                    .is_some_and(|id| CommittedTarget::resolve_from(root, Path::new(&entry.path), id).is_ok());
-                if resolved { Self::Ready } else { Self::NoCommit }
-            }
+    fn of(root: &Path, entry: &Entry, committed: Option<CommittedTarget>) -> Self {
+        if entry.commit.is_some() {
+            if committed.is_some() { Self::Ready } else { Self::NoCommit }
+        } else {
+            let present = WorkingTarget::resolve(&root.join(&entry.path)).is_some_and(|target| target.present());
+            if present { Self::Ready } else { Self::Missing }
         }
     }
 }
@@ -81,8 +75,9 @@ impl Preview {
         let tabs = list
             .entries
             .iter()
-            .map(|entry| {
-                let found = Found::of(root, entry);
+            .zip(CommittedTarget::saved(root, &list.entries))
+            .map(|(entry, committed)| {
+                let found = Found::of(root, entry, committed);
                 let open = open.is_some_and(|open| open.entries.iter().any(|tab| tab.same_file(entry)));
                 Tab { entry: entry.clone(), found, open, chosen: found == Found::Ready }
             })

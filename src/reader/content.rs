@@ -1,11 +1,14 @@
 //! Locates and loads the working file or the version stored by Git.
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use super::disk::ReadOnly;
 use super::media_load::{self, Format, Load, Outcome, SourceJob, State};
+use super::sets::Entry as SavedEntry;
 use super::video::Bookmark;
 use super::working_path::{Entry, LookupError, Root, Stamp};
 use super::{Body, MarkdownBody, Reader, Source, Text, WorkingFile};
@@ -220,6 +223,54 @@ impl CommittedTarget {
     }
 
     pub(super) fn resolve_from(cwd: &Path, file: &Path, id: CommitId<'_>) -> Result<Self, &'static str> {
+        let (repo, path) = Self::locate(cwd, file, || Repo::open(cwd))?;
+        let commit = repo.resolve_commit(id).ok_or("No commit with that ID.")?;
+        // Validate the resolved commit and its history even when a tab already holds its body.
+        let changed = repo.changed_file_at(&commit.hash, &path).ok_or("Git did not answer for this commit.")?;
+        Ok(Self { repo, path, commit, changed })
+    }
+
+    pub(super) fn saved(cwd: &Path, entries: &[SavedEntry]) -> Vec<Option<Self>> {
+        let cwd_repo = OnceCell::new();
+        let mut resolved = HashMap::new();
+        let mut groups = HashMap::new();
+        for (at, entry) in entries.iter().enumerate() {
+            let Some(input) = entry.commit.as_deref() else { continue };
+            let Some(id) = CommitId::parse(input) else { continue };
+            let Ok((repo, path)) =
+                Self::locate(cwd, Path::new(&entry.path), || cwd_repo.get_or_init(|| Repo::open(cwd)).clone())
+            else {
+                continue;
+            };
+            let Some(commit) = resolved.entry((repo.root.clone(), input)).or_insert_with(|| repo.resolve_commit(id))
+            else {
+                continue;
+            };
+            let (_, _, paths) = groups
+                .entry((repo.root.clone(), commit.hash.clone()))
+                .or_insert_with(|| (repo, commit.clone(), Vec::new()));
+            paths.push((at, path));
+        }
+        let mut targets = Vec::with_capacity(entries.len());
+        targets.resize_with(entries.len(), || None);
+        for (_, (repo, commit, paths)) in groups {
+            let Some(changes) = repo.changed_files_at(&commit.hash, paths.iter().map(|(_, path)| path.as_str())) else {
+                continue;
+            };
+            for ((at, path), changed) in paths.into_iter().zip(changes) {
+                if let Some(changed) = changed {
+                    targets[at] = Some(Self { repo: repo.clone(), path, commit: commit.clone(), changed });
+                }
+            }
+        }
+        targets
+    }
+
+    fn locate(
+        cwd: &Path,
+        file: &Path,
+        open_cwd: impl FnOnce() -> Option<Repo>,
+    ) -> Result<(Repo, String), &'static str> {
         let base = if file.is_absolute() { Path::new("") } else { cwd };
         let mut absolute = PathBuf::with_capacity(base.as_os_str().len() + file.as_os_str().len() + 1);
         absolute.push(base);
@@ -230,7 +281,7 @@ impl CommittedTarget {
                 _ => absolute.push(part),
             }
         }
-        let cwd_repo = Repo::open(cwd);
+        let cwd_repo = open_cwd();
         if cwd_repo.as_ref().is_some_and(Repo::git_unavailable) {
             return Err(GIT_UNAVAILABLE);
         }
@@ -250,10 +301,7 @@ impl CommittedTarget {
             (location.repo, location.relative)
         };
         let path = relative.into_os_string().into_string().map_err(|_| "File paths at a commit must be UTF-8.")?;
-        let commit = repo.resolve_commit(id).ok_or("No commit with that ID.")?;
-        // Validate the resolved commit and its history even when a tab already holds its body.
-        let changed = repo.changed_file_at(&commit.hash, &path).ok_or("Git did not answer for this commit.")?;
-        Ok(Self { repo, path, commit, changed })
+        Ok((repo, path))
     }
 
     pub(super) fn matches(&self, reader: &Reader) -> bool {

@@ -1,6 +1,6 @@
 //! Turns git's status, diff and log output into the repository's data.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::{Commit, CommitId, CommitVersion, DiffFiles, Kind, PendingFile, UNBORN};
@@ -126,26 +126,82 @@ fn diff_kind(code: u8) -> Kind {
     }
 }
 
+struct ChangedPath<'a> {
+    code: u8,
+    old: Option<&'a [u8]>,
+    path: &'a [u8],
+}
+
+impl ChangedPath<'_> {
+    fn file(&self, path: &str) -> Option<PendingFile> {
+        let mut file = PendingFile::new(path, diff_kind(self.code));
+        if self.code == b'R' {
+            file.from = Some(utf8_path(self.old?)?.to_owned());
+        }
+        Some(file)
+    }
+}
+
+fn changed_paths(raw: &[u8]) -> Option<impl Iterator<Item = Option<ChangedPath<'_>>>> {
+    let records = if raw.is_empty() { raw } else { raw.strip_suffix(b"\0")? };
+    let mut tokens = records.split(|&b| b == 0);
+    Some(std::iter::from_fn(move || {
+        if raw.is_empty() {
+            return None;
+        }
+        let status = tokens.next()?;
+        Some((|| {
+            let code = *status.first()?;
+            let old = if matches!(code, b'R' | b'C') { Some(tokens.next()?) } else { None };
+            Some(ChangedPath { code, old, path: tokens.next()? })
+        })())
+    }))
+}
+
 /// Finds the exact destination path in `--name-status -z` output, or fails
 /// if opening that change would require an unrepresentable rename source.
 pub(super) fn changed_file(raw: &[u8], path: &str) -> Option<Option<PendingFile>> {
-    if raw.is_empty() {
-        return Some(None);
-    }
-    let mut tokens = raw.strip_suffix(b"\0")?.split(|&b| b == 0);
-    while let Some(status) = tokens.next() {
-        let code = *status.first()?;
-        // Renames and copies list the old path first.
-        let old = if matches!(code, b'R' | b'C') { Some(tokens.next()?) } else { None };
-        if tokens.next()? == path.as_bytes() {
-            let mut file = PendingFile::new(path, diff_kind(code));
-            if code == b'R' {
-                file.from = Some(utf8_path(old?)?.to_owned());
-            }
-            return Some(Some(file));
+    for change in changed_paths(raw)? {
+        let change = change?;
+        if change.path == path.as_bytes() {
+            return change.file(path).map(Some);
         }
     }
     Some(None)
+}
+
+pub(super) fn changed_files<'a>(
+    raw: &[u8],
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Option<Vec<Option<Option<PendingFile>>>> {
+    let paths: Vec<_> = paths.into_iter().collect();
+    let mut found: HashMap<_, _> = paths.iter().map(|&path| (path, None)).collect();
+    let mut remaining = found.len();
+    let mut complete = true;
+    for change in changed_paths(raw)? {
+        let Some(change) = change else {
+            complete = false;
+            break;
+        };
+        if let Ok(path) = std::str::from_utf8(change.path)
+            && let Some(slot @ None) = found.get_mut(path)
+        {
+            *slot = Some(change.file(path));
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    Some(
+        paths
+            .into_iter()
+            .map(|path| match &found[path] {
+                Some(change) => change.clone().map(Some),
+                None => complete.then_some(None),
+            })
+            .collect(),
+    )
 }
 
 /// Parses `--raw --numstat -z` output: what happened to each path, then how
@@ -393,6 +449,19 @@ mod tests {
         let file = &diff.files[0];
         assert_eq!((file.path.as_str(), file.add, file.del), ("path\u{fffd}", 2, 1));
         assert!(changed_file(b"R100\0old\xff\0new.txt\0", "new.txt").is_none());
+    }
+
+    #[test]
+    fn a_shared_listing_resolves_each_path_as_a_single_lookup_would() {
+        let paths = ["new.txt", "missing", "regular.txt", "to.txt", "new.txt"];
+        for raw in [
+            b"R099\0old.txt\0new.txt\0M\0regular.txt\0R100\0from\xff\0to.txt\0".as_slice(),
+            b"M\0regular.txt\0R100\0unterminated\0",
+            b"",
+        ] {
+            let separate: Vec<_> = paths.iter().map(|path| changed_file(raw, path)).collect();
+            assert_eq!(changed_files(raw, paths), Some(separate));
+        }
     }
 
     #[test]
