@@ -621,7 +621,7 @@ fn right_and_l_open_the_selected_commit_and_left_and_h_close_it() {
 }
 
 #[test]
-fn a_narrow_subject_takes_precedence_only_until_it_fits_on_one_page() {
+fn right_on_the_last_subject_page_opens_files_even_after_a_resize() {
     let f = Fixture::new();
     commit(&f, "first chapter second chapter final chapter");
     let mut history = open(&f);
@@ -631,15 +631,16 @@ fn a_narrow_subject_takes_precedence_only_until_it_fits_on_one_page() {
     assert!(draw(&mut history, 21, 4).text()[3].contains("↳ second chapter"));
     assert_eq!(history.open_index(), None);
 
-    // Cycle back to the start, now with enough room for the whole subject.
     draw(&mut history, 21, 8);
     assert_eq!(history.key(Key::Right), After::Stay);
-    let rows = draw(&mut history, 21, 8).text();
-    assert!(rows[5].contains("↳ first chapter") && rows[7].contains("final chapter"), "{rows:?}");
-    assert_eq!(history.open_index(), None);
+    let screen = draw(&mut history, 21, 8);
+    assert!(active_row(&screen, "first chapter"));
+    assert!(screen.text().iter().any(|row| row.contains("No files changed.")));
+    assert_eq!(history.open_index(), Some(0));
 
     assert_eq!(history.key(Key::Char('l')), After::Stay);
-    assert_eq!(history.open_index(), Some(0));
+    let rows = draw(&mut history, 21, 8).text();
+    assert!(rows[5].contains("↳ first chapter") && rows[7].contains("final chapter"), "{rows:?}");
 }
 
 #[test]
@@ -1019,20 +1020,51 @@ fn history_uses_text_git_marks_and_respects_the_file_icon_preference() {
 }
 
 #[test]
-fn an_oversized_subject_can_be_paged_without_moving_the_commit_cursor() {
+fn an_oversized_subject_pages_then_opens_files_without_moving_the_commit_cursor() {
     let f = Fixture::new();
     commit(&f, "first chapter second chapter final chapter");
     let mut history = open(&f);
     let screen = draw(&mut history, 21, 4);
     assert!(screen.text()[3].contains("↳ first chapter") && screen.text()[3].ends_with('→'));
 
-    for (key, tail) in
-        [(Key::Right, "second chapter"), (Key::Char('l'), "final chapter"), (Key::Right, "first chapter")]
-    {
+    for (key, tail) in [(Key::Right, "second chapter"), (Key::Char('l'), "final chapter")] {
         assert_eq!(history.key(key), After::Stay);
         let screen = draw(&mut history, 21, 4);
         assert!(screen.text()[3].contains(&format!("↳ {tail}")));
         assert!(active_row(&screen, "first chapter"));
+        assert_eq!(history.open_index(), None);
+    }
+    assert_eq!(history.key(Key::Right), After::Stay);
+    let screen = draw(&mut history, 21, 4);
+    assert!(active_row(&screen, "first chapter"));
+    assert!(screen.text().iter().any(|row| row.contains("No files changed.")));
+}
+
+#[test]
+fn history_shows_distinct_file_names_before_optional_details() {
+    let f = Fixture::new();
+    for path in ["notes-a.txt", "notes-b.txt", "名前-notes-é-long.txt"] {
+        f.write(path, "before\n");
+    }
+    f.commit("before");
+    for path in ["notes-a.txt", "notes-b.txt", "名前-notes-é-long.txt"] {
+        f.write(path, "after\n");
+    }
+    f.commit("after");
+    let mut history = open(&f).with_appearance(IconMode::Plain, false);
+    draw(&mut history, 28, 14);
+    history.key(Key::Enter);
+
+    let narrow = draw(&mut history, 28, 14).text();
+    for name in ["notes-a.txt", "notes-b.txt"] {
+        assert!(row(&narrow, name).contains("edited"));
+        assert!(!row(&narrow, name).contains("+1"));
+    }
+    let name_only = draw(&mut history, 27, 14).text();
+    assert!(!row(&name_only, "名前-notes-é-long.txt").contains("edited"));
+    let wide = draw(&mut history, 36, 14).text();
+    for name in ["notes-a.txt", "notes-b.txt"] {
+        assert!(row(&wide, name).contains("edited +1 −1"));
     }
 }
 

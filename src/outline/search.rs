@@ -226,7 +226,7 @@ impl Search {
         self.clear_click();
     }
 
-    pub(super) fn dismiss_actions(&mut self) {
+    pub(super) fn cover(&mut self) {
         self.clear_targets();
         self.close = 0..0;
         self.match_fits = false;

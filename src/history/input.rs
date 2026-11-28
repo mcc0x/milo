@@ -16,14 +16,18 @@ impl History {
             Key::Left | Key::Char('h') => self.left(),
             Key::Right | Key::Char('l') => {
                 if let Some(detail) = &mut self.detail
-                    && detail.next != detail.start
+                    && let Some(next) = detail.next
                 {
-                    detail.start = detail.next;
+                    detail.start = next;
                 } else if let Some(TimelineRow::Commit(i)) = self.selected()
                     && self.open_index() != Some(i)
                 {
                     self.toggle_files(i);
                     self.keep_preview_in_view();
+                } else if let Some(detail) = &mut self.detail
+                    && detail.start != 0
+                {
+                    detail.start = 0;
                 } else if !unclicked && !cleared {
                     return After::Ignored;
                 }

@@ -89,7 +89,6 @@ impl Outline {
                 Action::Close => self.search = None,
                 Action::Open => {
                     if let Some(path) = search.selected_path().map(Rc::from) {
-                        self.search = None;
                         self.open_file(ClickTarget::Tree(path));
                     }
                 }
@@ -227,7 +226,7 @@ impl Outline {
             self.native_selection = NativeSelection::Hidden;
             self.painted.clear_tree_targets();
             if let Some(search) = &mut self.search {
-                search.dismiss_actions();
+                search.cover();
             }
         }
     }
@@ -237,7 +236,6 @@ impl Outline {
         let (root, identity) = (&self.repo.root, self.root_identity);
         let result = match choice {
             Choice::Read if identity.is_some() && native::identity(root) == identity => {
-                self.search = None;
                 self.open_file(ClickTarget::Tree(path));
                 return;
             }
@@ -457,15 +455,20 @@ impl Outline {
             ClickTarget::Strip(file) => self.pending[*file].path.as_str(),
         };
         match self.opener.open(&self.repo, ReadFile::Working(path)) {
-            Ok(reader) => {
-                self.reading = reader;
-                if self.reading.is_some() {
-                    self.native_selection = NativeSelection::Hidden;
-                    self.painted.clear_tree_targets();
-                    self.painted.clear_strip_targets();
+            Ok(Some(reader)) => {
+                self.reading = Some(reader);
+                self.native_selection = NativeSelection::Hidden;
+                self.painted.clear_tree_targets();
+                self.painted.clear_strip_targets();
+                if let Some(search) = &mut self.search {
+                    search.cover();
                 }
             }
-            Err(why) => self.say(why),
+            Ok(None) => self.search = None,
+            Err(why) => {
+                self.search = None;
+                self.say(why);
+            }
         }
     }
 }

@@ -501,7 +501,14 @@ fn outline_search_distinguishes_closed_paths_and_escape_restores_the_tree() {
     tty.master.write_all(b"\x1b[B\r").unwrap();
     tty.shows("second guide");
     tty.master.write_all(b"q").unwrap();
+    tty.shows("/ Guide.md");
+    tty.master.write_all(b"\r").unwrap();
+    tty.shows("second guide");
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.shows("/ Guide.md");
+    tty.master.write_all(b"\x1b").unwrap();
     tty.shows("zzz-after.txt");
+    assert_eq!(visible(&tty), before);
     tty.master.write_all(b"\r").unwrap();
     tty.shows("previous selection");
     tty.master.write_all(b"qq").unwrap();
@@ -545,7 +552,11 @@ fn outline_search_pastes_utf8_in_a_plain_folder_and_takes_touch_controls() {
     tty.shows("Enter open");
     tty.click(2, 5, "");
     tty.shows("found it");
-    tty.master.write_all(b"qq").unwrap();
+    tty.master.write_all(b"q").unwrap();
+    tty.shows("Enter open");
+    tty.click(26, 1, "");
+    tty.shows("▸ buried");
+    tty.master.write_all(b"q").unwrap();
     assert!(tty.wait_for_exit().success());
     assert!(tty.restored());
 }
@@ -688,7 +699,11 @@ fn search_stays_responsive_during_refresh_and_opens_the_updated_file_for_editing
 
     terminal.master.write_all(b"\x1b").unwrap();
     terminal.shows("e edit");
-    terminal.master.write_all(b"qq").unwrap();
+    terminal.master.write_all(b"q").unwrap();
+    terminal.shows("/ later");
+    terminal.master.write_all(b"\x1b").unwrap();
+    terminal.shows("/ find");
+    terminal.master.write_all(b"q").unwrap();
     assert!(terminal.wait_for_exit().success());
     assert!(terminal.restored());
 }

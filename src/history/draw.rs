@@ -122,7 +122,7 @@ impl History {
                         (*line, remaining) = wrap_line(remaining, s.w - 4);
                         detail_rows += 1;
                     }
-                    let next = if remaining.is_empty() { 0 } else { subject.len() - remaining.len() };
+                    let next = (!remaining.is_empty()).then(|| subject.len() - remaining.len());
                     self.detail = Some(super::Detail { commit: i, start, next });
                 }
             }
@@ -436,19 +436,24 @@ fn file_count(s: &mut Screen, y: usize, files: usize) -> usize {
 
 fn draw_file(s: &mut Screen, y: usize, file: &PendingFile, icons: IconMode) {
     let right = s.w - 1;
-    let size = ui::size_width(file.add, file.del);
-    let word = ui::kind_word(file.kind);
     let left = 5;
-    let details = size + usize::from(size > 0) + word.len();
-    // Keep enough room for the change details even when the name must be clipped.
-    let name_end = if left + 4 + details <= right {
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+    let name_width = str_width(name);
+    let icon_width = if icons == IconMode::Off { 0 } else { 2 };
+    let icons = if left + name_width + icon_width > right { IconMode::Off } else { icons };
+    let name_edge = left + name_width + if icons == IconMode::Off { 0 } else { icon_width };
+    let word = ui::kind_word(file.kind);
+    let status = if word.is_empty() { 0 } else { word.len() + 1 };
+    let size = ui::size_width(file.add, file.del);
+    let mut name_end = right;
+    if size > 0 && name_edge + status + size < right {
         ui::size_right(s, right, y, file.add, file.del);
-        let end = right - size - usize::from(size > 0);
-        s.put_right(end, y, word, ui::kind_colour(file.kind));
-        end - word.len() - 1
-    } else {
-        right
-    };
+        name_end -= size + 1;
+    }
+    if status > 0 && name_edge + status <= name_end {
+        s.put_right(name_end, y, word, ui::kind_colour(file.kind));
+        name_end -= status;
+    }
     s.put(3, y, 1, "│", FAINT);
     ui::file_name(s, left, y, name_end - left, file, icons, false);
 }

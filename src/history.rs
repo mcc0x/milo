@@ -136,7 +136,7 @@ struct Painted {
 struct Detail {
     commit: usize,
     start: usize,
-    next: usize,
+    next: Option<usize>,
 }
 
 struct OpenCommit {
