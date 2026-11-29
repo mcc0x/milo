@@ -352,6 +352,169 @@ fn a_record_of_an_import_cannot_point_an_undo_outside_the_settings_folder() {
     }
 }
 
+/// A host with an earlier import kept for undo, and a second import of two
+/// files to stop part way. One more file is one that neither import touches.
+fn before_second_import() -> (Host, String) {
+    let host = Host::new();
+    host.write("preferences.conf", "# mine\nicons = off\n");
+    host.write("worktrees/unrelated.conf", "static_marks = true\n");
+    let first = "milo-settings 1\n[global]\nchanges_only = true\n";
+    host.with(|place| apply(place, plan(place, first, &[]).unwrap())).unwrap();
+    (host, format!("milo-settings 1\n[global]\nicons = plain\nlayout = {RAIL}\n"))
+}
+
+fn record(host: &Host) -> Option<Vec<u8>> {
+    fs::read(host.state().join(JOURNAL)).ok()
+}
+
+/// The second import as a stopped Milo left it, after publishing its first `stop` files.
+fn stopped_import(stop: usize) -> (Host, Vec<(PathBuf, Vec<u8>)>, Option<Vec<u8>>) {
+    let (host, bundle) = before_second_import();
+    let earlier = (host.snapshot(), record(&host));
+    let steps = host.with(|place| import_steps(place, plan(place, &bundle, &[]).unwrap().changes)).unwrap();
+    assert_eq!(steps.len(), 4, "the record under way, two settings files, then the finished record");
+    files::install(&steps[..stop], || true).unwrap();
+    (host, earlier.0, earlier.1)
+}
+
+const ANOTHER: &str = "milo-settings 1\n[global]\nfollow_activity = false\n";
+
+#[test]
+fn a_fresh_undo_takes_back_an_import_stopped_at_any_file_and_keeps_the_earlier_import() {
+    for stop in 1..4 {
+        let (host, earlier, earlier_record) = stopped_import(stop);
+        let stopped = (host.snapshot(), record(&host));
+        // Another import is not worked out against half of this one.
+        let again = host.with(|place| apply(place, plan(place, ANOTHER, &[]).unwrap()));
+        assert_eq!(again.err().as_deref(), Some(INTERRUPTED), "stopped after {stop}");
+        assert_eq!((host.snapshot(), record(&host)), stopped, "stopped after {stop}");
+        assert!(undo_available(&host.state()));
+
+        assert_eq!(host.with(undo).unwrap(), 2, "stopped after {stop}");
+        assert_eq!(host.snapshot(), earlier, "stopped after {stop}");
+        assert_eq!(record(&host), earlier_record, "the earlier import can still be taken back");
+        assert_eq!(host.with(undo).unwrap(), 1);
+        assert_eq!(host.read("preferences.conf").unwrap(), "# mine\nicons = off\n");
+        assert!(!undo_available(&host.state()));
+    }
+}
+
+#[test]
+fn a_fresh_undo_finishes_an_undo_stopped_at_any_file() {
+    for stop in 1..4 {
+        let (host, earlier, _) = stopped_import(4);
+        let (steps, count) = host.with(undo_steps).unwrap();
+        assert_eq!((steps.len(), count), (4, 2), "the record under way, two settings files, then no record");
+        files::install(&steps[..stop], || true).unwrap();
+        let again = host.with(|place| apply(place, plan(place, ANOTHER, &[]).unwrap()));
+        assert_eq!(again.err().as_deref(), Some(INTERRUPTED), "stopped after {stop}");
+
+        assert_eq!(host.with(undo).unwrap(), 2, "stopped after {stop}");
+        assert_eq!(host.snapshot(), earlier, "stopped after {stop}");
+        assert!(!undo_available(&host.state()), "the second import's record had replaced the first");
+    }
+}
+
+#[test]
+fn an_undo_that_finishes_a_stopped_run_can_itself_be_stopped() {
+    for stop in 1..3 {
+        let (host, earlier, earlier_record) = stopped_import(3);
+        let (steps, count) = host.with(undo_steps).unwrap();
+        assert_eq!((steps.len(), count), (3, 2), "two settings files, then the earlier record");
+        files::install(&steps[..stop], || true).unwrap();
+        assert_eq!(host.with(undo).unwrap(), 2, "stopped after {stop}");
+        assert_eq!((host.snapshot(), record(&host)), (earlier.clone(), earlier_record), "stopped after {stop}");
+    }
+}
+
+#[test]
+fn a_file_changed_after_milo_stopped_is_kept_but_an_unrelated_one_does_not_matter() {
+    let (host, _, earlier_record) = stopped_import(2);
+    host.write("worktrees/unrelated.conf", "static_marks = false\n");
+    assert_eq!(host.with(undo).unwrap(), 2);
+    assert_eq!(host.read("preferences.conf").unwrap(), "# mine\nicons = off\nchanges_only = true\n");
+    assert_eq!(host.read("worktrees/unrelated.conf").unwrap(), "static_marks = false\n");
+    assert!(host.read("layouts/global").is_none() && record(&host) == earlier_record);
+
+    // The stopped import had saved the preferences, and someone changed them since.
+    let (host, _, _) = stopped_import(2);
+    let imported = host.read("preferences.conf").unwrap();
+    host.write("preferences.conf", &format!("{imported}follow_activity = false\n"));
+    let edited = (host.snapshot(), record(&host));
+    let refused = host.with(undo).unwrap_err();
+    let named = host.config().join("preferences.conf").display().to_string();
+    assert!(refused.contains(&named) && refused.contains("Nothing was changed"), "{refused}");
+    assert_eq!((host.snapshot(), record(&host)), edited);
+    host.write("preferences.conf", &imported);
+    assert_eq!(host.with(undo).unwrap(), 2);
+
+    // The stopped undo had not reached the layout yet, and someone changed it since.
+    let (host, _, _) = stopped_import(4);
+    let (steps, _) = host.with(undo_steps).unwrap();
+    files::install(&steps[..2], || true).unwrap();
+    host.write("layouts/global", "milo-layout-v1 global\nv1 l 0.30 0.70 2 ohu 110\n");
+    let edited = (host.snapshot(), record(&host));
+    assert!(host.with(undo).unwrap_err().contains("layouts"));
+    assert_eq!((host.snapshot(), record(&host)), edited);
+}
+
+#[test]
+fn a_truncated_record_of_a_stopped_import_changes_nothing() {
+    let (host, earlier, _) = stopped_import(2);
+    let stopped = host.snapshot();
+    let path = host.state().join(JOURNAL);
+    let whole = fs::read_to_string(&path).unwrap();
+    assert!(whole.starts_with(IMPORTING), "{whole}");
+    for cut in [IMPORTING.len() + 1, whole.len() / 2, whole.len() - 1] {
+        fs::write(&path, &whole[..cut]).unwrap();
+        assert_eq!(host.with(undo).err().as_deref(), Some(UNREADABLE_RECORD), "cut at {cut}");
+        assert_eq!(host.snapshot(), stopped);
+        assert_eq!(fs::read_to_string(&path).unwrap(), &whole[..cut]);
+    }
+    fs::write(&path, whole).unwrap();
+    assert_eq!(host.with(undo).unwrap(), 2);
+    assert_eq!(host.snapshot(), earlier);
+}
+
+#[test]
+fn a_worktree_layer_that_panes_ignore_is_never_exported_in_part() {
+    let checkout = Fixture::new();
+    checkout.write("README", "hello\n");
+    checkout.commit("start");
+    let mut host = Host::new();
+    host.worktree = Some(checkout.root.clone());
+    let layer = preferences::layer_file(&host.config(), Some(&checkout.root));
+    fs::create_dir_all(layer.parent().unwrap()).unwrap();
+    fs::write(&layer, "icons = off\nstatic_marks = true\n").unwrap();
+    let export_appearance = |scopes| host.with(|place| export(place, &[Group::Appearance], scopes));
+    let both = export_appearance(Scopes::Worktree).unwrap();
+    assert!(both.contains("icons = off\nstatic_marks = true\n"), "{both}");
+
+    fs::write(&layer, "icons = off\nstatic_marks = tr\n").unwrap();
+    let before = host.snapshot();
+    for scopes in [Scopes::Worktree, Scopes::All] {
+        let refused = export_appearance(scopes).unwrap_err();
+        let named = layer.display().to_string();
+        assert!(refused.contains(&named) && refused.contains("static_marks"), "{scopes:?}: {refused}");
+    }
+    assert_eq!(host.snapshot(), before, "the source was only read");
+
+    // A pane ignores the worktree too when the global layer is broken.
+    fs::write(&layer, "icons = off\n").unwrap();
+    host.write("preferences.conf", "icons = sparkly\n");
+    let refused = export_appearance(Scopes::Worktree).unwrap_err();
+    assert!(refused.contains("preferences.conf") && refused.contains("icons"), "{refused}");
+
+    // Repaired, the worktree's own choice travels and what it inherits does not.
+    host.write("preferences.conf", "static_marks = true\n");
+    let own = export_appearance(Scopes::Worktree).unwrap();
+    assert!(own.contains("icons = off") && !own.contains("static_marks"), "{own}");
+    let all = export_appearance(Scopes::All).unwrap();
+    let (global, project) = all.split_once("[project]").unwrap();
+    assert!(global.contains("static_marks = true") && project.contains("icons = off"), "{all}");
+    assert!(!project.contains("static_marks"), "{all}");
+}
+
 #[test]
 fn the_command_line_asks_for_groups_by_name_and_maps_by_name() {
     let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();

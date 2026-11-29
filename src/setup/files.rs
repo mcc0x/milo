@@ -28,7 +28,7 @@ pub(super) fn resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
 }
 
 /// Keep both bytes and permissions so a rollback restores the previous file exactly.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Image {
     pub bytes: Vec<u8>,
     pub mode: u32,
