@@ -481,7 +481,7 @@ impl Pane for Outline {
     }
 
     fn editing(&self) -> bool {
-        self.search.is_some() || self.reading.as_ref().is_some_and(Pane::editing)
+        self.reading.as_ref().map_or_else(|| self.search.is_some(), Pane::editing)
     }
 
     fn paste(&mut self, text: Option<&str>) -> After {
@@ -1139,7 +1139,47 @@ mod tests {
         assert!(calls.is_empty());
         draw(&mut o, 80, 12);
         let (_, calls) = with_fake(Ok(()), || o.key(Key::Ctrl(b'o')));
+        assert_eq!(calls, [(Action::Open, f.root.join("b.txt"))]);
+        o.key(Key::Esc);
+        draw(&mut o, 80, 12);
+        let (_, calls) = with_fake(Ok(()), || o.key(Key::Ctrl(b'o')));
         assert_eq!(calls, [(Action::Open, f.root.join("a.txt"))]);
+    }
+
+    #[test]
+    fn closing_an_inline_reader_returns_to_the_find_query_and_selected_result() {
+        let f = Fixture::new();
+        f.write("alpha.txt", "tree selection");
+        f.write("notes-a.txt", "first result");
+        f.write("notes-b.txt", "second result");
+        f.write("notes-c.txt", "third result");
+        f.commit("files");
+
+        for (w, h) in [(36, 12), (80, 24)] {
+            for close in [Key::Esc, Key::Char('q')] {
+                let mut o = open(&f);
+                draw(&mut o, w, h);
+                o.key(Key::Char('/'));
+                o.paste(Some("notes"));
+                draw(&mut o, w, h);
+                o.key(Key::Down);
+                o.key(Key::Enter);
+                assert!(!o.editing());
+                assert!(draw(&mut o, w, h).text().iter().any(|row| row.contains("second result")));
+
+                o.key(close);
+                assert!(o.editing());
+                assert!(draw(&mut o, w, h).text()[0].contains("/ notes"));
+                assert_eq!(o.search.as_ref().unwrap().selected_path(), Some("notes-b.txt"));
+                o.key(Key::Down);
+                o.key(Key::Enter);
+                assert!(draw(&mut o, w, h).text().iter().any(|row| row.contains("third result")));
+                o.key(close);
+                o.key(Key::Esc);
+                assert!(o.search.is_none());
+                assert_eq!(o.selected_path().as_deref(), Some("alpha.txt"));
+            }
+        }
     }
 
     #[test]
