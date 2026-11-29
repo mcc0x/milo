@@ -207,6 +207,13 @@ function Preview({preview, worktree, here, busy, mapHere}: {
   );
 }
 
+/** After a keyboard action removes its own button, land on a stable target unless the user has moved on. */
+function keepFocus(trigger: Element | null, target: HTMLElement | null) {
+  const active = document.activeElement;
+  if (active && active !== trigger && active !== document.body && active.id !== 'settings-panel') return;
+  target?.focus();
+}
+
 function Import() {
   const {state, readTransfer, writeTransfer, hasUnsavedChanges, running} = useSession();
   const [text, setText] = useState('');
@@ -214,28 +221,38 @@ function Import() {
   const [preview, setPreview] = useState<TransferPreview | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [applying, setApplying] = useState(false);
   const previewButton = useRef<HTMLButtonElement>(null);
+  const bundleField = useRef<HTMLTextAreaElement>(null);
+  const request = useRef(0);
   const changes = preview?.changes ?? 0;
 
   async function look(bundle: string, project: string | null) {
     if (busy) return;
+    const mine = ++request.current;
     setBusy(true);
     setError('');
     try {
-      setPreview(await readTransfer<TransferPreview>({action: 'preview', bundle, here: project}));
+      const result = await readTransfer<TransferPreview>({action: 'preview', bundle, here: project});
+      if (request.current !== mine) return;
+      setPreview(result);
       setHere(project);
     } catch (reason) {
+      if (request.current !== mine) return;
       setPreview(null);
       setError((reason as Error).message);
     } finally {
-      setBusy(false);
+      if (request.current === mine) setBusy(false);
     }
   }
 
   async function apply() {
     if (!preview) return;
+    const trigger = document.activeElement;
     setBusy(true);
+    setApplying(true);
     const failure = await writeTransfer({action: 'apply', bundle: text, here, basis: preview.basis});
+    setApplying(false);
     setBusy(false);
     setError(failure);
     setPreview(null);
@@ -243,6 +260,7 @@ function Import() {
       setText('');
       setHere(null);
     }
+    keepFocus(trigger, failure ? previewButton.current : bundleField.current);
   }
 
   return (
@@ -251,8 +269,10 @@ function Import() {
       <label className="setting-detail" htmlFor="import-bundle">
         Paste a bundle exported on another host. Preview shows every change before anything is saved.
       </label>
-      <textarea id="import-bundle" className="host-bundle" rows={6} value={text} spellCheck={false}
-        placeholder="milo-settings 1" onChange={event => {
+      <textarea ref={bundleField} id="import-bundle" className="host-bundle" rows={6} value={text} spellCheck={false}
+        readOnly={applying} placeholder="milo-settings 1" onChange={event => {
+          request.current += 1;
+          setBusy(false);
           setText(event.currentTarget.value);
           setPreview(null);
           setHere(null);
@@ -298,7 +318,13 @@ function Undo() {
       <button type="button" className="button secondary" id="import-undo" aria-describedby="import-undo-detail"
         disabled={running || hasUnsavedChanges} onClick={() => {
           confirm('Take back the last import?', 'The settings it replaced on this host come back. Other hosts are not changed.',
-            'Undo import', () => { void writeTransfer({action: 'undo'}).then(failure => { if (failure) notify(failure, true); }); });
+            'Undo import', () => {
+              const trigger = document.activeElement;
+              void writeTransfer({action: 'undo'}).then(failure => {
+                if (failure) notify(failure, true);
+                keepFocus(trigger, document.getElementById(failure ? 'import-undo' : 'hosts-copy-title'));
+              });
+            });
         }}>Undo import</button>
     </div>
   );
@@ -317,7 +343,7 @@ export default function Hosts() {
       ) : null}
       <OtherHost/>
       <section aria-labelledby="hosts-copy-title" className="host-section">
-        <h3 id="hosts-copy-title" className="setting-subheading">Copy settings between hosts</h3>
+        <h3 id="hosts-copy-title" className="setting-subheading" tabIndex={-1}>Copy settings between hosts</h3>
         <p className="setting-detail">
           Each host keeps its own settings. To make another host match, export a bundle here and import it there,
           or the other way round.

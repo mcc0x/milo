@@ -545,6 +545,11 @@ async function copySettingsThroughHosts(page, env, cwd) {
   assert(await importButton.evaluate(el => el === document.activeElement), 'one Tab also reaches Import after unmapping');
   await page.keyboard.press('Enter');
   await status(page, 'Imported 1 setting. Undo is in Hosts if you change your mind.').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'import-bundle', 'import leaves focus in the transfer section');
+  const scrolled = await page.locator('#settings-panel').evaluate(el => el.scrollTop);
+  await page.keyboard.press('Tab');
+  assert(Math.abs(await page.locator('#settings-panel').evaluate(el => el.scrollTop) - scrolled) < 200, 'Tab after import does not jump the panel');
+  await page.keyboard.press('Shift+Tab');
   const imported = await readFile(preferences, 'utf8');
   assert.match(imported, /^usage_claude = hide$/m);
   assert.match(imported, /^tab_titles = true$/m, 'the integration switch stayed as this host had it');
@@ -553,11 +558,59 @@ async function copySettingsThroughHosts(page, env, cwd) {
   await button(page, 'Undo import').click();
   await button(dialog(page, 'Take back the last import?'), 'Undo import').click();
   await status(page, 'The last import was taken back.').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'hosts-copy-title', 'undo leaves focus in the transfer section');
   assert.equal(await readFile(preferences, 'utf8'), before, 'undo restored the file byte for byte');
   assert.equal(await button(page, 'Undo import').count(), 0);
+  await staleHostPreview(page);
+  await hostScopesAtNarrowWidth(page);
   await section(page, 'Layout').click();
   await page.getByRole('heading', {name: 'Pane layout', exact: true}).waitFor();
   console.log('Hosts: a chosen group exported, previewed, imported without its integration lines, and undone');
+}
+
+// A preview that returns after the bundle changed must not show or enable the old bundle.
+async function staleHostPreview(page) {
+  const field = page.getByRole('textbox', {name: /^Paste a bundle/});
+  const previewButton = button(page, 'Preview');
+  await field.fill('milo-settings 1\n[global]\nusage_claude = hide\n');
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/transfer', route => gate.then(() => route.continue()), {times: 1});
+  const late = page.waitForResponse(response => new URL(response.url()).pathname === '/api/transfer');
+  await previewButton.click();
+  await previewButton.and(page.locator('[aria-disabled="true"]')).waitFor();
+  await field.fill('milo-settings 1\n[global]\nusage_codex = hide\n');
+  release();
+  await late;
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#import-preview').count(), 0, 'a late preview of the old bundle shows no diff');
+  assert.equal(await page.getByRole('button', {name: /^Import \d+ setting/}).count(), 0, 'a late preview of the old bundle enables nothing');
+  assert.equal(await status(page, 'Preview ready').count(), 0, 'no ready message for the old bundle');
+  await previewButton.click();
+  await status(page, 'Preview ready. 1 setting would change.').waitFor();
+  const preview = page.getByRole('group', {name: 'What this import changes', exact: true});
+  await preview.getByRole('row', {name: /^Codex in Usage/}).waitFor();
+  assert.equal(await preview.getByRole('row', {name: /^Claude Code in Usage/}).count(), 0, 'only the current bundle is previewed');
+  await field.fill('');
+}
+
+// Every export choice stays readable, reachable and full-sized at the narrowest supported width.
+async function hostScopesAtNarrowWidth(page) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({width: 320, height: 700});
+  const panel = page.locator('#settings-panel');
+  for (const name of ['Global defaults', 'This worktree', 'Both']) {
+    const radio = page.getByRole('radio', {name, exact: true});
+    await radio.scrollIntoViewIfNeeded();
+    const box = await radio.locator('xpath=..').boundingBox();
+    const bounds = await panel.boundingBox();
+    assert(box.x >= bounds.x - 1 && box.x + box.width <= bounds.x + bounds.width + 1, name + ' fits inside the panel at 320px');
+    assert(box.height >= 32, name + ' keeps its target size');
+    await radio.check();
+    assert(await radio.isChecked(), name + ' can be chosen');
+  }
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), 'the settings panel does not scroll sideways at 320px');
+  await page.setViewportSize(viewport);
 }
 
 async function pressAfterNumberEdit(page) {
