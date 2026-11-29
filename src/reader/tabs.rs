@@ -145,12 +145,11 @@ enum Kept {
 impl Kept {
     /// None for a working file that is gone and for a commit the repository does not have.
     /// The working file never stands in for the file at a commit.
-    fn find(root: &Path, entry: &Entry) -> Option<Self> {
-        match &entry.commit {
-            Some(id) => CommittedTarget::resolve_from(root, Path::new(&entry.path), CommitId::parse(id)?)
-                .ok()
-                .map(Self::Committed),
-            None => WorkingTarget::resolve(&root.join(&entry.path)).filter(WorkingTarget::present).map(Self::Working),
+    fn find(root: &Path, entry: &Entry, committed: Option<CommittedTarget>) -> Option<Self> {
+        if entry.commit.is_some() {
+            committed.map(Self::Committed)
+        } else {
+            WorkingTarget::resolve(&root.join(&entry.path)).filter(WorkingTarget::present).map(Self::Working)
         }
     }
 
@@ -200,11 +199,10 @@ impl Tabs {
     /// A reader of the chosen tabs of a list, in their saved order, showing the one that
     /// was shown. None if none of them can be opened now.
     fn reopened(plan: &Plan, root: &Path) -> Option<Self> {
-        let mut loaded = plan
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(at, entry)| Some((at, Kept::find(root, entry)?.load(entry.line))));
+        let mut loaded =
+            plan.entries.iter().zip(CommittedTarget::saved(root, &plan.entries)).enumerate().filter_map(
+                |(at, (entry, committed))| Some((at, Kept::find(root, entry, committed)?.load(entry.line))),
+            );
         let (first, reader) = loaded.next()?;
         let mut tabs = Self::new(reader);
         let mut shown = plan.active.filter(|active| *active == first).map(|_| 0);
@@ -297,8 +295,10 @@ impl Tabs {
         let Some(root) = self.memory().map(|memory| memory.root.clone()) else { return };
         let before = self.tabs.len();
         let (mut first, mut active, mut refused) = (None, None, false);
-        for (at, entry) in plan.entries.iter().enumerate() {
-            let Some(kept) = Kept::find(&root, entry) else {
+        for (at, (entry, committed)) in
+            plan.entries.iter().zip(CommittedTarget::saved(&root, &plan.entries)).enumerate()
+        {
+            let Some(kept) = Kept::find(&root, entry, committed) else {
                 refused = true;
                 continue;
             };

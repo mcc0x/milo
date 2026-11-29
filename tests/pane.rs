@@ -2527,6 +2527,89 @@ fn the_tabs_a_reader_closed_with_reopen_from_the_shell_after_a_preview() {
     assert!(String::from_utf8(refused.stderr).unwrap().contains("expected milo tabs [--last]"));
 }
 
+#[test]
+fn saved_commit_tabs_share_one_listing_per_phase_and_recheck_on_enter() {
+    use std::fmt::Write as _;
+
+    let project = Project::new();
+    let root = project.0.join("project");
+    project.git(&["init", "-q"]);
+    let text = |i, marker| format!("{marker} {i:02}\n{}", format!("unchanged line for {i:02}\n").repeat(20));
+    for i in 0..12 {
+        fs::write(root.join(format!("file-{i:02}.txt")), text(i, "before")).unwrap();
+    }
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "base"]);
+    fs::rename(root.join("file-00.txt"), root.join("renamed.txt")).unwrap();
+    fs::write(root.join("renamed.txt"), text(0, "after")).unwrap();
+    for i in 1..12 {
+        fs::write(root.join(format!("file-{i:02}.txt")), text(i, "after")).unwrap();
+    }
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", "review"]);
+    let head = project.git(&["rev-parse", "HEAD"]);
+    let hash = head.trim();
+    let milo = || {
+        let mut command = project.standalone();
+        command.env("MILO_TELEMETRY", "0");
+        command
+    };
+    let mut tty = Terminal::run(milo().args(["view", "file-01.txt"]));
+    tty.shows("after 01");
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.wait_for_exit().success());
+    let lists = project.0.join("state/milo/tabs");
+    let kept = fs::read_dir(lists).unwrap().next().unwrap().unwrap().path().join("last.tabs");
+    let mut saved = format!("milo tabs 1\nactive 0\ncommit {hash} 0 renamed.txt\n");
+    for i in 1..12 {
+        writeln!(saved, "commit {hash} 0 file-{i:02}.txt").unwrap();
+    }
+    saved.push_str("commit 0000000000000000000000000000000000000001 0 unavailable.txt\n");
+    fs::write(&kept, &saved).unwrap();
+
+    let trace = project.0.join("trace.jsonl");
+    let config = project.0.join("trace-config");
+    fs::write(&config, format!("[trace2]\n\teventTarget = {}\n", trace.display())).unwrap();
+    let open = || {
+        fs::write(&trace, "").unwrap();
+        Terminal::run(milo().env("GIT_CONFIG_NOSYSTEM", "0").env("GIT_CONFIG_SYSTEM", &config).args(["tabs", "--last"]))
+    };
+    let listings = || {
+        fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("\"event\":\"start\"") && line.contains("\"--name-status\""))
+            .count()
+    };
+    let mut tty = open();
+    tty.shows("12 of 13 selected");
+    tty.shows("unavailable.txt");
+    assert_eq!(listings(), 1, "preview");
+    tty.master.write_all(b"\r").unwrap();
+    tty.shows("after 00");
+    tty.shows("2   unchanged line for 00");
+    assert_eq!(listings(), 2, "reopen needs one fresh listing");
+    let events = fs::read_to_string(&trace).unwrap();
+    assert!(events.lines().any(|line| line.contains("^:file-00.txt") && line.contains(":renamed.txt")));
+    tty.master.write_all(b"\x0e").unwrap();
+    tty.shows("after 01");
+    tty.master.write_all(b"\x03").unwrap();
+    assert!(tty.wait_for_exit().success());
+
+    saved.push_str("working 0 file-11.txt\n");
+    fs::write(&kept, saved).unwrap();
+    let mut tty = open();
+    tty.shows("13 of 14 selected");
+    assert_eq!(listings(), 1, "new preview");
+    fs::write(root.join(".git/shallow"), &head).unwrap();
+    tty.master.write_all(b"\r").unwrap();
+    tty.shows("after 11");
+    tty.shows("e edit");
+    assert_eq!(listings(), 1, "the new shallow boundary must prevent reopening the commit");
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.wait_for_exit().success());
+}
+
 /// A note on a handed-over patch is text: `q`, `?` and a paste go into it, and
 /// Ctrl-C asks before it or a kept note is dropped. Its copy goes to this
 /// terminal as a clipboard request, and nothing is written to the project.

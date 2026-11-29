@@ -172,6 +172,7 @@ impl<'a> CommitId<'a> {
 }
 
 /// The resolved name and date of a commit opened by its ID.
+#[derive(Clone)]
 pub struct CommitVersion {
     pub hash: String,
     pub time: i64,
@@ -1024,9 +1025,20 @@ impl Repo {
 
     /// Finds the change for one path without asking Git for any line counts.
     pub(crate) fn changed_file_at(&self, hash: &str, path: &str) -> Option<Option<PendingFile>> {
+        parse::changed_file(&self.commit_paths_at(hash)?, path)
+    }
+
+    pub(crate) fn changed_files_at<'a>(
+        &self,
+        hash: &str,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Vec<Option<Option<PendingFile>>>> {
+        parse::changed_files(&self.commit_paths_at(hash)?, paths)
+    }
+
+    fn commit_paths_at(&self, hash: &str) -> Option<Vec<u8>> {
         self.check_parent_history(hash).ok()?;
-        let raw = run::commit_diff(&self.root, hash, run::CommitDiff::Paths).ok()?;
-        parse::changed_file(&raw, path)
+        run::commit_diff(&self.root, hash, run::CommitDiff::Paths).ok()
     }
 
     /// Reads a whole-file patch, using both paths when a file moved.
