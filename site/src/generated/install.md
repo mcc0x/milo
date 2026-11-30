@@ -1,6 +1,6 @@
 ## Install
 
-Use the [v0.1.9 release](https://github.com/mcc0x/milo/releases/tag/v0.1.9) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.1.9/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
+Use the [v0.1.10 release](https://github.com/mcc0x/milo/releases/tag/v0.1.10) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.1.10/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
 
 ### macOS
 
@@ -10,7 +10,7 @@ On Apple Silicon with macOS 13 or later, install from the Homebrew tap:
 brew install mcc0x/milo/milo
 ```
 
-Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.1.9/install.sh), check its hash and run it:
+Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.1.10/install.sh), check its hash and run it:
 
 ```sh
 shasum -a 256 install.sh
@@ -33,7 +33,7 @@ If Brew lists the expected version but the shell still finds a script- or source
 
 ### Linux
 
-On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.1.9/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.1.9/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
+On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.1.10/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.1.10/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
 
 ```sh
 sha256sum install-linux.sh milo-x86_64-unknown-linux-gnu
@@ -46,7 +46,7 @@ The release is qualified for standalone use on glibc x86-64, not musl, WSL or ot
 
 ### Windows
 
-On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.1.9/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.1.9/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
+On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.1.10/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.1.10/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -Path .\install-windows.ps1, .\milo-x86_64-pc-windows-msvc.exe
