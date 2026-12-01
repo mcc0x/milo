@@ -50,7 +50,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::{fs_ops, term};
+use crate::{fs_ops, interrupt, term};
 
 /// Milo's Rex integration is not ported to Windows, where a bare `rex` is also looked for beside
 /// milo.exe, so no Rex command is run there.
@@ -197,8 +197,12 @@ fn output_within(command: &mut Command, input: Option<&str>, wait: Duration) -> 
         let mut chunk = [0; 8192];
         loop {
             let left = deadline.checked_duration_since(Instant::now())?;
-            match term::wait_ready(&mut poll, term::milliseconds(left)) {
-                0 => return None,
+            // A watched interrupt ends the wait; the slice bounds how late one that lands between checks is seen.
+            if interrupt::raised() {
+                return None;
+            }
+            match term::wait_ready(&mut poll, term::milliseconds(left.min(Duration::from_millis(100)))) {
+                0 => continue,
                 n if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
                 n if n < 0 => return None,
                 _ => {}
@@ -213,6 +217,9 @@ fn output_within(command: &mut Command, input: Option<&str>, wait: Duration) -> 
         // A child can close stdout before it has finished.
         loop {
             let left = deadline.checked_duration_since(Instant::now())?;
+            if interrupt::raised() {
+                return None;
+            }
             if let Some(status) = child.try_wait().ok()? {
                 return Some((status, output));
             }

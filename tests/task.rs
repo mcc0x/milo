@@ -8,10 +8,14 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::{Read, Write};
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 const SESSION: &str = "session:01a212ce-82f4-7ed0-bdb4-88aa2edd12fa";
 const BLOCK: &str = "block:01a212ce-82f4-7ad5-9ef1-d470b260a844";
@@ -20,14 +24,16 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Each call is one line of words, each word ending in a tab. Files beside
 /// the log choose the answers: `down`, `refuse`, `process`, `status`, `screen`.
+/// `stall` and `block` make `whoami` and `new` write `entered` and then wait, as a slow Rex does.
 const REX: &str = r#"#!/bin/sh
 here=$(dirname "$0")/..
 for word in "$@"; do printf '%s\t' "$(printf '%s' "$word" | od -An -tx1 | tr -d ' \n')" >> "$here/calls"; done
 echo >> "$here/calls"
 for word in "$@"; do
   case "$word" in
-    whoami) [ -e "$here/down" ] && exit 1; echo '{}'; exit 0 ;;
+    whoami) [ -e "$here/down" ] && exit 1; [ -e "$here/stall" ] && { touch "$here/entered"; exec sleep 20; }; echo '{}'; exit 0 ;;
     new) [ -e "$here/refuse" ] && exit 1
+      [ -e "$here/block" ] && { touch "$here/entered"; exec sleep 20; }
       echo '{"session_id":"SESSION","initial_windows":[{"window_id":"window:1","block_ids":["BLOCK"]}]}'; exit 0 ;;
     block) cat "$here/process"; exit 0 ;;
     wait) exit "$(cat "$here/status")" ;;
@@ -93,7 +99,12 @@ impl Scene {
 
     /// Runs `milo task new` in the project, away from the Rex session and settings of whoever runs the test.
     fn task(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_milo"))
+        self.command(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_milo"));
+        command
             .args(["task", "new"])
             .args(args)
             .current_dir(self.project())
@@ -107,10 +118,55 @@ impl Scene {
             .env_remove("XDG_STATE_HOME")
             .env_remove("REX_SERVER")
             .env_remove("REX_SESSION")
-            .env_remove("REX_BLOCK")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .env_remove("REX_BLOCK");
+        command
+    }
+
+    /// Runs `milo task new` as the foreground program of a terminal of its own, so a Ctrl-C typed
+    /// there reaches it and the stand-in `rex` the way a person's does.
+    fn in_terminal(&self, args: &[&str]) -> Terminal {
+        let (mut master, mut slave) = (0, 0);
+        let mut size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: Both descriptors and the size are live, and the optional name and settings are null.
+        let opened =
+            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+        assert_eq!(opened, 0, "no terminal");
+        // SAFETY: openpty returned these descriptors and nothing else owns them.
+        let master = unsafe { fs::File::from_raw_fd(master) };
+        // SAFETY: As above.
+        let slave = unsafe { fs::File::from_raw_fd(slave) };
+        let mut command = self.command(args);
+        command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
+        // SAFETY: Only async-signal-safe calls run between fork and exec.
+        let enter = || {
+            // SAFETY: Both calls are async-signal-safe.
+            unsafe { libc::setsid() };
+            // SAFETY: As above.
+            unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 0) };
+            Ok(())
+        };
+        // SAFETY: The closure runs only async-signal-safe calls between fork and exec.
+        unsafe { command.pre_exec(enter) };
+        let child = command.spawn().unwrap();
+        drop(command);
+        let (send, drawn) = std::sync::mpsc::channel();
+        let mut reading = master.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            // The terminal reports an error once its last user has gone; what was drawn is already read.
+            let _ = reading.read_to_end(&mut text);
+            let _ = send.send(text);
+        });
+        Terminal { master, child, drawn }
+    }
+
+    /// Waits for a stand-in to say it has been asked, so a signal lands while Rex is being waited on.
+    fn wait_for_rex(&self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !self.root.join("entered").exists() {
+            assert!(Instant::now() < until, "the stand-in rex was never asked");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Every call the stand-in `rex` received, as lists of words.
@@ -144,6 +200,39 @@ impl Scene {
 impl Drop for Scene {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A command running in a terminal of its own. Its output is read as it is drawn: macOS holds a
+/// program that is ending until what it wrote to its terminal has been read.
+struct Terminal {
+    master: fs::File,
+    child: Child,
+    drawn: std::sync::mpsc::Receiver<Vec<u8>>,
+}
+
+impl Terminal {
+    fn type_ctrl_c(&mut self) {
+        self.master.write_all(b"\x03").unwrap();
+    }
+
+    /// Waits for the command to end, and gives how it ended and everything it drew.
+    fn finish(mut self) -> (ExitStatus, Duration, String) {
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("the command was still running ten seconds after the interrupt");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let took = started.elapsed();
+        let drawn = self.drawn.recv_timeout(Duration::from_secs(10)).expect("the terminal never closed");
+        (status, took, String::from_utf8_lossy(&drawn).replace("\r\n", "\n"))
     }
 }
 
@@ -299,4 +388,118 @@ fn a_task_for_another_host_is_started_by_that_hosts_milo_and_changes_nothing_her
     let (ok, out, err) = said(&scene.task(&args));
     assert!(!ok && out.is_empty());
     assert_eq!(err, "milo: on devbox: /srv/app is not in a Git project; nothing was created\n");
+}
+
+#[test]
+fn ctrl_c_while_rex_is_waited_on_reports_the_worktree_and_claims_nothing_about_a_session() {
+    let scene = Scene::new();
+    scene.answer("block", "");
+    let mut terminal = scene.in_terminal(&["--agent", "codex", "--branch", "task/one", "--base", "main"]);
+    scene.wait_for_rex();
+    terminal.type_ctrl_c();
+    let (status, took, drawn) = terminal.finish();
+    let tree = scene.tree("task-one");
+    assert_eq!(status.code(), Some(1), "an ended launch is a failure, not a signal death: {status:?}");
+    assert!(took < Duration::from_secs(5), "the launcher kept waiting for Rex: {took:?}");
+    let expected = format!(
+        "milo: Interrupted while waiting for Rex. Created worktree {} on new branch task/one; it was not removed. Rex may have started a session; Milo did not check.\n",
+        tree.display()
+    );
+    assert!(drawn.ends_with(&expected), "{drawn:?}");
+    assert!(!drawn.contains("session session:"), "{drawn:?}");
+
+    assert_eq!(fs::read_to_string(tree.join("page.txt")).unwrap(), "one\n");
+    assert_eq!(scene.git(&["-C", tree.to_str().unwrap(), "branch", "--show-current"]).trim(), "task/one");
+    assert_eq!(scene.worktrees(), 2);
+    assert_eq!(scene.git(&["status", "--porcelain"]), "");
+    let asked: Vec<String> = scene.calls().iter().map(|call| call[3].clone()).collect();
+    assert_eq!(asked, ["whoami", "new"], "a second launch or a clean-up was asked of Rex");
+}
+
+#[test]
+fn a_signal_to_the_launcher_alone_ends_the_wait_without_waiting_out_rex() {
+    let scene = Scene::new();
+    scene.answer("block", "");
+    let mut command = scene.command(&["--agent", "codex", "--branch", "task/one", "--base", "main"]);
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    scene.wait_for_rex();
+    // SAFETY: The child is still ours to signal; it has not been waited for.
+    unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGINT) };
+    let started = Instant::now();
+    let output = child.wait_with_output().unwrap();
+    let (ok, out, err) = said(&output);
+    assert!(!ok && output.status.code() == Some(1) && out.is_empty(), "{:?} {out}", output.status);
+    assert!(started.elapsed() < Duration::from_secs(5), "waited for Rex: {:?}", started.elapsed());
+    assert!(err.starts_with("milo: Interrupted while waiting for Rex. Created worktree "), "{err}");
+    assert!(scene.tree("task-one").join("page.txt").is_file());
+    let asked: Vec<String> = scene.calls().iter().map(|call| call[3].clone()).collect();
+    assert_eq!(asked, ["whoami", "new"]);
+}
+
+#[test]
+fn ctrl_c_before_anything_is_created_ends_the_command_with_no_worktree_and_no_claim() {
+    let scene = Scene::new();
+    scene.answer("stall", "");
+    let mut terminal = scene.in_terminal(&["--agent", "codex", "--branch", "task/one", "--base", "main"]);
+    scene.wait_for_rex();
+    terminal.type_ctrl_c();
+    let (status, _, drawn) = terminal.finish();
+    assert_eq!(status.signal(), Some(2), "{status:?}");
+    for word in ["Created", "worktree", "session", "Interrupted", "milo:"] {
+        assert!(!drawn.contains(word), "{word} in {drawn:?}");
+    }
+    assert!(scene.worktrees() == 1 && !scene.root.join("project-worktrees").exists());
+    assert_eq!(scene.git(&["branch", "--list", "task/*"]), "");
+    assert!(scene.calls().iter().all(|call| call[3] == "whoami"), "{:?}", scene.calls());
+}
+
+#[test]
+fn a_task_that_is_never_interrupted_prints_what_it_always_did_in_a_terminal() {
+    let scene = Scene::new();
+    let terminal = scene.in_terminal(&["--agent", "codex", "--branch", "task/one", "--base", "main"]);
+    let (status, _, drawn) = terminal.finish();
+    assert_eq!(status.code(), Some(0), "{drawn}");
+    assert_eq!(drawn, format!("worktree {}\nsession {SESSION}\n", scene.tree("task-one").display()));
+
+    scene.answer("refuse", "");
+    let terminal = scene.in_terminal(&["--agent", "codex", "--branch", "task/two", "--base", "main"]);
+    let (status, _, drawn) = terminal.finish();
+    let kept =
+        format!("Created worktree {} on new branch task/two; it was not removed.", scene.tree("task-two").display());
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(drawn, format!("milo: Rex started no session. {kept}\n"));
+}
+
+#[test]
+fn ctrl_c_while_the_session_is_being_named_asks_rex_for_no_session() {
+    let scene = Scene::new();
+    // Git is slow only once the worktree exists, which is while the session's name is read.
+    let slow = format!(
+        "#!/bin/sh\nhere={}\nfor word in \"$@\"; do [ \"$word\" = worktree ] && exec /usr/bin/git \"$@\"; done\n[ -d \"$here/project-worktrees/task-one\" ] && {{ touch \"$here/entered\"; sleep 1; }}\nexec /usr/bin/git \"$@\"\n",
+        scene.root.display()
+    );
+    fs::create_dir_all(scene.root.join("exec")).unwrap();
+    let path = scene.root.join("exec/git");
+    fs::write(&path, slow).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    scene.program(
+        "git",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --exec-path ] && {{ echo {}/exec; exit 0; }}\nexec /usr/bin/git \"$@\"\n",
+            scene.root.display()
+        ),
+    );
+    let mut command = scene.command(&["--agent", "codex", "--branch", "task/one", "--base", "main"]);
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    scene.wait_for_rex();
+    // SAFETY: The child is still ours to signal; it has not been waited for.
+    unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGINT) };
+    let output = child.wait_with_output().unwrap();
+    let (ok, out, err) = said(&output);
+    let kept =
+        format!("Created worktree {} on new branch task/one; it was not removed.", scene.tree("task-one").display());
+    assert!(!ok && out.is_empty(), "{out}");
+    assert_eq!(err, format!("milo: Interrupted before Rex was asked for a session. {kept}\n"));
+    let asked: Vec<String> = scene.calls().iter().map(|call| call[3].clone()).collect();
+    assert_eq!(asked, ["whoami"], "Rex was asked to start a session after the interrupt");
 }

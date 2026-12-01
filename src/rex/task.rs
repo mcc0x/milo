@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::server::{parse_created, rex_from};
 use super::{finished, probe_output, program};
+use crate::interrupt;
 use crate::json::Value;
 
 /// A host over SSH or a tailnet can take longer to answer than the server of this terminal.
@@ -62,7 +63,7 @@ impl Started {
             command.args(["block", "call", "-s", &self.session, "-b", &self.block, "process"]);
             // A terminal that is gone ended with its program. Rex keeps one that failed at once.
             let exit = probe_output(&mut command, WAIT).map_or(Some(1), |reply| last_exit(&reply));
-            if exit.is_some() || Instant::now() >= until {
+            if exit.is_some() || interrupt::raised() || Instant::now() >= until {
                 return exit;
             }
             std::thread::sleep(Duration::from_millis(150));

@@ -2269,6 +2269,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/home.rs` | Runs Home, the picker `milo` opens, with settings and maintenance in the same terminal session. |
 | `src/home/mascot.rs` | Draws the mascot in coloured cells at four sizes. |
 | `src/icons.rs` | Chooses file and folder symbols and their colours. |
+| `src/interrupt.rs` | Lets one waiting command see a Ctrl-C as a flag, only while it holds the watch, so it can say what it created. |
 | `src/json.rs` | Validates JSON and lets callers read fields without copying values. |
 | `src/keys.rs` | Decodes keys, mouse events, pasted text, and terminal replies. |
 | `src/main.rs` | Parses and dispatches commands and supplies CLI help. |
