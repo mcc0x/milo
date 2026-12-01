@@ -6,6 +6,7 @@ use crate::help::{self, HintHits};
 use crate::keys::Key;
 use crate::screen::{Screen, Style};
 use crate::ui::{self, FAINT, HEADING};
+use crate::width::{CellWidth, byte_at_col, cell_width, str_width};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
@@ -14,6 +15,7 @@ pub(crate) enum Choice {
     Open,
     Reveal,
     Preview,
+    CopyPath,
 }
 
 impl Choice {
@@ -24,6 +26,7 @@ impl Choice {
             Self::Open => "Open in default app",
             Self::Reveal => "Reveal in Finder",
             Self::Preview => "Preview with tkmp",
+            Self::CopyPath => "Copy Relative Path",
         }
     }
 }
@@ -44,6 +47,7 @@ pub(crate) struct Menu {
     shown: usize,
     width: usize,
     footer: HintHits<'static>,
+    copy: Option<CopyPath>,
 }
 
 impl Menu {
@@ -60,6 +64,7 @@ impl Menu {
             shown: 0,
             width: 0,
             footer: HintHits::default(),
+            copy: None,
         }
     }
 
@@ -69,6 +74,10 @@ impl Menu {
 
     pub(crate) fn draw(&mut self, s: &mut Screen, path: &str) {
         s.clear();
+        if let Some(copy) = &mut self.copy {
+            self.footer = copy.draw(s);
+            return;
+        }
         // In a short split keep at least one selectable row, ahead of decoration.
         self.row = usize::from(s.h >= 3);
         let room = s.w.saturating_sub(2);
@@ -118,10 +127,26 @@ impl Menu {
     }
 
     pub(crate) fn hover_span(&self, x: usize, y: usize) -> Option<std::ops::Range<usize>> {
-        self.footer.span_at(x, y).or_else(|| self.hit(x, y).map(|(_, span)| span))
+        if self.copy.is_some() {
+            self.footer.hit(x, y).and_then(|(_, label, span)| (label == "Esc back").then_some(span))
+        } else {
+            self.footer.span_at(x, y).or_else(|| self.hit(x, y).map(|(_, span)| span))
+        }
     }
 
     pub(crate) fn key(&mut self, key: Key) -> Step {
+        if let Some(copy) = &mut self.copy {
+            return match key {
+                Key::Esc | Key::Char('q') | Key::Ctrl(b'a' | b'c') => Step::Close,
+                Key::Click(x, y) if self.footer.item_at(x, y) == Some("Esc back") => Step::Close,
+                _ => {
+                    if let Some(delta) = key.rows(copy.shown) {
+                        copy.top = copy.top.saturating_add_signed(delta).min(copy.last);
+                    }
+                    Step::Stay
+                }
+            };
+        }
         match key {
             Key::Esc | Key::Char('q') | Key::Ctrl(b'a') => Step::Close,
             Key::Click(x, y) => match self.footer.index_at(x, y) {
@@ -144,11 +169,110 @@ impl Menu {
             }
         }
     }
+
+    pub(crate) fn show_copy(&mut self, path: String) {
+        self.copy = Some(CopyPath { path, pending: true, top: 0, shown: 0, last: 0 });
+        self.footer = HintHits::default();
+    }
+}
+
+pub(crate) fn copy_text(path: &Path) -> Result<String, &'static str> {
+    let text = path.to_str().ok_or("This path is not valid Unicode")?;
+    if text.chars().any(|ch| matches!(cell_width(ch), CellWidth::Skip))
+        || text.starts_with(|ch| matches!(cell_width(ch), CellWidth::Attach))
+    {
+        return Err("This path has characters that cannot be shown safely");
+    }
+    Ok(text.to_owned())
+}
+
+struct CopyPath {
+    path: String,
+    pending: bool,
+    top: usize,
+    shown: usize,
+    last: usize,
+}
+
+impl CopyPath {
+    fn draw(&mut self, s: &mut Screen) -> HintHits<'static> {
+        if std::mem::take(&mut self.pending) {
+            s.copy(&self.path);
+        }
+        let heading = usize::from(s.h >= 4);
+        let hint = usize::from(s.h >= 3);
+        let width = if s.w >= 4 { s.w - 2 } else { s.w };
+        let x = usize::from(s.w >= 4);
+        let rows: Vec<_> = if width >= 2 {
+            let mut rest = self.path.as_str();
+            std::iter::from_fn(|| {
+                if rest.is_empty() {
+                    return None;
+                }
+                let mut end = byte_at_col(rest, width);
+                if str_width(&rest[..end]) > width {
+                    end = byte_at_col(rest, width - 1);
+                }
+                let (line, tail) = rest.split_at(end);
+                rest = tail;
+                Some(line)
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+        self.shown = s.h.saturating_sub(heading + hint);
+        self.last = rows.len().saturating_sub(self.shown);
+        self.top = self.top.min(self.last);
+        if heading != 0 {
+            ui::section_heading(s, 0, width, "Relative path");
+        }
+        for (y, line) in rows.iter().skip(self.top).take(self.shown).enumerate() {
+            s.put(x, heading + y, width, line, Style::PLAIN);
+        }
+        if hint == 0 {
+            return HintHits::default();
+        }
+        let hints: &[_] = if self.last > 0 {
+            &["Join lines", "↑↓ scroll"]
+        } else if rows.len() > 1 {
+            &["Join lines"]
+        } else {
+            &[]
+        };
+        let select = if s.w < 56 { "Shift+drag" } else { "Shift+drag to select" };
+        help::draw_hint(s, select, hints, "Esc back")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_path_wraps_by_cells_and_only_requests_the_clipboard_once() {
+        let path = "src/plan 日e\u{301}/notes.txt";
+        let mut menu = Menu::new(vec![Choice::CopyPath], Path::new("."));
+        menu.show_copy(copy_text(Path::new(path)).unwrap());
+        let mut s = Screen::sized(12, 4);
+        menu.draw(&mut s, "");
+        let mut request = b"\x1b]52;c;".to_vec();
+        crate::picture::append_base64(path.as_bytes(), &mut request);
+        request.extend_from_slice(b"\x1b\\");
+        assert_eq!(s.emitted().windows(request.len()).filter(|bytes| *bytes == request).count(), 1);
+        assert_eq!(&s.text()[1..3], &[" src/plan", " 日e\u{301}/notes."]);
+        menu.key(Key::End);
+        menu.draw(&mut s, "");
+        assert_eq!(&s.text()[1..3], &[" 日e\u{301}/notes.", " txt"]);
+        assert!(!s.emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+    }
+
+    #[test]
+    fn path_copy_refuses_controls_rather_than_copying_a_different_name() {
+        for path in ["tab\tname", "line\nname", "escape\x1bname", "c1\u{85}name", "bidi\u{202e}name"] {
+            assert!(copy_text(Path::new(path)).is_err(), "{path:?}");
+        }
+    }
 
     #[test]
     fn compact_menu_click_uses_the_visible_scrolled_choice() {

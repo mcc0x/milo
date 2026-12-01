@@ -1179,6 +1179,40 @@ mod tests {
     }
 
     #[test]
+    fn path_copy_uses_the_active_working_tab_and_is_not_an_editor_action() {
+        let f = Fixture::new();
+        f.write("draft.txt", "first\n");
+        f.write("other notes/Café.txt", "second\n");
+        f.commit("fixture");
+        let mut tabs = opened(&f, &["draft.txt", "other notes/Café.txt"]);
+        let mut s = Screen::sized(76, 10);
+        tabs.draw(&mut s);
+        tabs.key(Key::Char('e'));
+        tabs.draw(&mut s);
+        tabs.key(Key::Ctrl(b'a'));
+        tabs.key(Key::End);
+        tabs.key(Key::Enter);
+        tabs.draw(&mut s);
+        assert!(tabs.editing());
+        assert!(!s.emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+
+        tabs.key(Key::Ctrl(b'n'));
+        tabs.draw(&mut s);
+        tabs.key(Key::Char('a'));
+        tabs.key(Key::End);
+        tabs.draw(&mut s);
+        assert!(s.text().iter().any(|row| row.contains("Copy Relative Path")));
+        tabs.key(Key::Enter);
+        tabs.draw(&mut s);
+        let relative = tabs.reader().path.as_bytes();
+        let mut request = b"\x1b]52;c;".to_vec();
+        crate::picture::append_base64(relative, &mut request);
+        request.extend_from_slice(b"\x1b\\");
+        assert!(tabs.reader().path.ends_with("Café.txt") && tabs.reader().path.starts_with("other notes"));
+        assert!(s.emitted().windows(request.len()).any(|bytes| bytes == request));
+    }
+
+    #[test]
     fn opening_a_file_that_has_a_tab_shows_that_tab_and_its_draft() {
         let f = Fixture::new();
         f.write("src/a.txt", "first\n");
