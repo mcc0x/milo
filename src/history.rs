@@ -167,6 +167,7 @@ pub struct History {
     /// Whether to poll Git on a thread of its own, as the pane loop can wait for.
     refresh_away: bool,
     refresh: Option<refresh::Running>,
+    reload_queued: bool,
     patience: Duration,
     #[cfg(test)]
     listing_releases: Option<Arc<AtomicUsize>>,
@@ -201,6 +202,7 @@ impl History {
             listing: None,
             refresh_away: false,
             refresh: None,
+            reload_queued: false,
             // Tests see a commit's files in the frame after the key, unless they ask otherwise.
             patience: if cfg!(test) { Duration::from_secs(60) } else { PATIENCE },
             #[cfg(test)]
@@ -263,6 +265,9 @@ impl History {
                 self.text_git_marks = prefs.text_git_marks;
             }
             self.repo = repo.for_history();
+        } else if self.refresh_away {
+            self.queue_reload();
+            return;
         }
         self.load();
     }
@@ -271,29 +276,33 @@ impl History {
         if !self.repo.git {
             return;
         }
-        // What a refresh started before this read finds is no longer news.
-        self.refresh = None;
         self.repo.read();
         if let Some(commits) = commits_since(&self.repo, self.version.as_ref()) {
-            self.take_in(commits);
+            self.take_in(commits, self.patience);
         }
     }
 
     /// Shows the repository as just read: its commits if they moved, or else
     /// the same ones with the uncommitted work and the open commit's files of now.
-    fn take_in(&mut self, commits: Option<Vec<Commit>>) {
+    fn take_in(&mut self, commits: Option<Vec<Commit>>, patience: Duration) {
         let selected = self.selected();
         let uncommitted = self.repo.uncommitted_count();
         if let Some(commits) = commits {
-            self.replace_commits(commits, selected, uncommitted);
-        } else if self.load_files(self.patience) || self.uncommitted != uncommitted {
+            self.replace_commits(commits, selected, uncommitted, patience);
+        } else if self.load_files(patience) || self.uncommitted != uncommitted {
             self.uncommitted = uncommitted;
             self.rebuild_in_place(selected);
         }
     }
 
     /// Remembers the open commit and the cursor by hash when commits move.
-    fn replace_commits(&mut self, mut commits: Vec<Commit>, selected: Option<TimelineRow>, uncommitted: usize) {
+    fn replace_commits(
+        &mut self,
+        mut commits: Vec<Commit>,
+        selected: Option<TimelineRow>,
+        uncommitted: usize,
+        patience: Duration,
+    ) {
         self.detail = None;
         self.truncated = commits.len() > LIMIT;
         commits.truncate(LIMIT);
@@ -324,7 +333,7 @@ impl History {
         self.version = Some(self.repo.history_version());
         self.clicked = None;
         self.open = open;
-        self.load_files(self.patience);
+        self.load_files(patience);
         self.uncommitted = uncommitted;
         if follow {
             self.top = 0;
@@ -524,7 +533,7 @@ impl Pane for History {
             return true;
         }
         let away = self.refresh.is_some() || self.refresh_away && self.start_refresh();
-        if !away && self.repo.poll(&[]) {
+        if !away && !self.reload_queued && self.repo.poll(&[]) {
             self.load();
         }
         true

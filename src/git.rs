@@ -747,11 +747,14 @@ impl Repo {
         changed
     }
 
-    /// A *refresh* is a poll and, when the repository moved, everything a load
-    /// reads from Git, done on a copy of the repository so that it can run away
-    /// from the pane loop. `files` are the pending files on screen.
-    pub(crate) fn refreshed(mut self, files: &[PendingFile]) -> Refreshed {
-        let pending = if self.poll(files) {
+    /// Refreshes a copy of the repository away from the pane loop. A check
+    /// reads only if the poll detects a change to Git or the pending files on
+    /// screen; a reload reads again and forces a tracked recount.
+    pub(crate) fn refreshed(mut self, files: &[PendingFile], reload: bool) -> Refreshed {
+        if reload {
+            self.invalidate_tracked_diff();
+        }
+        let pending = if reload || self.poll(files) {
             self.read();
             self.pending()
         } else {

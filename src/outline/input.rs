@@ -130,8 +130,12 @@ impl Outline {
                 if self.repo.git {
                     self.untracked.request_sweep();
                     self.check_untracked(now);
-                    self.repo.invalidate_tracked_diff();
-                    self.reload();
+                    if self.refresh_away {
+                        self.queue_reload();
+                    } else {
+                        self.repo.invalidate_tracked_diff();
+                        self.reload();
+                    }
                 } else {
                     self.check_folder();
                 }

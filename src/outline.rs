@@ -120,6 +120,7 @@ pub struct Outline {
     /// Checks refresh away from the pane loop, which then takes them in when they finish.
     refresh_away: bool,
     refresh: Option<refresh::Running>,
+    reload_queued: bool,
 }
 
 impl Outline {
@@ -189,6 +190,7 @@ impl Outline {
             reading: None,
             refresh_away: false,
             refresh: None,
+            reload_queued: false,
         };
         if outline.repo.git {
             outline.load();
@@ -271,8 +273,6 @@ impl Outline {
 
     /// Rebuilds what the outline shows, returning the old files so new work can be marked.
     fn load(&mut self) -> Option<Vec<PendingFile>> {
-        // What a refresh started before this read finds is no longer news.
-        self.refresh = None;
         self.repo.read();
         let files = self.repo.pending()?;
         Some(self.take_in(files))
@@ -554,7 +554,7 @@ impl Pane for Outline {
         if self.repo.git {
             self.check_untracked(Instant::now());
             let away = self.refresh.is_some() || self.refresh_away && self.start_refresh(reader_settled);
-            if !away && self.repo.poll(&self.pending) {
+            if !away && !self.reload_queued && self.repo.poll(&self.pending) {
                 self.reload();
             }
         } else {

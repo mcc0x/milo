@@ -16,15 +16,16 @@ pub(super) struct Running {
     answer: Receiver<Refreshed>,
     /// What the reader sharing the pane said of itself when this started.
     reader_settled: bool,
+    reload: bool,
 }
 
 impl Running {
-    fn start(repo: Repo, files: Vec<PendingFile>, reader_settled: bool) -> io::Result<Self> {
+    fn start(repo: Repo, files: Vec<PendingFile>, reader_settled: bool, reload: bool) -> io::Result<Self> {
         let (send, answer) = mpsc::sync_channel(1);
         let ready = RefreshTask::spawn(move || {
-            let _ = send.send(repo.refreshed(&files));
+            let _ = send.send(repo.refreshed(&files, reload));
         })?;
-        Ok(Self { ready, answer, reader_settled })
+        Ok(Self { ready, answer, reader_settled, reload })
     }
 
     pub(super) fn fd(&self) -> RawFd {
@@ -33,11 +34,23 @@ impl Running {
 }
 
 impl Outline {
+    pub(super) fn queue_reload(&mut self) {
+        self.reload_queued = true;
+        if self.refresh.is_none() {
+            self.start_refresh(true);
+        }
+    }
+
     /// Starts a refresh from what is on screen. False if it could not be started.
     pub(super) fn start_refresh(&mut self, reader_settled: bool) -> bool {
         // A poll compares the stamps of tracked files only.
-        let files = self.pending.iter().filter(|file| file.kind != Kind::Untracked).cloned().collect();
-        self.refresh = Running::start(self.repo.clone(), files, reader_settled).ok();
+        let files = if self.reload_queued {
+            Vec::new()
+        } else {
+            self.pending.iter().filter(|file| file.kind != Kind::Untracked).cloned().collect()
+        };
+        self.refresh = Running::start(self.repo.clone(), files, reader_settled, self.reload_queued).ok();
+        self.reload_queued &= self.refresh.is_none();
         self.refresh.is_some()
     }
 
@@ -51,10 +64,13 @@ impl Outline {
             Err(TryRecvError::Empty) => return None,
         };
         let settled = running.reader_settled;
+        let busy = self.repo.busy();
+        self.reload_queued |= busy && running.reload;
         self.refresh = None;
-        // Git began changing the project while it was being read, so the answer
-        // can be half of one state and half of another. The next look waits for Git.
-        let Some(found) = found.filter(|_| !self.repo.busy()) else { return Some(false) };
+        if self.reload_queued {
+            return if !busy && self.start_refresh(settled) { None } else { Some(false) };
+        }
+        let Some(found) = found.filter(|_| !busy) else { return Some(false) };
         self.repo = found.repo;
         if let Some(files) = found.pending {
             let old = self.take_in(files);
@@ -269,17 +285,63 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_reload_supersedes_a_refresh_that_is_still_running() {
+    fn repeated_reloads_queue_one_new_scan_and_do_not_show_the_superseded_answer() {
         let f = project();
         let mut o = open(&f).refreshing_away();
         f.write("notes.txt", "one\n");
         o.check();
+        let first = o.unfinished_check();
+        let before = rows(&mut o);
         f.write("later.txt", "two\n");
         o.key(Key::Char('r'));
-        // The reload read Git after the refresh began, so the refresh has nothing newer.
+        o.key(Key::Char('r'));
+        assert_eq!(o.unfinished_check(), first);
+        assert_eq!(finish(&mut o), None);
+        assert_eq!(rows(&mut o), before);
+        assert_eq!(finish(&mut o), Some(true));
         assert!(o.unfinished_check().is_none());
-        assert_eq!(o.finish_check(), None);
         assert!(shows(&mut o, "notes.txt") && shows(&mut o, "later.txt"));
+    }
+
+    #[test]
+    fn a_manual_reload_recounts_after_attributes_change_and_keeps_the_selected_file() {
+        let f = project();
+        let path = "src/main.rs";
+        f.write(path, "one\ntwo\n");
+        let mut o = open(&f).refreshing_away();
+        let counts = |o: &Outline| {
+            let row = o.tree.row(o.tree.row_of(path).unwrap()).unwrap();
+            (row.add, row.del)
+        };
+        assert_eq!(o.selected_path().as_deref(), Some(path));
+        assert_eq!(counts(&o), (2, 1));
+        f.write(".git/info/attributes", "src/main.rs -diff\n");
+        assert!(o.check());
+        assert_eq!(finish(&mut o), Some(true));
+        assert_eq!(counts(&o), (2, 1));
+
+        o.key(Key::Char('r'));
+        assert_eq!(finish(&mut o), Some(true));
+        assert_eq!(counts(&o), (0, 0));
+        assert_eq!(o.selected_path().as_deref(), Some(path));
+    }
+
+    #[test]
+    fn a_manual_recount_is_retried_if_git_holds_the_index_when_it_finishes() {
+        let f = project();
+        let mut o = open(&f).refreshing_away();
+        let before = rows(&mut o);
+        f.write("notes.txt", "one\n");
+        o.key(Key::Char('r'));
+        let lock = f.root.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        assert_eq!(finish(&mut o), Some(false));
+        assert_eq!(rows(&mut o), before);
+
+        fs::remove_file(lock).unwrap();
+        assert!(o.check());
+        assert_eq!(finish(&mut o), Some(true));
+        assert!(shows(&mut o, "notes.txt"));
     }
 
     #[test]
