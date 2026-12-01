@@ -573,6 +573,124 @@ fn review_fixture(f: &Fixture) -> String {
 }
 
 #[test]
+fn find_jumps_between_literal_matches_without_moving_the_underlying_read_position() {
+    let f = Fixture::new();
+    let source = (1..=100)
+        .map(|line| match line {
+            38 => format!("{:54}界{:16}\t[a.b] [a.b]\n", "wide", ""),
+            73 => "[a.b]\n".into(),
+            80 => "[A.B]\n".into(),
+            86 => "removed-only\n".into(),
+            _ => format!("row {line}\n"),
+        })
+        .collect::<String>();
+    f.write("page.txt", &source);
+    f.commit("before");
+    let path = f.root.join("page.txt");
+    let mut repo = Repo::open(&f.root).unwrap();
+    repo.read();
+    let history = repo.history(1).unwrap();
+    let old = CommitId::parse(&history[0].hash).unwrap();
+    f.write("page.txt", &source.replace("[A.B]", "newer"));
+    f.commit("newer");
+    f.write(
+        "page.txt",
+        &source.replace("[A.B]", "newer").replace("removed-only", "replacement").replacen("row 1\n", "changed\n", 1),
+    );
+    let mut reader = Reader::open(&path).unwrap();
+    let before = drawn(&mut reader, 34, 12);
+    assert_eq!(reader.key(Key::Char('/')), After::Stay);
+    assert_eq!(reader.paste(Some("[a.b]")), After::Stay);
+    assert!(drawn(&mut reader, 34, 12)[11].contains("Find: [a.b]"));
+    reader.key(Key::Enter);
+    let mut screen = Screen::sized(34, 12);
+    reader.draw(&mut screen);
+    let emphasis = b"\x1b[0;7m[a.b]";
+    assert!(screen.emitted().windows(emphasis.len()).any(|seq| seq == emphasis));
+    for (line, column, next) in [(38, 76, 'n'), (38, 82, 'n'), (73, 0, 'n'), (38, 76, 'N'), (73, 0, 'N'), (38, 82, 'N')]
+    {
+        let rows = drawn(&mut reader, 34, 12);
+        assert!(rows[11].contains(&format!("Line {line} · n/N · ↵ keep · Esc")));
+        assert!(rows[..11].iter().any(|row| row.contains("[a.b]")), "{rows:?}");
+        assert_eq!(reader.find.as_ref().unwrap().hit().unwrap().columns.start, column);
+        reader.key(Key::Char(next));
+    }
+    reader.key(Key::Esc);
+    assert_eq!(drawn(&mut reader, 34, 12), before);
+    reader.key(Key::Char('n'));
+    assert!(drawn(&mut reader, 34, 12)[11].contains("Change 2 of 2"));
+    reader.key(Key::Char('N'));
+    assert!(drawn(&mut reader, 34, 12)[11].contains("Change 1 of 2"));
+
+    reader.key(Key::Char('/'));
+    reader.paste(Some("removed-only"));
+    reader.key(Key::Enter);
+    assert!(drawn(&mut reader, 34, 12)[11].contains("No match"));
+    reader.key(Key::Char('/'));
+    for _ in "removed-only".chars() {
+        reader.key(Key::Backspace);
+    }
+    reader.paste(Some("[A.B]"));
+    reader.key(Key::Enter);
+    assert!(drawn(&mut reader, 34, 12)[11].contains("No match"));
+    reader.key(Key::Esc);
+    reader.key(Key::Char('c'));
+    assert_eq!(reader.key(Key::Char('/')), After::Ignored);
+
+    let mut snapshot = Reader::at_commit(&path, old).unwrap();
+    drawn(&mut snapshot, 34, 12);
+    snapshot.key(Key::Char('/'));
+    snapshot.paste(Some("[A.B]"));
+    snapshot.key(Key::Enter);
+    assert!(drawn(&mut snapshot, 34, 12)[11].contains("Line 80"));
+    snapshot.key(Key::Enter);
+    assert!(drawn(&mut snapshot, 34, 12).iter().any(|row| row.contains("[A.B]")));
+    assert!(!snapshot.editing());
+}
+
+#[test]
+fn find_query_is_bounded_and_not_evaluated_while_typing_or_resizing() {
+    let f = Fixture::folder();
+    f.write("large.txt", &format!("{}unique tail\n", "ordinary text\n".repeat(135_000)));
+    let mut reader = Reader::open(&f.root.join("large.txt")).unwrap();
+    drawn(&mut reader, 85, 17);
+    reader.key(Key::Char('/'));
+    reader.paste(Some(&"é".repeat(600)));
+    assert_eq!(reader.key(Key::Char('x')), After::Ignored);
+    assert!(!drawn(&mut reader, 34, 12)[11].contains("No match"));
+    reader.key(Key::Esc);
+    reader.key(Key::Char('/'));
+    reader.paste(Some("unique tail\nignored"));
+    assert!(drawn(&mut reader, 85, 17)[16].contains("Find: unique tail"));
+    assert!(drawn(&mut reader, 34, 12)[11].contains("Find: unique tail"));
+    reader.key(Key::Enter);
+    assert!(drawn(&mut reader, 34, 12)[11].contains("Line 135001"));
+}
+
+#[test]
+fn find_only_searches_source_and_uses_literal_tabs_and_question_marks() {
+    let f = Fixture::folder();
+    f.write("page.md", "# Title\n\nstart\tthere?\nstart   there?\n");
+    let mut reader = Reader::open(&f.root.join("page.md")).unwrap();
+    drawn(&mut reader, 50, 8);
+    assert_eq!(reader.key(Key::Char('/')), After::Ignored);
+    reader.key(Key::Char('m'));
+    assert_eq!(reader.key(Key::Char('/')), After::Stay);
+    reader.paste(Some("start\tthere"));
+    reader.key(Key::Char('?'));
+    reader.key(Key::Enter);
+    assert!(drawn(&mut reader, 50, 8)[7].contains("Line 3"));
+    reader.key(Key::Char('n'));
+    assert!(drawn(&mut reader, 50, 8)[7].contains("Line 3"));
+    reader.key(Key::Esc);
+    reader.key(Key::Char('e'));
+    assert!(reader.editor.is_some());
+    reader.key(Key::Char('/'));
+    assert!(reader.find.is_none());
+    assert!(drawn(&mut reader, 50, 8).iter().any(|row| row.contains("/# Title")));
+}
+
+#[test]
 fn changes_only_keeps_context_and_jump_position_in_working_and_committed_diffs() {
     let f = Fixture::new();
     let edited = review_fixture(&f);

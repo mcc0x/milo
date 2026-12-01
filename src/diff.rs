@@ -26,6 +26,7 @@ pub struct Line {
     /// The current line number, or its number in the base if it was removed.
     pub number: u32,
     pub text: String,
+    source: Option<Box<str>>,
     /// Width of the source text, measured once so long lines need not be measured on every draw.
     pub width: usize,
     /// Display bytes to emphasize, in order, including the base of any changed mark.
@@ -41,8 +42,25 @@ impl Line {
     }
 
     fn edited(kind: LineKind, number: u32, text: &str, mut changed: Vec<Range<usize>>, annotation: String) -> Self {
-        let (text, width) = clean(text, &mut changed);
-        Self { kind, number, text, width, changed: changed.into_boxed_slice(), annotation }
+        let (shown, width) = clean(text, &mut changed);
+        let source = (kind != LineKind::Del && shown != text).then(|| text.into());
+        Self { kind, number, text: shown, source, width, changed: changed.into_boxed_slice(), annotation }
+    }
+
+    pub fn source(&self) -> &str {
+        self.source.as_deref().unwrap_or(&self.text)
+    }
+
+    pub fn source_column(&self, byte: usize) -> usize {
+        let prefix = &self.source()[..byte];
+        if prefix.bytes().all(|b| matches!(b, b' '..=b'~')) {
+            return byte;
+        }
+        prefix.chars().fold(0, |col, c| match c {
+            '\t' => col + TAB - col % TAB,
+            c if c.is_control() => col,
+            c => col + char_width(c),
+        })
     }
 
     pub fn display_width(&self) -> usize {

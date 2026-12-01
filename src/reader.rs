@@ -8,6 +8,7 @@ mod draw;
 mod edit;
 #[cfg(test)]
 mod edit_tests;
+mod find;
 mod handed;
 mod inbox;
 mod markdown;
@@ -147,6 +148,7 @@ pub struct Reader {
     read_only: Option<ReadOnly>,
     /// The draft, while the file is being edited.
     editor: Option<Box<Editor>>,
+    find: Option<find::Find>,
     actions: Option<Menu>,
     hints: Hints,
     /// The draft's top line, while the freshly inspected source is still loading.
@@ -584,6 +586,7 @@ impl Reader {
             pan_limit: 0,
             read_only: None,
             editor: None,
+            find: None,
             actions: None,
             hints: Hints::default(),
             pending_editor_line: None,
@@ -636,6 +639,7 @@ impl Reader {
             editor.go_to(spot);
             return;
         }
+        self.find = None;
         self.spot = Some(spot);
         self.placing = true;
         self.change_notice = Some((JumpNotice::Spot(spot), now + CHANGE_NOTICE));
@@ -777,6 +781,15 @@ impl Pane for Reader {
             key("n N  ", "next/prev change"),
             key("←→   ", "scroll (h l)"),
         ];
+        if self.find_available() {
+            rows.extend([
+                key("/    ", "find literal text"),
+                note("Case-sensitive"),
+                key("Enter", "find, then keep"),
+                key("n N  ", "next/prev in Find"),
+                key("Esc  ", "cancel Find"),
+            ]);
+        }
         if self.markdown().is_some() {
             rows.push(key("m    ", "render Markdown"));
         }
@@ -843,7 +856,7 @@ impl Pane for Reader {
     }
 
     fn editing(&self) -> bool {
-        self.editor.is_some()
+        self.editor.is_some() || self.find.is_some()
     }
 
     fn paste(&mut self, text: Option<&str>) -> After {
@@ -853,7 +866,7 @@ impl Pane for Reader {
                 let step = editor.paste(text, now);
                 self.apply(step, now)
             }
-            None => After::Ignored,
+            None => self.paste_find(text),
         }
     }
 
@@ -950,6 +963,9 @@ impl Pane for Reader {
 
 impl Reader {
     fn input(&mut self, key: Key, now: Instant) -> After {
+        if self.find.is_some() {
+            return self.find_key(key);
+        }
         if let Some(menu) = &mut self.actions {
             return match menu.key(key) {
                 actions::Step::Stay => After::Stay,
@@ -1032,6 +1048,10 @@ impl Reader {
         }
         let before = (self.top, self.pan);
         match key {
+            Key::Char('/') if self.find_available() => {
+                self.find = Some(find::Find::default());
+                return After::Stay;
+            }
             Key::Char('q') | Key::Esc => return After::Leave,
             Key::Char('e') => return self.edit(now),
             Key::Char('n') => return self.jump(Direction::Next, now),

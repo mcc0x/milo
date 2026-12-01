@@ -983,6 +983,35 @@ mod tests {
     }
 
     #[test]
+    fn finding_in_one_tab_keeps_the_other_tab_and_saved_places_unchanged() {
+        let f = Fixture::folder();
+        f.write("a.txt", &format!("{}a-only\n", "first\n".repeat(20)));
+        f.write("b.txt", "second\n");
+        let mut tabs = opened(&f, &["a.txt", "b.txt"]).remembering(state(&f));
+        let original = tabs.list(&f.root);
+        drawn(&mut tabs, 34, 12);
+        tabs.key(Key::Char('/'));
+        typed(&mut tabs, "a-only");
+        tabs.key(Key::Enter);
+        assert!(drawn(&mut tabs, 34, 12)[11].contains("Line 21"));
+        assert_eq!(tabs.list(&f.root), original);
+        tabs.key(Key::Ctrl(b'n'));
+        assert!(drawn(&mut tabs, 34, 12)[2].contains("second"));
+        assert!(tabs.reader().find.is_none());
+        tabs.key(Key::Char('/'));
+        typed(&mut tabs, "b-only");
+        tabs.key(Key::Ctrl(b'p'));
+        assert!(drawn(&mut tabs, 34, 12)[11].contains("Line 21"));
+        tabs.key(Key::Esc);
+        assert_eq!(tabs.list(&f.root), original);
+        tabs.key(Key::Ctrl(b'n'));
+        assert!(drawn(&mut tabs, 34, 12)[11].contains("Find: b-only"));
+        tabs.record();
+        let saved = Shelf::new(state(&f), &f.root).last().unwrap();
+        assert_eq!(saved.entries, original.entries);
+    }
+
+    #[test]
     fn one_file_draws_as_the_reader_alone_and_a_second_adds_the_strip() {
         let f = Fixture::folder();
         f.write("a.txt", "first\n");
