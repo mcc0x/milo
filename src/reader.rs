@@ -216,6 +216,7 @@ struct WorkingFile {
     attributes: content::Attributes,
     notified: bool,
     stamp: Option<content::WorkingStamp>,
+    text_refresh: Option<content::TextRefresh>,
     media: Option<media_load::State>,
     media_check: Option<content::MediaCheck>,
     media_recheck: bool,
@@ -531,6 +532,7 @@ impl Reader {
     fn hide(&mut self) {
         self.actions = None;
         self.clear_hits();
+        self.cancel_text_refresh();
         self.park_media();
     }
 
@@ -932,6 +934,21 @@ impl Pane for Reader {
         true
     }
 
+    fn check_with_watcher(&mut self, _watching: bool, _started: Instant) -> bool {
+        match self.start_text_refresh() {
+            Some(settled) => settled,
+            None => self.check(),
+        }
+    }
+
+    fn unfinished_check(&self) -> Option<crate::sys::RawFd> {
+        self.text_refresh_fd()
+    }
+
+    fn finish_check(&mut self) -> Option<bool> {
+        self.finish_text_refresh()
+    }
+
     fn next_frame(&self) -> Option<Duration> {
         let now = Instant::now();
         match &self.editor {
@@ -1087,6 +1104,7 @@ impl Reader {
                 if let Some(preview) = &mut self.markdown_preview {
                     preview.stop_follow();
                 }
+                self.cancel_text_refresh();
                 self.editor = Some(Box::new(editor));
                 self.clear_hits();
                 self.clear_change();
@@ -1104,8 +1122,11 @@ impl Reader {
         if let Some(why) = FORBIDDEN.get() {
             return Err(ReadOnly(why));
         }
-        // What is shown decides part of the answer, so bring it up to date first.
-        self.refresh(false);
+        if self.text_refresh_fd().is_some() {
+            self.read_only = self.edit_refusal();
+        } else {
+            self.refresh(false);
+        }
         if let Some(why) = self.read_only {
             return Err(why);
         }

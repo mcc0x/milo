@@ -405,7 +405,7 @@ impl Tabs {
         }
         self.activate(tab);
         let reader = self.reader_mut();
-        if !reader.git_busy() {
+        if !reader.git_busy() && reader.unfinished_check().is_none() {
             reader.filesystem_changed();
             reader.check();
         }
@@ -700,6 +700,18 @@ impl Pane for Tabs {
         self.reader_mut().check()
     }
 
+    fn check_with_watcher(&mut self, watching: bool, started: Instant) -> bool {
+        self.reader_mut().check_with_watcher(watching, started)
+    }
+
+    fn unfinished_check(&self) -> Option<RawFd> {
+        self.reader().unfinished_check()
+    }
+
+    fn finish_check(&mut self) -> Option<bool> {
+        self.reader_mut().finish_check()
+    }
+
     fn external_fd(&self) -> Option<RawFd> {
         self.inbox.as_ref().map(Inbox::fd)
     }
@@ -856,6 +868,18 @@ impl Pane for TabSets {
 
     fn check(&mut self) -> bool {
         self.tabs.as_mut().is_none_or(Tabs::check)
+    }
+
+    fn check_with_watcher(&mut self, watching: bool, started: Instant) -> bool {
+        self.tabs.as_mut().is_none_or(|tabs| tabs.check_with_watcher(watching, started))
+    }
+
+    fn unfinished_check(&self) -> Option<RawFd> {
+        self.tabs.as_ref()?.unfinished_check()
+    }
+
+    fn finish_check(&mut self) -> Option<bool> {
+        self.tabs.as_mut()?.finish_check()
     }
 
     fn external_fd(&self) -> Option<RawFd> {

@@ -453,7 +453,7 @@ fn finish_watched_look(
 }
 
 /// Takes in a check that was left running, once it has an answer or the pane has dropped it.
-fn finish_away_check(
+pub(super) fn finish_away_check(
     pane: &mut dyn Pane,
     watcher: &mut Watcher,
     pace: &mut Option<Pace>,

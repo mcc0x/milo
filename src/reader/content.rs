@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::disk::ReadOnly;
 use super::media_load::{self, Format, Load, Outcome, SourceJob, State};
@@ -13,8 +14,8 @@ use super::video::Bookmark;
 use super::working_path::{Entry, LookupError, Root, Stamp};
 use super::{Body, MarkdownBody, Reader, Source, Text, WorkingFile};
 use crate::diff::{self, FileDiff, Line, LineKind};
-use crate::git::run::OutputError;
-use crate::git::{CommitId, CommitVersion, DIFF_LIMIT, GIT_UNAVAILABLE, Kind, PendingFile, Repo};
+use crate::git::run::{OutputError, RefreshTask};
+use crate::git::{CommitId, CommitVersion, DIFF_LIMIT, DiffStamp, GIT_UNAVAILABLE, Kind, PendingFile, Repo};
 use crate::read::Content;
 use crate::syntax;
 
@@ -129,6 +130,7 @@ fn enclosing_worktree<'a>(dir: &'a Path, resolved: &Path) -> Option<Option<(&'a 
 }
 
 /// Poll only the rules that can affect the selected path, not sibling directories.
+#[derive(Clone)]
 pub(super) struct Attributes(Vec<(PathBuf, Option<Stamp>)>);
 
 impl Attributes {
@@ -197,6 +199,7 @@ impl WorkingTarget {
             attributes,
             notified: false,
             stamp: None,
+            text_refresh: None,
             media: None,
             media_check: None,
             media_recheck: false,
@@ -330,6 +333,60 @@ pub(super) struct MediaCheck {
     job: SourceJob<Option<Checked>>,
 }
 
+pub(super) struct TextRefresh {
+    task: RefreshTask,
+    answer: Receiver<Option<TextAnswer>>,
+}
+
+struct TextAnswer {
+    repo: Repo,
+    stamp: WorkingStamp,
+    index: Option<DiffStamp>,
+    attributes: Attributes,
+    update: Option<(Kind, Body)>,
+}
+
+impl TextRefresh {
+    fn start(work: &WorkingFile, path: String, stamp: WorkingStamp) -> Option<Self> {
+        let root = work.root.try_clone().ok()?;
+        let relative = work.relative.clone();
+        let mut repo = work.repo.clone();
+        let mut attributes = work.attributes.clone();
+        let read_status = work.stamp != Some(stamp);
+        let force = work.notified;
+        let (send, answer) = mpsc::sync_channel(1);
+        let task = RefreshTask::spawn(move || {
+            let read = || {
+                let (entry, before) = WorkingStamp::at(&repo, &root, &relative);
+                if before != stamp || repo.busy() {
+                    return None;
+                }
+                let force = attributes.changed() || force;
+                let index = repo.diff_index();
+                let update = if read_status || repo.read_if_changed() || force {
+                    if read_status {
+                        repo.read();
+                    }
+                    if repo.busy() || WorkingStamp::at(&repo, &root, &relative).1 != stamp {
+                        return None;
+                    }
+                    let patch = repo.ok().then(|| file_diff(&mut repo, &path)).flatten();
+                    if WorkingStamp::at(&repo, &root, &relative).1 != stamp {
+                        return None;
+                    }
+                    text_update(&entry, patch, &path, repo.ok())
+                } else {
+                    None
+                };
+                Some(TextAnswer { repo, stamp, index, attributes, update })
+            };
+            let _ = send.send(read());
+        })
+        .ok()?;
+        Some(Self { task, answer })
+    }
+}
+
 fn can_read_text_patch(entry: &Result<Entry<'_>, LookupError>) -> bool {
     // Git limits patch output, not how much of the working file it can read.
     entry.as_ref().is_ok_and(|entry| entry.is_regular() && !entry.is_dataless() && entry.size() <= DIFF_LIMIT)
@@ -377,6 +434,74 @@ impl MediaCheck {
 }
 
 impl Reader {
+    pub(super) fn start_text_refresh(&mut self) -> Option<bool> {
+        let Source::Working(work) = &mut self.source else { return None };
+        if self.editor.is_some() || work.media.is_some() || Format::at(&self.path, &work.relative).is_some() {
+            return None;
+        }
+        if work.text_refresh.is_some() {
+            return Some(true);
+        }
+        let (_, stamp) = WorkingStamp::at(&work.repo, &work.root, &work.relative);
+        if !stamp.compare {
+            return None;
+        }
+        work.text_refresh = TextRefresh::start(work, self.path.clone(), stamp);
+        if work.text_refresh.is_none() {
+            return Some(false);
+        }
+        work.notified = false;
+        Some(true)
+    }
+
+    pub(super) fn text_refresh_fd(&self) -> Option<crate::sys::RawFd> {
+        let Source::Working(work) = &self.source else { return None };
+        Some(work.text_refresh.as_ref()?.task.fd())
+    }
+
+    pub(super) fn cancel_text_refresh(&mut self) {
+        if let Source::Working(work) = &mut self.source
+            && work.text_refresh.take().is_some()
+        {
+            work.notified = true;
+        }
+    }
+
+    pub(super) fn finish_text_refresh(&mut self) -> Option<bool> {
+        let Source::Working(work) = &mut self.source else { return None };
+        let answer = match work.text_refresh.as_ref()?.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => return None,
+        };
+        work.text_refresh = None;
+        let Some(TextAnswer { repo, stamp, index, mut attributes, update }) = answer else {
+            work.notified = true;
+            return Some(false);
+        };
+        let (entry, observed) = WorkingStamp::at(&work.repo, &work.root, &work.relative);
+        if work.notified
+            || observed != stamp
+            || work.repo.busy()
+            || work.repo.diff_index() != index
+            || attributes.changed()
+        {
+            work.notified = true;
+            return Some(false);
+        }
+        work.repo = repo;
+        work.attributes = attributes;
+        if let Some((kind, body)) = update {
+            let markdown = is_working_markdown(&entry, &work.relative);
+            work.stamp = Some(stamp);
+            self.kind = kind;
+            self.replace_working_body(body, markdown);
+            self.top = self.top.min(self.last_top());
+        }
+        self.read_only = self.edit_refusal();
+        Some(true)
+    }
+
     /// Opens a working file, which Git may remember even if its directory is gone.
     pub fn open(file: &Path) -> Option<Self> {
         WorkingTarget::resolve(file).map(WorkingTarget::load)
@@ -507,43 +632,18 @@ impl Reader {
         } else {
             Some(unchanged())
         };
-        let note = match &entry {
-            Err(LookupError::Outside) => Some("This path now leads outside the project."),
-            Ok(entry) if entry.is_special() => Some(NOT_FILE),
-            _ => None,
-        };
-        if let Some(note) = note {
-            self.kind = Kind::None;
-            *last = Some(stamp);
-            self.replace_body(Body::Note(note));
-            return;
-        }
-        let Some(patch) = patch else {
-            let note = match working_content(&entry, 0) {
-                Content::Unreadable => "This file cannot be read.",
-                Content::NotFile => NOT_FILE,
-                _ if !repo.ok() => return,
-                Content::Gone => "This file is gone.",
-                _ => "Too large to show.",
-            };
-            self.kind = Kind::None;
-            *last = Some(stamp);
-            self.replace_body(Body::Note(note));
-            return;
-        };
-        let picture_suffix = crate::picture::is_picture(&self.path);
-        self.kind = patch.kind;
+        let Some((kind, body)) = text_update(&entry, patch, &self.path, repo.ok()) else { return };
+        let markdown = is_working_markdown(&entry, relative);
+        self.kind = kind;
         *last = Some(stamp);
-        let lang = syntax::for_file(&self.path);
-        let mut body = working_body(&entry, patch, picture_suffix, lang);
-        let working_markdown = entry.as_ref().is_ok_and(Entry::is_regular)
-            && relative
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+        self.replace_working_body(body, markdown);
+    }
+
+    fn replace_working_body(&mut self, mut body: Body, working_markdown: bool) {
         // An empty regular file can render and follow, without replacing the
         // previous reading position with the position of an empty snapshot.
         if working_markdown && matches!(body, Body::Note(EMPTY)) {
-            body = Body::Text(Text::new(Vec::new(), lang));
+            body = Body::Text(Text::new(Vec::new(), syntax::for_file(&self.path)));
         }
         if working_markdown && let Body::Text(text) = &mut body {
             let empty = text.lines.iter().all(|line| line.kind == LineKind::Del);
@@ -647,6 +747,40 @@ impl Reader {
         work.media = Some(State::Parked(bookmark));
         self.body = Body::Note(media_load::PENDING);
     }
+}
+
+fn is_working_markdown(entry: &Result<Entry<'_>, LookupError>, relative: &Path) -> bool {
+    entry.as_ref().is_ok_and(Entry::is_regular)
+        && relative
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+fn text_update(
+    entry: &Result<Entry<'_>, LookupError>,
+    patch: Option<FileDiff>,
+    path: &str,
+    git_ok: bool,
+) -> Option<(Kind, Body)> {
+    let note = match entry {
+        Err(LookupError::Outside) => "This path now leads outside the project.",
+        Ok(entry) if entry.is_special() => NOT_FILE,
+        _ => match patch {
+            Some(patch) => {
+                let kind = patch.kind;
+                let body = working_body(entry, patch, crate::picture::is_picture(path), syntax::for_file(path));
+                return Some((kind, body));
+            }
+            None => match working_content(entry, 0) {
+                Content::Unreadable => "This file cannot be read.",
+                Content::NotFile => NOT_FILE,
+                _ if !git_ok => return None,
+                Content::Gone => "This file is gone.",
+                _ => "Too large to show.",
+            },
+        },
+    };
+    Some((Kind::None, Body::Note(note)))
 }
 
 fn start_preview(

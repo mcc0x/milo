@@ -1,6 +1,6 @@
 //! Delimiters that depend on the opener rather than a fixed table entry.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{Class, Escape, Quote, find_end, is_word, string_end, word_end};
 
@@ -21,11 +21,11 @@ pub(super) enum Dialect {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Delimiter {
     RustRaw(u8),
-    CppRaw(Rc<[u8]>),
+    CppRaw(Arc<[u8]>),
     CsharpRaw(usize),
-    Heredoc(Rc<[u8]>),
+    Heredoc(Arc<[u8]>),
     /// A heredoc that ends only at a line holding its label and nothing else.
-    Alone(Rc<[u8]>),
+    Alone(Arc<[u8]>),
     Template(Template),
     /// A Lua long string and the number of `=` between its brackets.
     LuaString(u8),
@@ -294,7 +294,7 @@ fn heredoc_open(after: &[u8]) -> Option<(usize, &[u8])> {
 pub struct Template {
     /// Brace depth inside `${…}`, or `None` while in the text of a template.
     braces: Option<usize>,
-    parent: Option<Rc<Parent>>,
+    parent: Option<Arc<Parent>>,
     barrier: Option<Barrier>,
 }
 
@@ -321,14 +321,14 @@ impl Barrier {
 #[derive(Debug)]
 struct Parent {
     braces: usize,
-    parent: Option<Rc<Self>>,
+    parent: Option<Arc<Self>>,
 }
 
 impl Drop for Parent {
     fn drop(&mut self) {
         // A file can contain deeply nested templates. Drop unique ancestors iteratively.
         let mut next = self.parent.take();
-        while let Some(mut parent) = next.and_then(Rc::into_inner) {
+        while let Some(mut parent) = next.and_then(Arc::into_inner) {
             next = parent.parent.take();
         }
     }
@@ -340,7 +340,7 @@ impl PartialEq for Template {
             && self.barrier == other.barrier
             && match (&self.parent, &other.parent) {
                 (None, None) => true,
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 _ => false,
             }
     }
@@ -364,7 +364,7 @@ impl Template {
                             b'{' => self.braces = Some(braces + 1),
                             b'}' => self.braces = braces.checked_sub(1),
                             b'`' => {
-                                self.parent = Some(Rc::new(Parent { braces, parent: self.parent.take() }));
+                                self.parent = Some(Arc::new(Parent { braces, parent: self.parent.take() }));
                                 self.braces = None;
                             }
                             _ => {}
