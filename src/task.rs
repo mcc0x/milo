@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::git::worktrees::hex;
 use crate::git::{self, worktrees};
-use crate::{rex, titles};
+use crate::{interrupt, rex, titles};
 use harness::{Harness, SearchPath};
 
 pub(crate) const HELP: &str = "\
@@ -38,7 +38,7 @@ AGENT is claude (Claude Code), codex (Codex), omp (oh-my-pi) or opencode (OpenCo
 --project DIR names the project; the current folder otherwise.
 --host HOST starts the task on another Rex host: a label from `rex hosts` or a server address, as for `rex -S`. --project, --worktree and --path are then folders on that host, written in full, and the host needs this version of milo on the search path of its login shell.
 
-On success two lines are printed, `worktree DIR` and `session ID`, with `host HOST` after them for another host. Everything is checked before anything is created. If a step fails after that, the message says what exists; Milo removes nothing, and never pushes, merges or cleans up.
+On success two lines are printed, `worktree DIR` and `session ID`, with `host HOST` after them for another host. Everything is checked before anything is created. If a step fails after that, or Ctrl-C ends the wait for Rex, the message says what exists; Milo removes nothing, and never pushes, merges or cleans up.
 
 In Rex, the action Milo: New Agent Task… asks for the same choices in the command palette and starts the task the same way.";
 
@@ -241,18 +241,49 @@ fn launch(request: &Request<'_>, search: &SearchPath) -> Result<String, String> 
     if !rex::task::reachable(None) {
         return Err(format!("no Rex server answered; {UNTOUCHED}"));
     }
+    // From here something may exist, so a Ctrl-C is reported instead of ending the command unseen.
+    let _watch = interrupt::Watch::start();
     if let Plan::New { path, branch, commit } = &plan {
         let start = match commit {
             Some(commit) => worktrees::Start::NewBranch { branch, commit },
             None => worktrees::Start::Branch(branch),
         };
-        worktrees::add(&root, path, &start).map_err(|why| format!("Git added no worktree: {why}"))?;
+        let added = worktrees::add(&root, path, &start);
+        if interrupt::raised() {
+            return Err(format!(
+                "Interrupted while Git was adding the worktree {}; git worktree list shows what exists. Nothing was removed and no Rex session was asked for.",
+                path.display()
+            ));
+        }
+        added.map_err(|why| format!("Git added no worktree: {why}"))?;
     }
     let label = titles::session_name(plan.path()).unwrap_or_default();
-    let Some(started) = rex::task::start(&label, plan.path(), &program, &args) else {
+    let started = rex::task::start(&label, plan.path(), &program, &args);
+    if interrupt::raised() {
+        return Err(match started {
+            Some(started) => format!(
+                "Interrupted after Rex started session {}, which was left running. {}",
+                started.session,
+                plan.made()
+            ),
+            None => format!(
+                "Interrupted while waiting for Rex. {} Rex may have started a session; Milo did not check.",
+                plan.made()
+            ),
+        });
+    }
+    let Some(started) = started else {
         return Err(format!("Rex started no session. {}", plan.made()));
     };
-    if let Some(status) = started.exited_at_once() {
+    let exited = started.exited_at_once();
+    if interrupt::raised() {
+        return Err(format!(
+            "Interrupted after Rex started session {}, which was left running. {}",
+            started.session,
+            plan.made()
+        ));
+    }
+    if let Some(status) = exited {
         return Err(format!(
             "{} exited at once with status {status}; Rex session {} may still show why. {}",
             harness.name,
