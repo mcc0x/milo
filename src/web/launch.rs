@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,10 @@ impl Launch {
         #[cfg(not(target_os = "macos"))]
         let program = "xdg-open";
 
+        #[cfg(target_os = "linux")]
+        if let Some(root) = snap_firefox_runtime_dir() {
+            return Self::spawn(&root, Command::new(program), url);
+        }
         // Do not put a bearer under an environment-selected TMPDIR. In the system
         // temp directory, only the owner or root should be able to remove our file.
         let root = Path::new("/tmp");
@@ -92,6 +96,41 @@ impl Launch {
         self.handoff = None;
         eprintln!("milo web: could not open the browser ({error}); open the URL above");
     }
+}
+
+/// Firefox from Snap runs with a private /tmp, so it cannot open a handoff there. Snap gives
+/// each confined app its own runtime directory, `/run/user/UID/snap.NAME`, which it can read.
+/// Use it only when the Firefox snap is installed and the path is a real owner-only directory
+/// under our own owner-only runtime directory; it lives on a per-user tmpfs, never in the home.
+#[cfg(target_os = "linux")]
+fn snap_firefox_runtime_dir() -> Option<PathBuf> {
+    // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
+    let user = unsafe { libc::geteuid() };
+    let installed = ["/snap/firefox", "/var/lib/snapd/snap/firefox"].iter().any(|path| Path::new(path).is_dir());
+    if !installed {
+        return None;
+    }
+    let runtime = PathBuf::from(format!("/run/user/{user}"));
+    owner_only_dir(&runtime, "snap.firefox", user)
+}
+
+/// `parent/name` as a real directory we own that nobody else can enter, made when missing.
+/// Snap creates its runtime directory when the app first starts, so a cold launch must make it.
+#[cfg(target_os = "linux")]
+fn owner_only_dir(parent: &Path, name: &str, user: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let owned = |path: &Path| {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && meta.uid() == user && meta.mode() & 0o077 == 0)
+    };
+    let dir = parent.join(name);
+    if !owned(parent) {
+        return None;
+    }
+    if fs::symlink_metadata(&dir).is_err() && fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
+        return None;
+    }
+    owned(&dir).then_some(dir)
 }
 
 fn file_url(path: &Path) -> String {
@@ -164,6 +203,34 @@ mod tests {
         assert!(path.exists());
         launch.connected();
         assert!(!path.exists(), "authentication removes the file at once");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn app_runtime_directory_is_made_owner_only_and_never_trusted_loosely() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let folder = Fixture::folder();
+        let user = fs::metadata(&folder.root).unwrap().uid();
+        let parent = folder.root.join("run");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let made = owner_only_dir(&parent, "snap.firefox", user).unwrap();
+        assert_eq!(fs::metadata(&made).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(owner_only_dir(&parent, "snap.firefox", user), Some(made));
+        assert_eq!(owner_only_dir(&parent, "snap.firefox", user + 1), None, "another owner's directory is not ours");
+
+        fs::create_dir(parent.join("open")).unwrap();
+        fs::set_permissions(parent.join("open"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(owner_only_dir(&parent, "open", user), None);
+
+        symlink(&folder.root, parent.join("link")).unwrap();
+        assert_eq!(owner_only_dir(&parent, "link", user), None);
+
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(owner_only_dir(&parent, "later", user), None, "a shared parent is refused");
+        assert!(!parent.join("later").exists());
     }
 
     #[test]
