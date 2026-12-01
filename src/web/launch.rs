@@ -18,6 +18,8 @@ use crate::fs_ops::Temp;
 // The file is deleted as soon as the browser authenticates, so this only bounds an unused one.
 const LIFETIME: Duration = Duration::from_secs(120);
 const CHILD_CHECK: Duration = Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const QUERY_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Launch {
     child: Option<Child>,
@@ -107,14 +109,33 @@ impl Launch {
 /// it lives on a per-user tmpfs, never in the home. Any doubt keeps the ordinary handoff.
 #[cfg(target_os = "linux")]
 fn snap_firefox_runtime_dir() -> Option<PathBuf> {
-    let output = Command::new("xdg-mime")
+    let mut query = Command::new("xdg-mime")
         .args(["query", "default", "text/html"])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
+    // Home waits on this call, so a stuck query counts as an unknown handler.
+    let deadline = Instant::now() + QUERY_LIMIT;
+    let status = loop {
+        if let Some(status) = query.try_wait().ok()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = query.kill();
+            let _ = query.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut handler = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(query.stdout.take()?, 4096), &mut handler).ok()?;
+    if !status.success() {
+        return None;
+    }
     let desktop = fs::read_to_string("/var/lib/snapd/desktop/applications/firefox_firefox.desktop").unwrap_or_default();
-    if !is_firefox_snap_default(std::env::var_os("BROWSER").as_deref(), &output.stdout, &desktop) {
+    if !is_firefox_snap_default(std::env::var_os("BROWSER").as_deref(), &handler, &desktop) {
         return None;
     }
     // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
