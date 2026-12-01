@@ -149,7 +149,15 @@ impl Scene {
         unsafe { command.pre_exec(enter) };
         let child = command.spawn().unwrap();
         drop(command);
-        Terminal { master, child }
+        let (send, drawn) = std::sync::mpsc::channel();
+        let mut reading = master.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            // The terminal reports an error once its last user has gone; what was drawn is already read.
+            let _ = reading.read_to_end(&mut text);
+            let _ = send.send(text);
+        });
+        Terminal { master, child, drawn }
     }
 
     /// Waits for a stand-in to say it has been asked, so a signal lands while Rex is being waited on.
@@ -195,10 +203,12 @@ impl Drop for Scene {
     }
 }
 
-/// A command running in a terminal of its own.
+/// A command running in a terminal of its own. Its output is read as it is drawn: macOS holds a
+/// program that is ending until what it wrote to its terminal has been read.
 struct Terminal {
     master: fs::File,
     child: Child,
+    drawn: std::sync::mpsc::Receiver<Vec<u8>>,
 }
 
 impl Terminal {
@@ -215,14 +225,13 @@ impl Terminal {
             }
             if started.elapsed() > Duration::from_secs(10) {
                 let _ = self.child.kill();
+                let _ = self.child.wait();
                 panic!("the command was still running ten seconds after the interrupt");
             }
             std::thread::sleep(Duration::from_millis(10));
         };
         let took = started.elapsed();
-        let mut drawn = Vec::new();
-        // The terminal reports an error once its last user has gone; what was drawn is already read.
-        let _ = self.master.read_to_end(&mut drawn);
+        let drawn = self.drawn.recv_timeout(Duration::from_secs(10)).expect("the terminal never closed");
         (status, took, String::from_utf8_lossy(&drawn).replace("\r\n", "\n"))
     }
 }
