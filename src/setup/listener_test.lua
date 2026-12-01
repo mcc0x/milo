@@ -79,6 +79,7 @@ rex = {
       assert(attached, "cannot read a baseline before attach_all")
       return { sessions = {{ session_id = "project" }} }
     end
+    if method == "server.status" then return { host_id = "host:local" } end
     return terminal(method:match("%.([^.]*)$"), args)
   end,
   exec = function(argv)
@@ -318,6 +319,9 @@ local function rail(id, width, height, exe)
   local layer = window.layers[1]
   local shell, outline, usage = layer.blocks[1], layer.blocks[2], layer.blocks[3]
   outline.label, usage.label = "milo:outline", "milo:usage"
+  for _, block in ipairs{ outline, usage } do
+    block.flavor, block.host_id = "com.superlogical.terminal.shell", "host:local"
+  end
   local function leaf(block) return { block_id = block.block_id } end
   local stack = { split = { split_id = id .. "-height", direction = "vertical",
     ratio = height, before = leaf(outline), after = leaf(usage) } }

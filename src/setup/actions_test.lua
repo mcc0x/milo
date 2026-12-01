@@ -26,6 +26,7 @@ local rail = tree("vertical", 0.27, leaf(usage), tree("vertical", 0.4, leaf(hist
 local work = tree("vertical", 0.6, leaf(shell), leaf(editor))
 local tiled = { kind = "tiled", layout = tree("horizontal", 0.68, work, rail), blocks = { shell, editor, usage, history, outline } }
 local window = { window_id = "window:work", focused_block_id = shell.block_id, layers = { tiled } }
+tiled.layer_id = "layer:main"
 local session = { active_window_id = window.window_id, windows = { window }, revision = 1 }
 local ctx = { session_id = "session:1", block_id = shell.block_id }
 local actions, commands, closed, focus, floats, splits = {}, {}, {}, {}, {}, {}
@@ -582,6 +583,11 @@ end
 restore_rail()
 local close_count, add_count = #closed, #splits
 assert(observe() == "restored") -- Doctor is read-only and does not compare shell sizes.
+local memory = assert(loadstring(prefix .. code))("listener")
+local function resize_dirs()
+  return memory.directories(ctx.session_id, assert(memory.snapshot(window)).rail)
+end
+assert(not resize_dirs())
 local function aborted(message, action)
   local done, err = pcall(actions[action or "milo_layout"], ctx)
   assert(not done and err:find(message, 1, true), tostring(err))
@@ -647,6 +653,13 @@ local function resume_all()
 end
 resume_all()
 assert(observe():match("^ok "))
+for _, block in ipairs{ outline, history, usage } do processes[block.block_id].child.cwd = "/wrapper" end
+assert(table.concat(assert(resize_dirs()), ",") == "/my project")
+processes[usage.block_id].foreground.cwd = "/another worktree"
+assert(table.concat(assert(resize_dirs()), ",") == "/another worktree,/my project")
+processes[usage.block_id].foreground.cwd = "relative"
+assert(not resize_dirs())
+resume_all()
 local linux = resumed("outline", 400, 2, "block:0001-ab")
 linux.child = linux.ancestors[2]
 linux.ancestors[3] = nil
@@ -654,11 +667,13 @@ processes[outline.block_id] = linux
 assert(observe():match("^ok "))
 processes[outline.block_id] = saved_processes[1]
 assert(observe() == "unverified") -- One resumed pane beside restored shells is mixed.
+assert(not resize_dirs())
 resume_all()
 local function refused(change)
   resume_all()
   change()
   assert(observe() == "unverified")
+  assert(not resize_dirs())
   resume_all()
 end
 refused(function() args_reply["103"] = { ok = true, stdout = milo_bin .. " history --shell block:0001-ab\n" } end)
@@ -693,6 +708,19 @@ refused(function() processes[outline.block_id].ancestors[1].name = "milo" end)
 resume_all()
 for i, original in ipairs{ outline, history, usage } do processes[original.block_id] = saved_processes[i] end
 args_reply = {}
+
+for _, block in ipairs{ outline, history, usage } do
+  processes[block.block_id] = { child = { path = milo_bin, cwd = "/launch" }, foreground = { cwd = "/other" } }
+end
+assert(table.concat(assert(resize_dirs()), ",") == "/launch")
+outline.host_id = "host:remote"
+assert(not resize_dirs())
+outline.host_id = "host:local"
+processes[outline.block_id].last_exit = {}
+assert(not resize_dirs())
+processes[outline.block_id] = { child = { argv0 = milo_bin, path = "/bin/bash", cwd = "/launch" } }
+assert(not resize_dirs())
+restore_rail()
 
 -- Rex still reports the shell in the foreground with a background job.
 local quiet_ps = ps_reply.stdout
