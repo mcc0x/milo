@@ -459,3 +459,37 @@ fn a_task_that_is_never_interrupted_prints_what_it_always_did_in_a_terminal() {
     assert_eq!(status.code(), Some(1));
     assert_eq!(drawn, format!("milo: Rex started no session. {kept}\n"));
 }
+
+#[test]
+fn ctrl_c_while_the_session_is_being_named_asks_rex_for_no_session() {
+    let scene = Scene::new();
+    // Git is slow only once the worktree exists, which is while the session's name is read.
+    let slow = format!(
+        "#!/bin/sh\nhere={}\nfor word in \"$@\"; do [ \"$word\" = worktree ] && exec /usr/bin/git \"$@\"; done\n[ -d \"$here/project-worktrees/task-one\" ] && {{ touch \"$here/entered\"; sleep 1; }}\nexec /usr/bin/git \"$@\"\n",
+        scene.root.display()
+    );
+    fs::create_dir_all(scene.root.join("exec")).unwrap();
+    let path = scene.root.join("exec/git");
+    fs::write(&path, slow).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    scene.program(
+        "git",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --exec-path ] && {{ echo {}/exec; exit 0; }}\nexec /usr/bin/git \"$@\"\n",
+            scene.root.display()
+        ),
+    );
+    let mut command = scene.command(&["--agent", "codex", "--branch", "task/one", "--base", "main"]);
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    scene.wait_for_rex();
+    // SAFETY: The child is still ours to signal; it has not been waited for.
+    unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGINT) };
+    let output = child.wait_with_output().unwrap();
+    let (ok, out, err) = said(&output);
+    let kept =
+        format!("Created worktree {} on new branch task/one; it was not removed.", scene.tree("task-one").display());
+    assert!(!ok && out.is_empty(), "{out}");
+    assert_eq!(err, format!("milo: Interrupted before Rex was asked for a session. {kept}\n"));
+    let asked: Vec<String> = scene.calls().iter().map(|call| call[3].clone()).collect();
+    assert_eq!(asked, ["whoami"], "Rex was asked to start a session after the interrupt");
+}

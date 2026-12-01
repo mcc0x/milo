@@ -258,6 +258,10 @@ fn launch(request: &Request<'_>, search: &SearchPath) -> Result<String, String> 
         added.map_err(|why| format!("Git added no worktree: {why}"))?;
     }
     let label = titles::session_name(plan.path()).unwrap_or_default();
+    // Naming reads Git, so a Ctrl-C can have landed since the worktree was added; Rex is not asked then.
+    if interrupt::raised() {
+        return Err(format!("Interrupted before Rex was asked for a session. {}", plan.made()));
+    }
     let started = rex::task::start(&label, plan.path(), &program, &args);
     if interrupt::raised() {
         return Err(match started {
