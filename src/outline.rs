@@ -726,6 +726,56 @@ mod tests {
     }
 
     #[test]
+    fn find_copy_uses_the_painted_match_and_cancel_does_not_request_the_clipboard() {
+        let f = Fixture::new();
+        f.write("a.txt", "tree selection");
+        let path = "src/nested notes/Café.txt";
+        f.write(path, "find selection");
+        f.commit("fixture");
+        let mut o = open(&f);
+        draw(&mut o, 70, 8);
+        o.key(Key::Char('/'));
+        o.paste(Some("Café"));
+        for key in [Key::Esc, Key::Enter] {
+            draw(&mut o, 70, 8);
+            o.key(Key::Ctrl(b't'));
+            o.key(Key::End);
+            let mut screen = draw(&mut o, 70, 8);
+            assert!(!screen.emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+            assert!(screen.text().iter().any(|row| row.contains("Copy Relative Path")));
+            o.key(key);
+            let mut screen = draw(&mut o, 70, 8);
+            let output = screen.emitted();
+            if key == Key::Enter {
+                assert!(screen.text().iter().any(|row| row == &format!(" {path}")));
+                let request = b"\x1b]52;c;c3JjL25lc3RlZCBub3Rlcy9DYWbDqS50eHQ=\x1b\\";
+                assert!(output.windows(request.len()).any(|bytes| bytes == request));
+                o.key(Key::Esc);
+            } else {
+                assert!(!output.windows(5).any(|bytes| bytes == b"\x1b]52;"));
+            }
+        }
+        assert_eq!(o.search.as_ref().unwrap().selected_path(), Some(path));
+    }
+
+    #[test]
+    fn outline_copy_refuses_a_removed_file_even_before_the_tree_refreshes() {
+        let f = Fixture::folder();
+        f.write("one.txt", "first");
+        f.write("two.txt", "second");
+        let mut o = open(&f);
+        draw(&mut o, 70, 8);
+        o.key(Key::Char('a'));
+        o.key(Key::End);
+        draw(&mut o, 70, 8);
+        fs::remove_file(f.root.join("one.txt")).unwrap();
+        o.key(Key::Enter);
+        let mut screen = draw(&mut o, 70, 8);
+        assert!(screen.text()[7].contains("file no longer exists"));
+        assert!(!screen.emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+    }
+
+    #[test]
     fn tree_actions_are_clickable_and_read_the_selected_file_in_a_short_pane() {
         let f = Fixture::folder();
         f.write("page.txt", "hello from the tree");
@@ -913,7 +963,7 @@ mod tests {
             assert!(menu[0].contains(path), "{menu:?}");
             assert!(menu[1].contains("Read in Milo"));
             // Preview can either be enabled or explain what's missing.
-            assert_eq!(!menu[2].is_empty(), preview, "{menu:?}");
+            assert_eq!(!menu[2].is_empty() && !menu[2].contains("Copy Relative Path"), preview, "{menu:?}");
             o.key(Key::Esc);
             o.key(Key::Esc);
         }

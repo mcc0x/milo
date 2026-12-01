@@ -1230,7 +1230,8 @@ mod windows_tests {
         let fixture = Fixture::folder();
         let store = fixture_store(&fixture);
         std::fs::write(&store.init, "-- Rex settings Milo does not manage\n").unwrap();
-        let host = Host { name: "studio".into(), rex: None, forwarded: false };
+        let host =
+            Host { name: "studio".into(), rex: None, command: rex::CommandReport::Unavailable, forwarded: false };
         let (report, health, _) = report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host)).unwrap();
         assert!(
             report.starts_with(

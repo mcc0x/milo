@@ -1003,15 +1003,17 @@ if operation then
   return
 end
 
-rex.action{ name = "milo_layout", title = "Milo: Arrange This Tab", run = function(ctx) arrange(ctx) end }
-rex.action{ name = "milo_outline", title = "Milo: Add the Outline", run = function(ctx) arrange(ctx, "outline") end }
-rex.action{ name = "milo_history", title = "Milo: Add the History", run = function(ctx) arrange(ctx, "history") end }
-rex.action{ name = "milo_usage", title = "Milo: Add the Usage", run = function(ctx) arrange(ctx, "usage") end }
+rex.action{ name = "milo_layout", title = "Milo: Arrange This Tab",
+  description = "Add or rebuild the Milo sidebar panes in this tab, for example after Rex restarts and brings them back as shells.",
+  keywords = "sidebar rail restore rebuild restart shells outline history usage layout", run = function(ctx) arrange(ctx) end }
+rex.action{ name = "milo_outline", title = "Milo: Add the Outline", keywords = "sidebar rail pane files", run = function(ctx) arrange(ctx, "outline") end }
+rex.action{ name = "milo_history", title = "Milo: Add the History", keywords = "sidebar rail pane commits git", run = function(ctx) arrange(ctx, "history") end }
+rex.action{ name = "milo_usage", title = "Milo: Add the Usage", keywords = "sidebar rail pane limits agent", run = function(ctx) arrange(ctx, "usage") end }
 rex.action{ name = "milo_remember_layout", title = "Milo: Remember This Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, false) end }
 rex.action{ name = "milo_reset_layout", title = "Milo: Reset Saved Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, true) end }
-rex.action{ name = "milo_peek_outline", title = "Milo: Peek Outline", run = function(ctx) peek(ctx, false) end }
+rex.action{ name = "milo_peek_outline", title = "Milo: Peek Outline", keywords = "sidebar rail files floating", run = function(ctx) peek(ctx, false) end }
 rex.action{ name = "milo_close_peek", title = "Milo: Dismiss Outline Peek", run = function(ctx) peek(ctx, true) end }
 
 -- Opens the lists of Reader tabs remembered for the project of this tab's
@@ -1230,6 +1232,13 @@ local function unhex(code)
   return (code:gsub("%x%x", function(byte) return string.char(tonumber(byte, 16)) end))
 end
 
+local function worktree_row(line)
+  local path, branch, here = line:match("^worktree (%x+) (%S+) (%S+)$")
+  if path then
+    return { path = unhex(path), branch = branch ~= "-" and unhex(branch) or nil, here = here == "here" }
+  end
+end
+
 local function first_line(reply, fallback)
   local said = reply and reply.stderr and reply.stderr:match("[^\r\n]+")
   return said and said:gsub("^milo: ", "") or fallback
@@ -1241,13 +1250,12 @@ local function task_options(cwd)
   local found = { agents = {}, worktrees = {}, bases = {}, free = {} }
   for line in reply.stdout:gmatch("[^\n]+") do
     local id, name = line:match("^agent (%S+) (.+)$")
-    local path, branch, here = line:match("^worktree (%x+) (%S+) (%S+)$")
+    local tree = worktree_row(line)
     local base, free = line:match("^base (%x+)$"), line:match("^branch (%x+)$")
     if id then
       found.agents[#found.agents + 1] = { id = id, name = name }
-    elseif path then
-      found.worktrees[#found.worktrees + 1] = { path = unhex(path), branch = branch ~= "-" and unhex(branch) or nil,
-        here = here == "here" }
+    elseif tree then
+      found.worktrees[#found.worktrees + 1] = tree
     elseif base then
       found.bases[#found.bases + 1] = unhex(base)
     elseif free then
@@ -1343,7 +1351,7 @@ rex.action{ name = "milo_new_agent_task", title = "Milo: New Agent Task…",
   args = { agent = "string?", worktree = "string?", branch = "string?", base = "string?", prompt = "string?" },
   run = function(ctx, args) return new_task(ctx, args or {}) end }
 rex.action{
-  name = "milo_close", title = "Milo: Close Panes in This Tab",
+  name = "milo_close", title = "Milo: Close Panes in This Tab", keywords = "sidebar rail hide remove",
   run = function(ctx)
     local window = tab(ctx)
     if not window then return end
@@ -1355,3 +1363,66 @@ rex.action{
     end
   end,
 }
+
+do
+  local title = "Open Worktree in New Tab"
+
+  local function source_shell(ctx)
+    if type(ctx.session_id) ~= "string" or ctx.session_id == "" or not ctx.block_id then raise("no_shell") end
+    local window = tab(ctx)
+    if not window then raise("no_tab") end
+    local block = find_block(window, ctx.block_id)
+    if block.flavor ~= shell_flavor or block.creator_name ~= terminal
+      or (block.label or ""):sub(1, 5) == "milo:" then raise("no_shell") end
+    local server = rex.call("server.status")
+    local host = server and server.host_id
+    if type(host) ~= "string" or host == "" or block.host_id ~= host then
+      raise("Open the worktree from a shell on this Rex host.")
+    end
+    local process = terminal_call(ctx, block.block_id, "process")
+    local shell = process and type(process.last_exit) ~= "table" and restored_shell(process)
+    if not shell then raise("Return to the local shell prompt, then try again.") end
+    shell.host, shell.window = host, window.window_id
+    return shell
+  end
+
+  local function open_worktree(ctx)
+    if not (rex.ui and rex.ui.pick and rex.session.new_window) then
+      raise("This Rex version cannot open worktrees from the palette.")
+    end
+    local before = source_shell(ctx)
+    local reply = profile_exec({ milo, "worktree-options", before.cwd }, 10)
+    local text = output_reply(reply, "Could not list worktrees for this shell.")
+    local project = text:match("^project (%x+:%x+)\n")
+    local items, paths = {}, {}
+    for line in text:gmatch("[^\n]+") do
+      local tree = worktree_row(line)
+      if tree then
+        local id = tostring(#items + 1)
+        items[#items + 1] = { id = id, title = tree.branch or "Detached HEAD", subtitle = tree.path,
+          icon = "folder", detail = tree.here and "this checkout" or nil }
+        paths[id] = tree.path
+      end
+    end
+    if not project or #items == 0 then raise("There are no available worktrees for this shell.") end
+    local picked, why = rex.ui.pick{ title = title, placeholder = "Filter by branch or path", items = items }
+    if why == "cancelled" then return end
+    if picked == nil then raise("Choose the worktree in a connected Rex app.") end
+    local path = paths[picked]
+    if not path then raise("That worktree was not offered.") end
+    local after = source_shell(ctx)
+    for key, value in pairs(before) do
+      if after[key] ~= value then raise("The original shell changed. Open the picker again.") end
+    end
+    local checked = profile_exec({ milo, "worktree-options", after.cwd, project, path }, 10)
+    output_reply(checked, "Could not verify the chosen worktree.")
+    local made, err = rex.session.new_window{ session_id = ctx.session_id,
+      layout = rex.layout.block{ flavor = shell_flavor, options = { cwd = path } } }
+    if not made or not made.window_id then raise(err or "Rex could not open the worktree tab.") end
+  end
+
+  rex.action{ name = "milo_open_worktree", title = "Milo: " .. title .. "…",
+    description = "Open a normal shell in an existing Git worktree in this session.",
+    keywords = "git checkout branch shell terminal",
+    run = open_worktree }
+end

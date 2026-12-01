@@ -906,3 +906,92 @@ assert(refused("Milo could not read this pane's recent output.") == 0)
 output.format = function() end
 assert(refused("Milo could not read this pane's recent output.") == 0)
 assert(#closed == closed_before)
+
+do
+  local open_worktree = actions.milo_open_worktree
+  local path = "/checkout with 雪"
+  local hex = (path:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
+  local current = { argv0 = "-zsh", name = "zsh", path = "/bin/zsh", pid = 42, user_id = 501, cwd = "/my project" }
+  local route = { child = current, foreground = current, ancestors = {} }
+  processes[shell.block_id] = route
+  shell.host_id, shell.flavor = "host:local", terminal .. ".shell"
+  local called, opened = 0, 0
+  local removed, open_error
+  local original_exec = rex.exec
+  rex.exec = function(argv)
+    assert(argv[1] == "/test/bin/milo" and argv[2] == "worktree-options" and argv[3] == "/my project")
+    called = called + 1
+    if #argv == 3 then
+      return { ok = true, stdout = "project a:b\nworktree 2f6d61696e 6d61696e here\nworktree " .. hex .. " - -\n" }
+    end
+    assert(#argv == 5 and argv[4] == "a:b" and argv[5] == path)
+    if removed then return { ok = false, stderr = "The worktree was removed.\n" } end
+    return { ok = true, stdout = "" }
+  end
+  rex.session.new_window = function(args)
+    assert(args.session_id == ctx.session_id and args.layout.flavor == terminal .. ".shell")
+    assert(args.layout.options.cwd == path and next(args.layout.options, "cwd") == nil)
+    opened = opened + 1
+    if open_error then return nil, "Rex did not confirm the tab." end
+    return { window_id = "window:new" }
+  end
+  local function pick(args)
+    assert(#args.items == 2 and args.items[1].title == "main" and args.items[1].detail == "this checkout")
+    assert(args.items[2].title == "Detached HEAD" and args.items[2].subtitle == path)
+    return args.items[2].id
+  end
+  local function refuses(message, in_context)
+    local done, err = pcall(open_worktree, in_context or ctx)
+    assert(not done and err:find(message, 1, true), tostring(err))
+    assert(opened == 0)
+  end
+
+  local picker = rex.ui.pick
+  rex.ui.pick = nil
+  refuses("This Rex version cannot open worktrees")
+  rex.ui.pick = picker
+  pick_answer = function() return nil, "cancelled" end
+  assert(open_worktree(ctx) == nil and called == 1 and opened == 0)
+  pick_answer = function() return nil, "no_client" end
+  refuses("connected Rex app")
+  pick_answer = function() return "/not offered" end
+  refuses("not offered")
+  pick_answer = pick
+  removed = true
+  refuses("worktree was removed")
+  removed = false
+
+  pick_answer = function(args)
+    current.cwd = "/other cwd"
+    return pick(args)
+  end
+  refuses("original shell changed")
+  current.cwd = "/my project"
+  pick_answer = function(args)
+    shell.host_id = "host:other"
+    return pick(args)
+  end
+  refuses("shell on this Rex host")
+  shell.host_id = "host:local"
+
+  pick_answer = nil
+  local before = called
+  refuses("Focus the shell", { session_id = ctx.session_id })
+  refuses("Focus the shell", { block_id = shell.block_id })
+  refuses("Focus the shell", { session_id = ctx.session_id, block_id = editor.block_id })
+  route.foreground = { name = "ssh", cwd = "/my project" }
+  refuses("Return to the local shell prompt")
+  assert(called == before)
+  route.foreground = current
+
+  pick_answer = function(args)
+    window.focused_block_id = editor.block_id
+    return pick(args)
+  end
+  open_worktree(ctx)
+  assert(opened == 1 and called == before + 2 and window.focused_block_id == editor.block_id)
+  open_error = true
+  local done, err = pcall(open_worktree, ctx)
+  assert(not done and err == "Rex did not confirm the tab." and opened == 2)
+  rex.exec = original_exec
+end

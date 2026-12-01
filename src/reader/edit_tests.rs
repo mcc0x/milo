@@ -1168,16 +1168,13 @@ fn a_file_that_cannot_be_written_does_not_offer_editing() {
     let mut reader = open(&f, "locked.txt");
     let rows = drawn(&mut reader, 80, 4);
     assert_eq!(rows[3].contains("^O open · ^R reveal"), cfg!(target_os = "macos"));
-    let hint = if cfg!(target_os = "macos") {
-        "↑↓ scroll · q close · a Actions · ? help"
-    } else {
-        "↑↓ scroll · q close · ? help"
-    };
-    assert!(rows[3].ends_with(hint));
+    assert!(rows[3].ends_with("↑↓ scroll · q close · a Actions · ? help"));
     assert!(reader.help().text().contains("Read-only:\n  no write permission\n"));
-    if !cfg!(target_os = "macos") {
-        assert_eq!(reader.key(Key::Char('a')), After::Ignored);
-    }
+    assert_eq!(reader.key(Key::Char('a')), After::Stay);
+    let menu = drawn(&mut reader, 80, 8);
+    assert!(menu.iter().any(|row| row.contains("Copy Relative Path")));
+    assert!(!menu.iter().any(|row| row.contains("Edit in Milo")));
+    reader.key(Key::Esc);
     assert_eq!(refusal(&mut reader), " Read-only: no write permission · ? help");
 }
 

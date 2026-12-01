@@ -44,22 +44,25 @@ export interface AlertsState {
   note: string;
 }
 
+export type RexVersion = {version: string | null; api: number | null; api_min?: number | null};
+
 /** The computer this editor runs on and the Rex that serves it. */
 export interface HostState {
   name: string;
   /** The page is open on another computer, through a Rex forward. */
   forwarded: boolean;
-  rex: {
-    host_id: string;
-    version: string;
-    api: number;
+  rex: (RexVersion & {
+    host_id: string | null;
     checked_api: number;
-    command: {version: string; api: number} | null;
-    compatibility: 'checked' | 'newer' | 'older' | 'command_differs';
+    command: RexVersion | null;
+    compatibility: 'checked' | 'newer' | 'older' | 'command_differs' | 'minimum_newer' | 'unknown';
     warning: boolean;
     note: string;
+    build_warning?: string | null;
     viewers: 'here' | 'elsewhere' | 'nobody' | null;
-  } | null;
+  }) | null;
+  rex_command?: RexVersion | null;
+  rex_command_status?: 'missing' | 'unavailable' | 'reported';
   /** Why this computer has no Rex integration, when its platform cannot have one. */
   rex_unsupported?: string;
 }

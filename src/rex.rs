@@ -32,10 +32,14 @@ fn anchor_argument() -> Option<&'static str> {
     None
 }
 
+#[cfg(test)]
+pub(crate) use server::CommandVersion;
 #[cfg(target_os = "macos")]
 pub(crate) use server::native_app;
 #[cfg_attr(windows, allow(unused_imports))]
-pub(crate) use server::{CommandVersion, RemoteEditor, Server, Viewers, command_version, server, viewers};
+pub(crate) use server::{
+    ApiRange, CommandReport, RemoteEditor, ServerReport, Viewers, command_version, server, server_report, viewers,
+};
 
 use crate::sys::{AsRawFd, RawFd};
 use std::borrow::Cow;
@@ -145,7 +149,7 @@ pub(crate) fn script(
 }
 
 fn scripted(command: &mut Command, lua: &str, wait: Duration) -> Option<String> {
-    let mut text = String::from_utf8(output_within(command, Some(lua), wait)?).ok()?;
+    let mut text = String::from_utf8(output_within(command, Some(lua), wait).ok()??).ok()?;
     text.truncate(text.trim_end().len());
     Some(text)
 }
@@ -169,16 +173,16 @@ pub(crate) fn diagnostic_script(target: &Target, lua: &str, caller: &str) -> Opt
 }
 
 fn probe_output(command: &mut Command, wait: Duration) -> Option<Vec<u8>> {
-    output_within(command, None, wait)
+    output_within(command, None, wait).ok().flatten()
 }
 
 /// What a program printed, if it succeeded within `wait` and within a mebibyte, having read
 /// all of `input`. Otherwise it is ended and waited for.
-fn output_within(command: &mut Command, input: Option<&str>, wait: Duration) -> Option<Vec<u8>> {
+fn output_within(command: &mut Command, input: Option<&str>, wait: Duration) -> io::Result<Option<Vec<u8>>> {
     const LIMIT: usize = 1 << 20;
     let deadline = Instant::now() + wait;
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
-    let mut child = fs_ops::spawn(command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
+    let mut child = fs_ops::spawn(command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()))?;
     // Written from a thread that can be left behind: a program that never reads, or one that
     // hands the pipe to another, must not hold a pane past the deadline.
     let written = input.zip(child.stdin.take()).map(|(input, mut pipe)| {
@@ -215,7 +219,7 @@ fn output_within(command: &mut Command, input: Option<&str>, wait: Duration) -> 
             std::thread::sleep(left.min(Duration::from_millis(1)));
         }
     })();
-    match result {
+    Ok(match result {
         // Its end of the pipe closed with it, so the writer has an answer by now.
         Some((status, output)) => (status.success()
             && written.is_none_or(|written| written.recv_timeout(PIPE_GRACE) == Ok(true)))
@@ -225,7 +229,7 @@ fn output_within(command: &mut Command, input: Option<&str>, wait: Duration) -> 
             let _ = child.wait();
             None
         }
-    }
+    })
 }
 
 /// Setup reports its own messages, not process output that can contain paths or settings.
