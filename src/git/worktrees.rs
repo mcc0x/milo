@@ -5,7 +5,8 @@
 //! task on a branch that has no worktree yet. It never touches the checkout
 //! it was asked from: the new branch and its files go in a folder of their own.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::run;
@@ -26,6 +27,70 @@ pub(crate) struct Worktree {
 pub(crate) fn list(root: &Path) -> Option<Vec<Worktree>> {
     let raw = run::limited_output(root, &[], &["worktree", "list", "--porcelain", "-z"], LIST_LIMIT).ok()?;
     Some(parse(&raw))
+}
+
+pub(crate) fn options(args: &[OsString]) -> i32 {
+    match picker(args) {
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
+    }
+}
+
+fn picker(args: &[OsString]) -> Result<String, &'static str> {
+    const NO_PROJECT: &str = "This shell is not in a Git worktree Milo can verify.";
+    const STALE: &str = "That worktree is no longer available in this project.";
+    let (cwd, selection) = match args {
+        [cwd] => (Path::new(cwd), None),
+        [cwd, project, path] => (Path::new(cwd), Some((project, Path::new(path)))),
+        _ => return Err("Invalid worktree-options arguments."),
+    };
+    if cfg!(windows) || !cwd.is_absolute() {
+        return Err(NO_PROJECT);
+    }
+    let dirs = super::git_dirs(cwd)?.ok_or(NO_PROJECT)?;
+    let common = dirs.common.as_deref().ok_or(NO_PROJECT)?;
+    let (device, inode) = super::folder_identity(common).ok_or(NO_PROJECT)?;
+    let project = format!("{device:x}:{inode:x}");
+    let listed = list(&dirs.root).ok_or(NO_PROJECT)?;
+    if let Some((before, path)) = selection {
+        if before != OsStr::new(&project) || !listed.iter().any(|tree| tree.path == path) || !local_folder(path) {
+            return Err(STALE);
+        }
+        let target = super::git_dirs(path)?.ok_or(STALE)?;
+        if !super::same_folder(&target.root, path)
+            || target.common.as_deref().and_then(super::folder_identity) != Some((device, inode))
+        {
+            return Err(STALE);
+        }
+        return Ok(String::new());
+    }
+    let mut text = format!("project {project}\n");
+    for tree in listed.iter().filter(|tree| local_folder(&tree.path)).take(2000) {
+        let here = if super::same_folder(&tree.path, &dirs.root) { "here" } else { "-" };
+        let branch = tree.branch.as_deref().map_or_else(|| "-".to_owned(), |name| hex(name.as_bytes()));
+        writeln!(text, "worktree {} {branch} {here}", hex(tree.path.as_os_str().as_encoded_bytes()))
+            .expect("writing to a string");
+    }
+    Ok(text)
+}
+
+fn local_folder(path: &Path) -> bool {
+    path.is_absolute()
+        && path.to_str().is_some_and(|name| !name.chars().any(char::is_control))
+        && path.symlink_metadata().is_ok_and(|info| info.is_dir())
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
+        write!(hex, "{byte:02x}").expect("writing to a string");
+        hex
+    })
 }
 
 /// Records end with an empty field, and each field is a word and its value.
@@ -139,6 +204,33 @@ mod tests {
         for (found, (path, branch)) in listed.iter().zip(expected) {
             assert_eq!((found.path.as_path(), found.branch.as_deref()), (Path::new(path), branch));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_picker_rechecks_that_a_chosen_folder_is_still_a_checkout_of_this_project() {
+        let f = Fixture::new();
+        f.write("page.txt", "one\n");
+        f.commit("first");
+        let path = f.root.join("..").canonicalize().unwrap().join("topic with 雪");
+        f.git(&["worktree", "add", "--detach", path.to_str().unwrap()]);
+        let cwd = f.root.as_os_str().to_owned();
+        let listed = picker(std::slice::from_ref(&cwd)).unwrap();
+        let project = listed.lines().next().unwrap().strip_prefix("project ").unwrap();
+        let row = format!("worktree {} - -", hex(path.as_os_str().as_encoded_bytes()));
+        assert!(listed.contains(&row), "{listed}");
+        assert_eq!(listed.lines().count(), 3, "no agent or branch-search rows: {listed}");
+        let checked = || picker(&[cwd.clone(), project.into(), path.clone().into_os_string()]);
+        assert_eq!(checked(), Ok(String::new()));
+        assert!(picker(&[cwd.clone(), "0:0".into(), path.clone().into_os_string()]).is_err());
+
+        std::fs::remove_file(path.join(".git")).unwrap();
+        assert!(checked().is_err(), "a directory with stale Git registration is not a checkout");
+        std::fs::remove_dir_all(&path).unwrap();
+        assert!(checked().is_err());
+        assert!(!picker(std::slice::from_ref(&cwd)).unwrap().contains(&row));
+        std::os::unix::fs::symlink(&cwd, &path).unwrap();
+        assert!(checked().is_err(), "a symlink in place of the worktree is not the selected checkout");
     }
 
     #[test]

@@ -18,6 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::git::worktrees::hex;
 use crate::git::{self, worktrees};
 use crate::{rex, titles};
 use harness::{Harness, SearchPath};
@@ -333,13 +334,6 @@ pub(crate) fn options(args: &[OsString]) -> i32 {
             1
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
-        write!(hex, "{byte:02x}").expect("writing to a string");
-        hex
-    })
 }
 
 fn options_text(cwd: &Path, search: &SearchPath) -> Result<String, &'static str> {
