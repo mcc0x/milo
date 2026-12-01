@@ -2073,6 +2073,25 @@ fn text_with_mp4_suffix_keeps_its_working_diff() {
 }
 
 #[test]
+fn failed_refresh_ends_find_when_media_suffixed_source_disappears() {
+    let f = Fixture::new();
+    f.write("notes.mp4", "searchable text\n");
+    f.commit("text under a media suffix");
+    let path = f.root.join("notes.mp4");
+    let mut reader = Reader::open(&path).unwrap();
+    finish_picture_preparation(&mut reader);
+    assert_eq!(reader.key(Key::Char('/')), After::Stay);
+    assert_eq!(reader.paste(Some("searchable")), After::Stay);
+
+    fs::remove_file(&path).unwrap();
+    f.write(".git/config", "[broken\n");
+    reader.refresh(true);
+    assert!(matches!(reader.body, Body::Note("Git did not answer.")));
+    assert_eq!(reader.key(Key::Enter), After::Ignored);
+    assert!(!reader.editing());
+}
+
+#[test]
 fn editing_rendered_markdown_keeps_the_inactive_source_viewport() {
     let f = Fixture::new();
     let notes: String =
