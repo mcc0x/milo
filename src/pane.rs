@@ -850,6 +850,12 @@ fn pane_loop(start: Start<'_>, open: &Open<'_>, terminal: &mut Session, screen: 
                     overlay_changed |= had_help != help.is_some();
                 }
                 refresh_watch_after_input(pane.as_ref(), &mut watcher, &mut pace, check_on_open);
+                if let Some(timing) = &mut pace
+                    && timing.away.is_none()
+                    && pane.unfinished_check().is_some()
+                {
+                    timing.leave_running(Instant::now());
+                }
             }
             Wait::Woken => {
                 watcher.drain();

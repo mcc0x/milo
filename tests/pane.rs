@@ -630,11 +630,83 @@ fn outline_with_a_git_that_can_be_held(project: &Project) -> Terminal {
 fn hold_git_at_a_change(project: &Project) {
     fs::write(project.0.join("hold"), "").unwrap();
     fs::write(project.0.join("project/later.txt"), "new file\n").unwrap();
+    wait_for_held_git(project);
+}
+
+fn wait_for_held_git(project: &Project) {
     let until = Instant::now() + TEST_WAIT;
     while !project.0.join("held").exists() {
         assert!(Instant::now() < until, "the pane did not ask Git about the change");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn manual_reload_answers_keys(pane: &str, before: &str, after: &str, expected_lines: Option<&str>) {
+    let project = Project::new();
+    let mut command = project_with_a_git_that_can_be_held(&project);
+    if pane == "history" {
+        for i in 1..=12 {
+            project.git(&["commit", "--allow-empty", "-m", &format!("Commit-{i:02}")]);
+        }
+    }
+    let mut terminal = Terminal::sized(command.arg(pane).env("MILO_TELEMETRY", "0"), 80, 12);
+    terminal.shows(before);
+    let hold = project.0.join("hold");
+    fs::write(&hold, "").unwrap();
+    terminal.master.write_all(b"r").unwrap();
+    wait_for_held_git(&project);
+
+    terminal.master.write_all(b"?").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !terminal.screen().iter().any(|row| row.contains("q close")) {
+        if !terminal.read(deadline) {
+            fs::remove_file(&hold).unwrap();
+            panic!("{pane}: Help did not paint while the manual reload held Git");
+        }
+    }
+    terminal.master.write_all(b"q").unwrap();
+    terminal.shows(before);
+    let (key, hidden) = if pane == "outline" { (b"c", "clean.txt") } else { (b"G", "Commit-12") };
+    terminal.master.write_all(key).unwrap();
+    terminal.hides(hidden);
+    assert!(hold.exists());
+    assert!(!terminal.screen().iter().any(|row| row.contains("git did not answer")));
+
+    fs::write(project.0.join("project/first.txt"), "one\ntwo\nthree\n").unwrap();
+    fs::write(project.0.join("project/later.txt"), "new file\n").unwrap();
+    fs::remove_file(&hold).unwrap();
+    if pane == "history" {
+        terminal.master.write_all(b"g").unwrap();
+    }
+    terminal.shows(after);
+    if let Some(lines) = expected_lines {
+        terminal.shows(lines);
+    }
+    if pane == "outline" {
+        assert!(!terminal.screen().iter().any(|row| row.contains(hidden)));
+    }
+
+    fs::remove_file(project.0.join("held")).unwrap();
+    fs::write(&hold, "").unwrap();
+    terminal.master.write_all(b"r").unwrap();
+    wait_for_held_git(&project);
+    let asked = Instant::now();
+    terminal.master.write_all(b"rrq").unwrap();
+    assert!(terminal.wait_for_exit().success());
+    assert!(asked.elapsed() < Duration::from_secs(5), "{pane} waited for Git");
+    assert!(terminal.restored());
+    assert_held_git_was_reaped(&project);
+    assert!(hold.exists());
+}
+
+#[test]
+fn manual_outline_reload_keeps_the_last_frame_interactive() {
+    manual_reload_answers_keys("outline", "2 to commit", "3 to commit", Some("+3"));
+}
+
+#[test]
+fn manual_history_reload_keeps_the_last_frame_interactive() {
+    manual_reload_answers_keys("history", "2 files to commit", "3 files to commit", None);
 }
 
 #[test]

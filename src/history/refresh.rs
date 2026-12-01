@@ -4,6 +4,7 @@
 use crate::sys::RawFd;
 use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use crate::git::run::RefreshTask;
 use crate::git::{Commit, HistoryVersion, Repo};
@@ -22,13 +23,14 @@ struct Refreshed {
 pub(super) struct Running {
     ready: RefreshTask,
     answer: Receiver<Refreshed>,
+    reload: bool,
 }
 
 impl Running {
-    fn start(mut repo: Repo, version: Option<HistoryVersion>) -> io::Result<Self> {
+    fn start(mut repo: Repo, version: Option<HistoryVersion>, reload: bool) -> io::Result<Self> {
         let (send, answer) = mpsc::sync_channel(1);
         let ready = RefreshTask::spawn(move || {
-            let commits = if repo.poll(&[]) {
+            let commits = if reload || repo.poll(&[]) {
                 repo.read();
                 commits_since(&repo, version.as_ref())
             } else {
@@ -36,7 +38,7 @@ impl Running {
             };
             let _ = send.send(Refreshed { repo, commits });
         })?;
-        Ok(Self { ready, answer })
+        Ok(Self { ready, answer, reload })
     }
 
     pub(super) fn fd(&self) -> RawFd {
@@ -45,27 +47,39 @@ impl Running {
 }
 
 impl History {
+    pub(super) fn queue_reload(&mut self) {
+        self.reload_queued = true;
+        if self.refresh.is_none() {
+            self.start_refresh();
+        }
+    }
+
     /// Starts a refresh from what is on screen. False if it could not be started.
     pub(super) fn start_refresh(&mut self) -> bool {
-        self.refresh = Running::start(self.repo.clone(), self.version.clone()).ok();
+        self.refresh = Running::start(self.repo.clone(), self.version.clone(), self.reload_queued).ok();
+        self.reload_queued &= self.refresh.is_none();
         self.refresh.is_some()
     }
 
     /// Takes in a finished refresh as a check in the loop would have.
     /// `None` while it is still running or when there is none.
     pub(super) fn finish_refresh(&mut self) -> Option<bool> {
-        let found = match self.refresh.as_ref()?.answer.try_recv() {
+        let running = self.refresh.as_ref()?;
+        let found = match running.answer.try_recv() {
             Ok(found) => Some(found),
             Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => return None,
         };
+        let busy = self.repo.busy();
+        self.reload_queued |= busy && running.reload;
         self.refresh = None;
-        // Git began changing the project while it was being read, so the answer
-        // can be half of one state and half of another. The next look waits for Git.
-        let Some(found) = found.filter(|_| !self.repo.busy()) else { return Some(false) };
+        if self.reload_queued {
+            return if !busy && self.start_refresh() { None } else { Some(false) };
+        }
+        let Some(found) = found.filter(|_| !busy) else { return Some(false) };
         self.repo = found.repo;
         if let Some(commits) = found.commits {
-            self.take_in(commits);
+            self.take_in(commits, Duration::ZERO);
         }
         Some(true)
     }
@@ -188,20 +202,32 @@ mod tests {
     }
 
     #[test]
-    fn one_refresh_runs_at_a_time_and_a_reload_drops_the_one_running() {
+    fn repeated_reloads_queue_one_new_scan_and_keep_the_selected_commit() {
         let f = project();
+        f.write("page.txt", "second\n");
+        f.commit("second commit");
         let mut history = open(&f).refreshing_away();
+        rows(&mut history);
+        history.key(Key::Down);
+        let selected = history.entries[1].commit.hash.clone();
+        assert_eq!(history.selected(), Some(super::super::TimelineRow::Commit(1)));
         assert!(history.check());
         let first = history.unfinished_check();
         assert!(history.check());
         assert_eq!(history.unfinished_check(), first);
 
-        f.write("page.txt", "second\n");
-        f.commit("second commit");
+        f.write("page.txt", "third\n");
+        f.commit("third commit");
         history.key(Key::Char('r'));
+        history.key(Key::Char('r'));
+        assert_eq!(history.unfinished_check(), first);
+        assert_eq!(finish(&mut history), None);
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(finish(&mut history), Some(true));
         assert!(history.unfinished_check().is_none());
-        assert_eq!(history.finish_check(), None);
-        assert!(rows(&mut history).iter().any(|row| row.contains("second commit")));
+        assert!(rows(&mut history).iter().any(|row| row.contains("third commit")));
+        assert_eq!(history.selected(), Some(super::super::TimelineRow::Commit(2)));
+        assert_eq!(history.entries[2].commit.hash, selected);
     }
 
     #[test]
@@ -218,6 +244,26 @@ mod tests {
         f.write(".git/index.lock", "");
 
         assert_eq!(history.finish_check(), Some(false));
+        assert_eq!(rows(&mut history), before);
+    }
+
+    #[test]
+    fn a_failed_manual_reload_keeps_the_timeline_and_the_next_reload_recovers() {
+        let f = project();
+        let mut history = open(&f).refreshing_away();
+        let before = rows(&mut history);
+        let index = f.root.join(".git/index");
+        let saved = std::fs::read(&index).unwrap();
+        f.write(".git/index", "corrupt index");
+        history.key(Key::Char('r'));
+        assert_eq!(finish(&mut history), Some(true));
+        let failed = rows(&mut history);
+        assert!(failed[0].ends_with("git did not answer"), "{failed:?}");
+        assert!(failed.iter().any(|row| row.contains("first commit")));
+
+        std::fs::write(index, saved).unwrap();
+        history.key(Key::Char('r'));
+        assert_eq!(finish(&mut history), Some(true));
         assert_eq!(rows(&mut history), before);
     }
 }
