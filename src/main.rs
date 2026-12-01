@@ -797,7 +797,7 @@ fn history(repo: Repo, prefs: &preferences::Preferences) -> Box<dyn Pane> {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
-    // Three helpers for the installed Rex files. None opens a pane.
+    // Helpers for the installed Rex files. None opens a pane.
     if first.as_deref() == Some(OsStr::new("layout-profile")) {
         exit(setup::layout_profile(&args.collect::<Vec<_>>()));
     }
@@ -809,6 +809,9 @@ fn main() {
     }
     if first.as_deref() == Some(OsStr::new("task-options")) {
         exit(task::options(&args.collect::<Vec<_>>()));
+    }
+    if first.as_deref() == Some(OsStr::new("worktree-options")) {
+        exit(git::worktrees::options(&args.collect::<Vec<_>>()));
     }
     if first.as_deref() == Some(OsStr::new(presence::HELPER_COMMAND)) {
         exit(presence::helper(&args.collect::<Vec<_>>()));
