@@ -126,9 +126,10 @@ impl Scene {
     /// there reaches it and the stand-in `rex` the way a person's does.
     fn in_terminal(&self, args: &[&str]) -> Terminal {
         let (mut master, mut slave) = (0, 0);
-        let none = std::ptr::null_mut();
-        // SAFETY: Both descriptors are written by openpty; the null arguments ask for defaults.
-        let opened = unsafe { libc::openpty(&mut master, &mut slave, none, std::ptr::null(), std::ptr::null()) };
+        let mut size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: Both descriptors and the size are live, and the optional name and settings are null.
+        let opened =
+            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
         assert_eq!(opened, 0, "no terminal");
         // SAFETY: openpty returned these descriptors and nothing else owns them.
         let master = unsafe { fs::File::from_raw_fd(master) };
