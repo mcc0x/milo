@@ -224,8 +224,8 @@ local function resumed_milo(process, role, block, host, owner)
   return shell and shell:match("^block:[%x%-]+$") ~= nil or false
 end
 
-local function rail_processes(ctx, rail)
-  local shells, running, host, owner = {}, 0
+local function rail_processes(ctx, rail, server)
+  local shells, running, owner = {}, {}
   for _, role in ipairs(rail.order) do
     local block = rail.blocks[role]
     if block.flavor ~= shell_flavor then return "unverified" end
@@ -233,25 +233,24 @@ local function rail_processes(ctx, rail)
     if not process or type(process.last_exit) == "table" then return "unverified" end
     local child = process.child
     if child and (child.path == milo or child.invoked_path == milo) then
-      running = running + 1
+      running[#running + 1] = child
     elseif child and type(process.ancestors) == "table" and #process.ancestors > 0
       and type(process.foreground) == "table" and process.foreground.path == milo then
-      if not host then
-        local server = rex.call("server.status") or {}
-        host = server.host_id or ""
+      if owner == nil then
+        server = server or rex.call("server.status") or {}
         local ps = type(server.pid) == "number" and rex.exec({ "/bin/ps", "-o", "uid=", "-p", tostring(server.pid) },
           { timeout = 2, env = { LC_ALL = "C" } })
         owner = ps and ps.ok and type(ps.stdout) == "string" and tonumber(ps.stdout:match("^%s*(%d+)%s*$")) or false
       end
-      if not resumed_milo(process, role, block, host, owner) then return "unverified" end
-      running = running + 1
+      if not resumed_milo(process, role, block, server.host_id, owner) then return "unverified" end
+      running[#running + 1] = process.foreground
     else
       shells[role] = restored_shell(process)
       if not shells[role] then return "unverified" end
     end
   end
-  if running == #rail.order then return "running" end
-  if running == 0 then return "restored", shells end
+  if #running == #rail.order then return "running", running end
+  if #running == 0 then return "restored", shells end
   return "unverified"
 end
 
@@ -608,15 +607,20 @@ if ... == "listener" then
   end
 
   local function directories(session_id, rail)
-    local ctx, dirs, seen = { session_id = session_id }, {}, {}
-    for _, block in pairs(rail.present) do
-      local process = terminal_call(ctx, block, "process")
-      local child = process and process.child
-      -- A renamed shell or a rail from another installation is not ours.
-      if not child or (child.path ~= milo and child.invoked_path ~= milo and child.argv0 ~= milo)
-        or not child.cwd then return end
-      if not seen[child.cwd] then
-        dirs[#dirs + 1], seen[child.cwd] = child.cwd, true
+    local server = rex.call("server.status") or {}
+    local host = server.host_id
+    if type(host) ~= "string" or host == "" then return end
+    for _, role in ipairs(rail.order) do
+      if rail.blocks[role].host_id ~= host then return end
+    end
+    local verdict, panes = rail_processes({ session_id = session_id }, rail, server)
+    if verdict ~= "running" then return end
+    local dirs, seen = {}, {}
+    for _, pane in ipairs(panes) do
+      local cwd = pane.cwd
+      if type(cwd) ~= "string" or cwd:sub(1, 1) ~= "/" then return end
+      if not seen[cwd] then
+        dirs[#dirs + 1], seen[cwd] = cwd, true
       end
     end
     -- Use the panes' launch worktree, not whichever directory a shell now has open.
