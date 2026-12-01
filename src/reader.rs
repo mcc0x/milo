@@ -21,7 +21,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 mod video;
-mod working_path;
+pub(crate) mod working_path;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -428,8 +428,7 @@ impl Reader {
     /// Use the current view to decide whether to advertise the menu. Check
     /// the working path and external capabilities only on explicit input.
     fn offers_actions(&self) -> bool {
-        matches!(self.source, Source::Working(_))
-            && (self.read_only.is_none() || self.can_preview() || self.offers_native_actions())
+        matches!(self.source, Source::Working(_)) && self.editor.is_none()
     }
 
     fn action_help(&self) -> Option<help::HelpRow> {
@@ -455,6 +454,9 @@ impl Reader {
         if native.reveal {
             choices.push(Choice::Reveal);
         }
+        if working_path::check_file(&work.root, root, path).is_ok() {
+            choices.push(Choice::CopyPath);
+        }
         if choices.is_empty() {
             self.say("No file actions here.", now);
         } else {
@@ -479,6 +481,22 @@ impl Reader {
                     _ => Err("Markdown preview is unavailable here."),
                 };
                 self.say(result.err().unwrap_or("Opened in tkmp."), now);
+                After::Stay
+            }
+            Choice::CopyPath => {
+                let Source::Working(work) = &self.source else { return After::Ignored };
+                if self.editor.is_some() {
+                    return After::Ignored;
+                }
+                let result = working_path::check_file(&work.root, &work.repo.root, &work.relative)
+                    .and_then(|()| actions::copy_text(&work.relative));
+                match result {
+                    Ok(path) => self.actions.as_mut().expect("copy was chosen from Actions").show_copy(path),
+                    Err(why) => {
+                        self.actions = None;
+                        self.say(why, now);
+                    }
+                }
                 After::Stay
             }
             Choice::Read => unreachable!("already reading this file"),
@@ -940,7 +958,9 @@ impl Reader {
                     After::Stay
                 }
                 actions::Step::Run(choice) => {
-                    self.actions = None;
+                    if choice != Choice::CopyPath {
+                        self.actions = None;
+                    }
                     self.run_action(choice, now)
                 }
             };

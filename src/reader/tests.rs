@@ -206,6 +206,24 @@ fn native_menu_actions_revalidate_the_path_after_the_menu_opens() {
 }
 
 #[test]
+fn reader_copy_refuses_a_file_removed_after_opening_actions() {
+    let f = Fixture::folder();
+    f.write("gone.txt", "original\n");
+    let path = f.root.join("gone.txt");
+    let mut reader = Reader::open(&path).unwrap();
+    reader.key(Key::Char('a'));
+    reader.key(Key::End);
+    let menu = drawn(&mut reader, 70, 8);
+    assert!(menu.iter().any(|row| row.contains("Copy Relative Path")));
+    fs::remove_file(path).unwrap();
+    reader.key(Key::Enter);
+    let mut screen = Screen::sized(70, 8);
+    reader.draw(&mut screen);
+    assert!(screen.text()[7].contains("file no longer exists"));
+    assert!(!screen.emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+}
+
+#[test]
 fn native_actions_refuse_commit_and_handed_over_views_of_a_working_file() {
     let f = Fixture::new();
     f.write("page.md", "before\n");

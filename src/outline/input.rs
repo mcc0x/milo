@@ -185,6 +185,9 @@ impl Outline {
         if !folder && preview::eligible(root, identity, relative) {
             choices.push(Choice::Preview);
         }
+        if !folder {
+            choices.push(Choice::CopyPath);
+        }
         if choices.is_empty() {
             self.say("No actions for this folder");
             return;
@@ -209,10 +212,10 @@ impl Outline {
             Step::Run(choice) => {
                 let path = Rc::clone(&actions.path);
                 let valid = actions.same_project && self.action_target() == Some(path.as_ref());
-                self.dismiss_actions();
                 if valid {
                     self.run_choice(choice, path);
                 } else {
+                    self.dismiss_actions();
                     self.action_result(Err("Choose a visible item first"));
                 }
             }
@@ -232,6 +235,9 @@ impl Outline {
     }
 
     fn run_choice(&mut self, choice: Choice, path: Rc<str>) {
+        if choice != Choice::CopyPath {
+            self.dismiss_actions();
+        }
         let relative = Path::new(path.strip_suffix('/').unwrap_or(&path));
         let (root, identity) = (&self.repo.root, self.root_identity);
         let result = match choice {
@@ -244,6 +250,21 @@ impl Outline {
             Choice::Reveal => NativeAction::Reveal.run(root, identity, relative),
             Choice::Preview => preview::open(root, identity, relative),
             Choice::Edit => unreachable!("editing is offered in Reader"),
+            Choice::CopyPath => {
+                let relative = Path::new(path.as_ref());
+                match crate::reader::working_path::check_selected_file(root, identity, relative)
+                    .and_then(|()| crate::actions::copy_text(relative))
+                {
+                    Ok(path) => {
+                        self.actions.as_mut().expect("copy was chosen from Actions").menu.show_copy(path);
+                        return;
+                    }
+                    Err(why) => {
+                        self.dismiss_actions();
+                        Err(why)
+                    }
+                }
+            }
         };
         self.action_result(result);
     }
