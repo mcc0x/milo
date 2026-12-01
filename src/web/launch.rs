@@ -109,33 +109,14 @@ impl Launch {
 /// it lives on a per-user tmpfs, never in the home. Any doubt keeps the ordinary handoff.
 #[cfg(target_os = "linux")]
 fn snap_firefox_runtime_dir() -> Option<PathBuf> {
-    let mut query = Command::new("xdg-mime")
-        .args(["query", "default", "text/html"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    // Home waits on this call, so a stuck query counts as an unknown handler.
-    let deadline = Instant::now() + QUERY_LIMIT;
-    let status = loop {
-        if let Some(status) = query.try_wait().ok()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = query.kill();
-            let _ = query.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let mut handler = Vec::new();
-    io::Read::read_to_end(&mut io::Read::take(query.stdout.take()?, 4096), &mut handler).ok()?;
-    if !status.success() {
-        return None;
-    }
+    let handler = default_html_handler()?;
     let desktop = fs::read_to_string("/var/lib/snapd/desktop/applications/firefox_firefox.desktop").unwrap_or_default();
-    if !is_firefox_snap_default(std::env::var_os("BROWSER").as_deref(), &handler, &desktop) {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+    let shadowed = fs::symlink_metadata(data_home.join("applications/firefox_firefox.desktop")).is_ok();
+    let browser = std::env::var_os("BROWSER");
+    if !is_firefox_snap_default(browser.as_deref(), &handler, &desktop, shadowed) {
         return None;
     }
     // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
@@ -143,17 +124,61 @@ fn snap_firefox_runtime_dir() -> Option<PathBuf> {
     owner_only_dir(Path::new(&format!("/run/user/{user}")), "snap.firefox", user)
 }
 
+/// The desktop's default handler for the HTML page we open, or `None` if it cannot be read
+/// within `QUERY_LIMIT`. Home waits on this, so a stuck helper counts as an unknown handler.
+#[cfg(target_os = "linux")]
+fn default_html_handler() -> Option<Vec<u8>> {
+    let mut query = Command::new("xdg-mime")
+        .args(["query", "default", "text/html"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = query.stdout.take()?;
+    // A helper that leaves a background process holding the pipe would block a plain read.
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut handler = Vec::new();
+        let _ = io::Read::read_to_end(&mut io::Read::take(&mut stdout, 4096), &mut handler);
+        let _ = send.send(handler);
+    });
+    let handler = receive.recv_timeout(QUERY_LIMIT).ok();
+    // The output can arrive a moment before the exit status does.
+    let grace = Instant::now() + Duration::from_millis(200);
+    let exited = loop {
+        match query.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < grace => std::thread::sleep(Duration::from_millis(10)),
+            _ => break false,
+        }
+    };
+    if !exited {
+        let _ = query.kill();
+        let _ = query.wait();
+    }
+    handler.filter(|_| exited)
+}
+
 /// True only when nothing overrides the desktop's HTML handler, that handler is the Snap
-/// store's `firefox_firefox.desktop`, and its entry starts `/snap/bin/firefox`.
+/// store's `firefox_firefox.desktop` (not shadowed by a user copy), and its entry launches
+/// `/snap/bin/firefox`, optionally behind `env NAME=value` as Ubuntu's own entry does.
 #[cfg(target_os = "linux")]
 fn is_firefox_snap_default(
     browser_override: Option<&std::ffi::OsStr>,
     default_handler: &[u8],
     desktop_entry: &str,
+    shadowed_by_user: bool,
 ) -> bool {
+    let launches_snap = |line: &str| {
+        let Some(command) = line.trim().strip_prefix("Exec=") else { return false };
+        let mut words = command.split_whitespace().skip_while(|word| *word == "env" || word.contains('='));
+        words.next() == Some("/snap/bin/firefox")
+    };
     browser_override.is_none()
+        && !shadowed_by_user
         && default_handler.trim_ascii() == b"firefox_firefox.desktop"
-        && desktop_entry.lines().any(|line| line.trim() == "Exec=/snap/bin/firefox %u")
+        && desktop_entry.lines().any(launches_snap)
 }
 
 /// `parent/name` as a real directory we own that nobody else can enter, made when missing.
@@ -283,13 +308,24 @@ mod tests {
     fn only_a_confirmed_firefox_snap_default_gets_the_snap_directory() {
         let entry = "[Desktop Entry]\nExec=/snap/bin/firefox %u\n";
         let snap = b"firefox_firefox.desktop\n";
-        assert!(is_firefox_snap_default(None, snap, entry));
-        assert!(!is_firefox_snap_default(Some("firefox".as_ref()), snap, entry), "an explicit BROWSER wins");
-        assert!(!is_firefox_snap_default(None, b"firefox.desktop\n", entry), "a deb or portable Firefox");
-        assert!(!is_firefox_snap_default(None, b"debian-sensible-browser.desktop\n", entry), "an alias is ambiguous");
-        assert!(!is_firefox_snap_default(None, b"", entry), "no answer");
-        assert!(!is_firefox_snap_default(None, snap, ""), "no Snap entry installed");
-        assert!(!is_firefox_snap_default(None, snap, "Exec=/opt/firefox/firefox %u\n"));
+        assert!(is_firefox_snap_default(None, snap, entry, false));
+        assert!(is_firefox_snap_default(
+            None,
+            snap,
+            "Exec=env BAMF_DESKTOP_FILE_HINT=/x/y.desktop /snap/bin/firefox %u",
+            false
+        ));
+        assert!(!is_firefox_snap_default(Some("firefox".as_ref()), snap, entry, false), "an explicit BROWSER wins");
+        assert!(!is_firefox_snap_default(None, snap, entry, true), "a user copy of the entry may launch anything");
+        assert!(!is_firefox_snap_default(None, b"firefox.desktop\n", entry, false), "a deb or portable Firefox");
+        assert!(
+            !is_firefox_snap_default(None, b"debian-sensible-browser.desktop\n", entry, false),
+            "an alias is ambiguous"
+        );
+        assert!(!is_firefox_snap_default(None, b"", entry, false), "no answer");
+        assert!(!is_firefox_snap_default(None, snap, "", false), "no Snap entry installed");
+        assert!(!is_firefox_snap_default(None, snap, "Exec=/opt/firefox/firefox %u\n", false));
+        assert!(!is_firefox_snap_default(None, snap, "Exec=env /opt/x /snap/bin/firefox %u\n", false));
     }
 
     #[test]
