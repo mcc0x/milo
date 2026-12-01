@@ -32,6 +32,7 @@ const HELP: &str = "? help";
 const ACTIONS: &str = "a Actions";
 const ACTIONS_SHORT: &str = "Actions";
 const EDIT: &str = "e edit";
+const FIND: &str = "/ find";
 const GAP: &str = " · ";
 
 #[derive(Clone, Copy)]
@@ -487,17 +488,6 @@ impl Reader {
     }
 
     fn draw_reader_hint(&mut self, s: &mut Screen, action: &str, middle: &[&str]) {
-        let with_find;
-        let action = if self.find_available() && s.w >= 72 {
-            if action.is_empty() {
-                "/ find"
-            } else {
-                with_find = format!("/ find{GAP}{action}");
-                &with_find
-            }
-        } else {
-            action
-        };
         let mut items = [""; 6];
         let native = usize::from(self.offers_native_actions());
         if native > 0 {
@@ -506,6 +496,28 @@ impl Reader {
         let actions_at = native + middle.len();
         items[native..actions_at].copy_from_slice(middle);
         let actions = self.offers_actions();
+        let with_find;
+        let action = if self.find_available()
+            && s.w >= 72
+            && 2 + FIND.len()
+                + [action, HELP]
+                    .into_iter()
+                    .chain(items[..actions_at].iter().copied())
+                    .chain(actions.then_some(ACTIONS))
+                    .filter(|hint| !hint.is_empty())
+                    .map(|hint| str_width(hint) + str_width(GAP))
+                    .sum::<usize>()
+                <= s.w
+        {
+            if action.is_empty() {
+                FIND
+            } else {
+                with_find = format!("{FIND}{GAP}{action}");
+                &with_find
+            }
+        } else {
+            action
+        };
         let mut compact = false;
         if actions {
             let edit = middle.iter().position(|&item| item == EDIT);

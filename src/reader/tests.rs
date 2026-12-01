@@ -35,6 +35,10 @@ fn reader_hints_say_close_and_keep_help_last() {
     let rows = drawn(&mut reader, 80, 5);
     assert_eq!(rows[4].contains("^O open · ^R reveal"), cfg!(target_os = "macos"));
     assert!(rows[4].ends_with("↑↓ scroll · e edit · q close · a Actions · ? help"));
+    assert_eq!(rows[4].contains("/ find"), !cfg!(target_os = "macos"));
+    let wide = drawn(&mut reader, 100, 5);
+    assert!(wide[4].contains("/ find"));
+    assert_eq!(wide[4].contains("^O open · ^R reveal"), cfg!(target_os = "macos"));
     let help = reader.help();
     help.assert_rows_fit(26);
     let help = help.text();
