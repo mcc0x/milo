@@ -413,10 +413,28 @@ fn doctor_names_each_host_and_its_rex() {
     let (line_a, line_b) = (host_line(&a).unwrap(), host_line(&b).unwrap());
     assert!(line_a.starts_with("Host: host-a (Rex host ") && line_b.starts_with("Host: host-b (Rex host "), "{a}\n{b}");
     assert_ne!(line_a.rsplit(' ').next(), line_b.rsplit(' ').next(), "two hosts have two Rex host IDs");
-    for report in [&a, &b] {
-        let version = lab.a.rex(&["version", "--json"]);
-        let api = number(&version, "api_revision");
-        assert!(report.contains(&format!(", API {api}; rex command: the same")), "{report}");
+    let describe_rex = |reply: &str| {
+        let (_, version) = reply.split_once("\"rex_version\":").unwrap();
+        let version = version.trim_start().split('"').nth(1).unwrap();
+        let max = number(reply, "api_revision");
+        let api = if reply.contains("\"api_min_revision\":") {
+            let min = number(reply, "api_min_revision");
+            if min == max { format!("{max}") } else { format!("{min}–{max}") }
+        } else {
+            format!("{max} (minimum not reported)")
+        };
+        format!("{version}, API {api}")
+    };
+    for (host, report) in [(&lab.a, &a), (&lab.b, &b)] {
+        let server = describe_rex(&host.rex(&["whoami", "--json"]));
+        let cli = describe_rex(&host.rex(&["version", "--json"]));
+        let command = if server == cli { "same reported version and API" } else { &cli };
+        assert!(report.contains(&format!("Rex server: {server}; rex command: {command}")), "{report}");
+        assert_eq!(
+            report.contains("Rex builds: "),
+            server.split_once(',').unwrap().0 != cli.split_once(',').unwrap().0,
+            "only different reported versions get a build warning: {report}"
+        );
         assert!(report.contains("Rex compatibility: checked with API "), "{report}");
         assert!(report.contains("Rex apps: none connected"), "{report}");
     }

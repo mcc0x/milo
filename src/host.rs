@@ -7,12 +7,13 @@
 
 use std::fmt::Write as _;
 
-use crate::rex::{self, CommandVersion, Server, Viewers};
+use crate::rex::{self, ApiRange, CommandReport, ServerReport, Viewers};
 
 /// The revision of Rex's control API that Milo's Lua files and calls were checked against.
 pub(crate) const CHECKED_API: u64 = 19;
 
-const OLDER: &str = "This Rex server is older than the Rex Milo was checked with. Update Rex on this host.";
+const OLDER: &str = "The reported Rex API range ends below Milo’s checked revision. Update Rex on this host.";
+const MINIMUM_NEWER: &str = "The reported Rex API range starts above Milo’s checked revision.";
 const REX_UNSUPPORTED: &str = "Rex integration is not supported on Windows yet. The panes work without it.";
 const COMMAND_DIFFERS: &str =
     "The rex command and the Rex server are different versions. Restart or update Rex before saving a layout.";
@@ -21,26 +22,25 @@ pub(crate) struct Host {
     /// This computer's own short name. It stays on this computer and in pages it serves.
     pub name: String,
     pub rex: Option<Rex>,
+    pub(crate) command: CommandReport,
     /// Whether this editor was started to be opened from another computer.
     pub forwarded: bool,
 }
 
 /// A Rex server that answered, and what could be learned beside it.
 pub(crate) struct Rex {
-    pub server: Server,
-    pub command: Option<CommandVersion>,
+    pub server: ServerReport,
     pub viewers: Option<Viewers>,
 }
 
 /// How the Rex on this host compares with the one Milo was checked with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Compatibility {
+enum Compatibility {
     Checked,
-    /// Rex keeps older calls working, so this is said but is no warning.
     Newer,
     Older,
-    /// `rex config check` runs in the command, so a file it accepts can still be misread by the server.
-    CommandDiffers,
+    MinimumNewer,
+    Unknown,
 }
 
 impl Compatibility {
@@ -49,45 +49,61 @@ impl Compatibility {
             Self::Checked => "checked",
             Self::Newer => "newer",
             Self::Older => "older",
-            Self::CommandDiffers => "command_differs",
+            Self::MinimumNewer => "minimum_newer",
+            Self::Unknown => "unknown",
         }
     }
 
     /// What Health and Doctor warn about, if anything.
-    pub(crate) fn warning(self) -> Option<&'static str> {
+    fn warning(self) -> Option<&'static str> {
         match self {
-            Self::Checked | Self::Newer => None,
+            Self::Checked | Self::Newer | Self::Unknown => None,
             Self::Older => Some(OLDER),
-            Self::CommandDiffers => Some(COMMAND_DIFFERS),
+            Self::MinimumNewer => Some(MINIMUM_NEWER),
         }
     }
 
     fn note(self) -> &'static str {
         match self {
-            Self::Checked => "This is the Rex API Milo was checked with.",
-            Self::Newer => "Newer than the Rex API Milo was checked with. Rex keeps older calls working.",
+            Self::Checked | Self::Newer => "Milo’s checked revision is inside the reported API range.",
             Self::Older => OLDER,
-            Self::CommandDiffers => COMMAND_DIFFERS,
+            Self::MinimumNewer => MINIMUM_NEWER,
+            Self::Unknown => "Cannot tell whether the reported API range includes Milo’s checked revision.",
+        }
+    }
+}
+
+impl ApiRange {
+    fn compatibility(self) -> Compatibility {
+        match (self.min, self.max) {
+            (_, Some(0)) => Compatibility::Unknown,
+            (Some(min), Some(max)) if min > max => Compatibility::Unknown,
+            (_, Some(max)) if max < CHECKED_API => Compatibility::Older,
+            (Some(min), _) if min > CHECKED_API => Compatibility::MinimumNewer,
+            (Some(_), Some(max)) if max > CHECKED_API => Compatibility::Newer,
+            (Some(_), Some(_)) => Compatibility::Checked,
+            _ => Compatibility::Unknown,
+        }
+    }
+}
+
+impl std::fmt::Display for ApiRange {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.min, self.max) {
+            (Some(min), Some(max)) if min == max => write!(out, "API {max}"),
+            (Some(min), Some(max)) if min < max => write!(out, "API {min}–{max}"),
+            (Some(min), Some(max)) => write!(out, "API {min}–{max} (invalid range)"),
+            (None, Some(max)) => write!(out, "API {max} (minimum not reported)"),
+            (Some(min), None) => write!(out, "API {min} (maximum not reported)"),
+            (None, None) => out.write_str("API range not reported"),
         }
     }
 }
 
 impl Rex {
-    pub(crate) fn compatibility(&self) -> Compatibility {
-        if self.server.api < CHECKED_API {
-            Compatibility::Older
-        } else if self.command.as_ref().is_some_and(|command| command.api != self.server.api) {
-            Compatibility::CommandDiffers
-        } else if self.server.api > CHECKED_API {
-            Compatibility::Newer
-        } else {
-            Compatibility::Checked
-        }
-    }
-
     /// Enough of Rex's host ID to tell two hosts apart at a glance.
-    fn short_id(&self) -> &str {
-        &self.server.host_id[..8]
+    fn short_id(&self) -> Option<&str> {
+        self.server.host_id.as_deref().map(|id| &id[..8])
     }
 }
 
@@ -98,17 +114,44 @@ impl Host {
     /// Milo's Rex integration is not ported to Windows yet.
     pub(crate) fn probe(forwarded: bool, viewers: impl FnOnce() -> Option<Viewers>) -> Option<Self> {
         if cfg!(windows) {
-            return Some(Self { name: computer_name(), rex: None, forwarded });
+            return Some(Self { name: computer_name(), rex: None, command: CommandReport::Unavailable, forwarded });
         }
         if cfg!(test) {
             return None;
         }
-        let rex = rex::server(None).map(|server| Rex { server, command: rex::command_version(), viewers: viewers() });
-        Some(Self { name: computer_name(), rex, forwarded })
+        let rex = rex::server_report().map(|server| Rex { server, viewers: viewers() });
+        Some(Self { name: computer_name(), rex, command: rex::command_version(), forwarded })
     }
 
     pub(crate) fn warning(&self) -> Option<&'static str> {
-        self.rex.as_ref().and_then(|rex| rex.compatibility().warning())
+        self.rex.as_ref().and_then(|rex| rex.server.api.compatibility().warning()).or_else(|| self.build_warning())
+    }
+
+    fn build_warning(&self) -> Option<&'static str> {
+        let server = self.rex.as_ref()?.server.version.as_ref()?;
+        let CommandReport::Reported(command) = &self.command else { return None };
+        (server != command.version.as_ref()?).then_some(COMMAND_DIFFERS)
+    }
+
+    fn report_command(&self, out: &mut String) {
+        match &self.command {
+            CommandReport::Missing => out.push_str("not found on PATH"),
+            CommandReport::Unavailable => out.push_str("version and API unavailable"),
+            CommandReport::Reported(command) => {
+                let version = command.version.as_deref().unwrap_or("version not reported");
+                if command.version.is_some()
+                    && command.api.max.is_some()
+                    && self
+                        .rex
+                        .as_ref()
+                        .is_some_and(|rex| rex.server.version == command.version && rex.server.api == command.api)
+                {
+                    out.push_str("same reported version and API");
+                } else {
+                    write!(out, "{version}, {}", command.api).unwrap();
+                }
+            }
+        }
     }
 
     /// The lines `milo doctor` prints about the host.
@@ -120,20 +163,27 @@ impl Host {
             } else {
                 "Rex server: none answered; the panes work without it\n"
             });
+            if !cfg!(windows) {
+                out.push_str("Rex command: ");
+                self.report_command(out);
+                out.push('\n');
+            }
             return;
         };
-        writeln!(out, "Host: {} (Rex host {})", self.name, rex.short_id()).unwrap();
-        write!(out, "Rex server: {}, API {}", rex.server.version, rex.server.api).unwrap();
-        match &rex.command {
-            Some(command) if command.version == rex.server.version && command.api == rex.server.api => {
-                out.push_str("; rex command: the same")
-            }
-            Some(command) => write!(out, "; rex command: {}, API {}", command.version, command.api).unwrap(),
-            None => out.push_str("; rex command: not found on PATH"),
+        write!(out, "Host: {}", self.name).unwrap();
+        if let Some(id) = rex.short_id() {
+            write!(out, " (Rex host {id})").unwrap();
         }
         out.push('\n');
-        let compatibility = rex.compatibility();
+        let version = rex.server.version.as_deref().unwrap_or("version not reported");
+        write!(out, "Rex server: {version}, {}; rex command: ", rex.server.api).unwrap();
+        self.report_command(out);
+        out.push('\n');
+        let compatibility = rex.server.api.compatibility();
         writeln!(out, "Rex compatibility: checked with API {CHECKED_API}. {}", compatibility.note()).unwrap();
+        if let Some(warning) = self.build_warning() {
+            writeln!(out, "Rex builds: {warning}").unwrap();
+        }
         out.push_str(match rex.viewers {
             Some(Viewers::Here) => "Rex apps: open on this computer\n",
             Some(Viewers::Elsewhere) => {
@@ -151,11 +201,13 @@ impl Host {
             if cfg!(windows) {
                 write!(out, "null,\"rex_unsupported\":{}}}", rex::json(REX_UNSUPPORTED)).unwrap();
             } else {
-                out.push_str("null}");
+                out.push_str("null,\"rex_command\":");
+                self.command_json(out);
+                write!(out, ",\"rex_command_status\":\"{}\"}}", self.command_status()).unwrap();
             }
             return;
         };
-        let compatibility = rex.compatibility();
+        let compatibility = rex.server.api.compatibility();
         let viewers = match rex.viewers {
             Some(Viewers::Here) => "\"here\"",
             Some(Viewers::Elsewhere) => "\"elsewhere\"",
@@ -164,25 +216,56 @@ impl Host {
         };
         write!(
             out,
-            "{{\"host_id\":\"{}\",\"version\":\"{}\",\"api\":{},\"checked_api\":{CHECKED_API},\"command\":",
-            rex.short_id(),
-            rex.server.version,
-            rex.server.api,
+            "{{\"host_id\":{},\"version\":{},\"api\":{},\"api_min\":{},\"checked_api\":{CHECKED_API},\"command\":",
+            json_string(rex.short_id()),
+            json_string(rex.server.version.as_deref()),
+            json_bound(rex.server.api.max),
+            json_bound(rex.server.api.min),
         )
         .unwrap();
-        match &rex.command {
-            Some(command) => write!(out, "{{\"version\":\"{}\",\"api\":{}}}", command.version, command.api).unwrap(),
-            None => out.push_str("null"),
-        }
+        self.command_json(out);
         write!(
             out,
-            ",\"compatibility\":\"{}\",\"warning\":{},\"note\":{},\"viewers\":{viewers}}}}}",
+            ",\"compatibility\":\"{}\",\"warning\":{},\"note\":{},\"build_warning\":{},\"viewers\":{viewers}}},\"rex_command_status\":\"{}\"}}",
             compatibility.name(),
-            compatibility.warning().is_some(),
+            self.warning().is_some(),
             rex::json(compatibility.note()),
+            json_string(self.build_warning()),
+            self.command_status(),
         )
         .unwrap();
     }
+
+    fn command_status(&self) -> &'static str {
+        match self.command {
+            CommandReport::Missing => "missing",
+            CommandReport::Unavailable => "unavailable",
+            CommandReport::Reported(_) => "reported",
+        }
+    }
+
+    fn command_json(&self, out: &mut String) {
+        if let CommandReport::Reported(command) = &self.command {
+            write!(
+                out,
+                "{{\"version\":{},\"api\":{},\"api_min\":{}}}",
+                json_string(command.version.as_deref()),
+                json_bound(command.api.max),
+                json_bound(command.api.min),
+            )
+            .unwrap();
+        } else {
+            out.push_str("null");
+        }
+    }
+}
+
+fn json_string(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".into(), rex::json)
+}
+
+fn json_bound(value: Option<u64>) -> String {
+    value.map_or_else(|| "null".into(), |value| value.to_string())
 }
 
 /// The first label of this computer's host name, kept to letters a page or a
@@ -221,49 +304,81 @@ fn short_name(full: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKED_API, Compatibility, Host, Rex, short_name};
-    use crate::rex::{CommandVersion, Server, Viewers};
+    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, Rex, short_name};
+    use crate::rex::{ApiRange, CommandReport, CommandVersion, ServerReport, Viewers};
 
-    fn host(server_api: u64, command_api: Option<u64>, viewers: Viewers) -> Host {
-        let server =
-            Server { version: "0.1.0".into(), api: server_api, host_id: "d4744373-81e8-4cdb-a5be-9a5be80c2c4a".into() };
-        let command = command_api.map(|api| CommandVersion { version: "0.1.0".into(), api });
-        Host { name: "studio".into(), rex: Some(Rex { server, command, viewers: Some(viewers) }), forwarded: false }
-    }
-
-    fn compatibility(server_api: u64, command_api: Option<u64>) -> Compatibility {
-        host(server_api, command_api, Viewers::Here).rex.unwrap().compatibility()
+    fn host(max: u64, viewers: Viewers) -> Host {
+        let version = Some("0.1.0".into());
+        let api = ApiRange { min: Some(0), max: Some(max) };
+        let server = ServerReport { version, api, host_id: Some("d4744373-81e8-4cdb-a5be-9a5be80c2c4a".into()) };
+        let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api });
+        Host { name: "studio".into(), rex: Some(Rex { server, viewers: Some(viewers) }), command, forwarded: false }
     }
 
     #[test]
-    fn only_an_older_server_or_a_mismatched_command_is_a_warning() {
-        assert_eq!(compatibility(CHECKED_API, Some(CHECKED_API)), Compatibility::Checked);
-        assert_eq!(compatibility(CHECKED_API, None), Compatibility::Checked);
-        assert_eq!(compatibility(CHECKED_API + 1, Some(CHECKED_API + 1)), Compatibility::Newer);
-        assert_eq!(compatibility(CHECKED_API - 1, Some(CHECKED_API - 1)), Compatibility::Older);
-        assert_eq!(compatibility(CHECKED_API + 1, Some(CHECKED_API)), Compatibility::CommandDiffers);
-        assert!(Compatibility::Checked.warning().is_none() && Compatibility::Newer.warning().is_none());
-        assert!(Compatibility::Older.warning().is_some() && Compatibility::CommandDiffers.warning().is_some());
+    fn compatibility_uses_only_reported_api_bounds() {
+        for (min, max, expected) in [
+            (Some(0), Some(19), Compatibility::Checked),
+            (Some(19), Some(23), Compatibility::Newer),
+            (Some(20), Some(30), Compatibility::MinimumNewer),
+            (Some(20), None, Compatibility::MinimumNewer),
+            (None, Some(18), Compatibility::Older),
+            (Some(0), Some(18), Compatibility::Older),
+            (Some(0), None, Compatibility::Unknown),
+            (None, Some(19), Compatibility::Unknown),
+            (None, Some(30), Compatibility::Unknown),
+            (None, None, Compatibility::Unknown),
+            (Some(0), Some(0), Compatibility::Unknown),
+            (Some(20), Some(18), Compatibility::Unknown),
+        ] {
+            assert_eq!(ApiRange { min, max }.compatibility(), expected, "{min:?} to {max:?}");
+        }
     }
 
     #[test]
     fn doctor_names_the_host_its_rex_and_where_it_is_seen_from() {
         let mut out = String::new();
-        host(CHECKED_API, Some(CHECKED_API), Viewers::Elsewhere).report(&mut out);
+        let mut host = host(CHECKED_API, Viewers::Elsewhere);
+        host.report(&mut out);
         assert_eq!(
             out,
             format!(
                 "Host: studio (Rex host d4744373)\n\
-                 Rex server: 0.1.0, API {CHECKED_API}; rex command: the same\n\
-                 Rex compatibility: checked with API {CHECKED_API}. This is the Rex API Milo was checked with.\n\
+                 Rex server: 0.1.0, API 0–{CHECKED_API}; rex command: same reported version and API\n\
+                 Rex compatibility: checked with API {CHECKED_API}. Milo’s checked revision is inside the reported API range.\n\
                  Rex apps: connected from another device only; on that computer, milo web --host LABEL opens these settings\n"
             )
         );
+        let CommandReport::Reported(command) = &mut host.command else { panic!() };
+        command.api.max = Some(30);
+        assert_eq!(host.warning(), None, "a different maximum alone does not imply a different build");
+        let CommandReport::Reported(command) = &mut host.command else { panic!() };
+        command.api.max = Some(CHECKED_API);
+        command.version = Some("0.1.1".into());
+        assert_eq!(host.warning(), Some(COMMAND_DIFFERS));
+        out.clear();
+        host.report(&mut out);
+        assert!(out.contains("rex command: 0.1.1, API 0–19"), "{out}");
+        assert!(out.contains(&format!("Rex builds: {COMMAND_DIFFERS}")), "{out}");
+        host.rex.as_mut().unwrap().server.api = ApiRange { min: Some(20), max: Some(30) };
+        assert_eq!(host.warning(), Compatibility::MinimumNewer.warning());
+        assert_eq!(host.build_warning(), Some(COMMAND_DIFFERS), "both warnings are available");
+        host.rex.as_mut().unwrap().server.version = None;
+        assert_eq!(host.build_warning(), None, "unknown build identity does not imply skew");
         #[cfg(unix)]
         {
             let mut without = String::new();
-            Host { name: "studio".into(), rex: None, forwarded: false }.report(&mut without);
-            assert_eq!(without, "Host: studio\nRex server: none answered; the panes work without it\n");
+            host.rex = None;
+            host.report(&mut without);
+            assert!(without.contains("Rex server: none answered; the panes work without it\nRex command: 0.1.1"));
+            host.command = CommandReport::Unavailable;
+            without.clear();
+            host.report(&mut without);
+            assert!(without.ends_with("Rex command: version and API unavailable\n"));
+            host.command = CommandReport::Missing;
+            without.clear();
+            host.report(&mut without);
+            assert!(without.ends_with("Rex command: not found on PATH\n"));
         }
     }
 
@@ -294,7 +409,7 @@ mod tests {
     #[test]
     fn the_page_gets_a_short_host_id_and_whether_to_warn() {
         let mut out = String::new();
-        let mut older = host(CHECKED_API - 1, Some(CHECKED_API - 1), Viewers::Here);
+        let mut older = host(CHECKED_API - 1, Viewers::Here);
         older.forwarded = true;
         older.json(&mut out);
         assert!(
@@ -302,7 +417,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains(r#""compatibility":"older","warning":true"#) && out.ends_with(r#""viewers":"here"}}"#),
+            out.contains(r#""compatibility":"older","warning":true"#) && out.contains(r#""viewers":"here""#),
             "{out}"
         );
         assert!(crate::json::Value::parse(out.as_bytes()).is_some(), "{out}");

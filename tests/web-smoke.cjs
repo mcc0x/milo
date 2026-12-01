@@ -63,6 +63,54 @@ async function openEditor(context, url) {
   return page;
 }
 
+async function checkRexHealth(binary, context, cwd, env) {
+  const rex = join(cwd, 'rex');
+  const host = {rex_version: '0.1.0-test.1', host_id: 'd4744373-81e8-4cdb-a5be-9a5be80c2c4a'};
+  const cli = {rex_version: host.rex_version, api_revision: 19, api_min_revision: 0};
+  const cases = [
+    [{...host, api_min_revision: 0, api_revision: 19}, cli, /inside the reported API range/, 'All good'],
+    [{...host, api_min_revision: 0, api_revision: 30}, cli, /inside the reported API range/, 'All good'],
+    [{...host, api_min_revision: 20, api_revision: 30}, cli, /starts above Milo’s checked revision/, 'Warning'],
+    [host, {rex_version: cli.rex_version}, /Cannot tell whether/, 'All good'],
+    [{...host, api_min_revision: 0, api_revision: 19}, {...cli, rex_version: '0.1.0-test.2'},
+      /different versions/, 'Warning'],
+    [null, cli, /Rex server: none answered/, 'All good'],
+    [null, null, /rex command: not found on PATH/i, 'All good'],
+  ];
+  for (const [server, command, expected, level] of cases) {
+    if (command) {
+      await writeFile(rex, `#!/bin/sh
+case "$*" in
+  'version --json') echo '${JSON.stringify(command)}' ;;
+  '--autostart=false --timeout 3s whoami --json') ${server ? `echo '${JSON.stringify(server)}'` : 'exit 1'} ;;
+  '--autostart=false --timeout 3s client ls --json') echo '{"clients":[]}' ;;
+  *) exit 91 ;;
+esac
+`, {mode: 0o700});
+    } else {
+      await rm(rex);
+    }
+    const isolated = {...env, PATH: cwd, MILO_TELEMETRY: '0', REX_SERVER: `unix://${join(cwd, 'unused.sock')}`};
+    const report = execFileSync(binary, ['doctor'], {cwd, env: isolated, encoding: 'utf8'});
+    assert.match(report, expected);
+    await withMilo(binary, cwd, isolated, async url => {
+      const page = await openEditor(context, url);
+      await section(page, 'Health').click();
+      await button(page, 'Run check').click();
+      await page.locator('.health-result').getByText(level, {exact: true}).waitFor();
+      const summary = await page.locator('.health-host').innerText();
+      assert.match(summary, server || !command ? expected : /No Rex server answered/);
+      if (!server && command) assert.match(summary, /Rex command: 0\.1\.0-test\.1/);
+      if (server && server.api_revision == null) {
+        assert.match(summary, /host d4744373/);
+        assert.match(summary, /API range not reported/);
+        assert.doesNotMatch(report, /not found on PATH/);
+      }
+      await page.close();
+    });
+  }
+}
+
 async function manageAnonymousCounts(page, url, managed) {
   const api = new URL('/api/action', url).href;
   const headers = {Authorization: `Bearer ${new URL(url).hash.slice(1)}`};
@@ -1393,6 +1441,9 @@ async function main() {
     browser = await chromium.launch({executablePath: process.env.CHROME_BIN, env});
     const desktop = await browser.newContext();
     desktop.setDefaultTimeout(timeout);
+    const rexHealth = join(fixture, 'rex-health');
+    await mkdir(rexHealth);
+    await checkRexHealth(binary, desktop, rexHealth, env);
     let countsStatus;
     await withMilo(binary, cwd, env, async url => {
       const page = await openEditor(desktop, url);

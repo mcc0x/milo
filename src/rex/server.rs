@@ -13,27 +13,57 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::{ASKS_REX, PROBE_WAIT, exact_id, probe_output};
+use super::{ASKS_REX, PROBE_WAIT, exact_id, output_within, probe_output};
 use crate::json::Value;
 
 /// A host over SSH or a tailnet can take longer to answer than the server of this terminal.
 const HOST_WAIT: Duration = Duration::from_secs(12);
 
-/// What a Rex server says about itself.
+/// The identity and API fields required before opening a remote editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Server {
     pub version: String,
-    /// The revision of the control API the server speaks.
     pub api: u64,
     /// Rex's own name for the machine and account the server keeps its files on.
     pub host_id: String,
 }
 
-/// The installed `rex` command, which can be older or newer than the server it talks to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ApiRange {
+    pub min: Option<u64>,
+    pub max: Option<u64>,
+}
+
+impl ApiRange {
+    fn from_fields(min: Option<Value<'_>>, max: Option<Value<'_>>) -> Self {
+        Self { min: min.and_then(Value::unsigned), max: max.and_then(Value::unsigned) }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ServerReport {
+    pub host_id: Option<String>,
+    pub version: Option<String>,
+    pub api: ApiRange,
+}
+
+impl ServerReport {
+    fn identified(self) -> Option<Server> {
+        Some(Server { version: self.version?, api: self.api.max?, host_id: self.host_id? })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CommandVersion {
-    pub version: String,
-    pub api: u64,
+    pub version: Option<String>,
+    pub api: ApiRange,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CommandReport {
+    Missing,
+    Unavailable,
+    Reported(CommandVersion),
 }
 
 /// Where the Rex apps showing this server run.
@@ -75,19 +105,23 @@ fn version_word(value: Value<'_>) -> Option<String> {
     plain.then(|| word.into_owned())
 }
 
-fn parse_server(output: &[u8]) -> Option<Server> {
-    let [version, api, host_id] = Value::parse(output)?.fields(["rex_version", "api_revision", "host_id"]);
-    let host_id = host_id?.string(36)?;
-    let whole = host_id.len() == 36 && host_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-    Some(Server {
-        version: version_word(version?)?,
-        api: api?.unsigned()?,
-        host_id: whole.then(|| host_id.into_owned())?,
+fn parse_server(output: &[u8]) -> Option<ServerReport> {
+    let reply = Value::parse(output)?;
+    if !reply.object() {
+        return None;
+    }
+    let [version, max, min, host_id] = reply.fields(["rex_version", "api_revision", "api_min_revision", "host_id"]);
+    let host_id = host_id
+        .and_then(|id| id.string(36))
+        .filter(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    Some(ServerReport {
+        version: version.and_then(version_word),
+        api: ApiRange::from_fields(min, max),
+        host_id: host_id.map(std::borrow::Cow::into_owned),
     })
 }
 
-/// The server of this terminal, or the one a host names. `None` when it does not answer.
-pub(crate) fn server(host: Option<&OsStr>) -> Option<Server> {
+fn ask_server(host: Option<&OsStr>) -> Option<ServerReport> {
     if !ASKS_REX {
         return None;
     }
@@ -95,17 +129,31 @@ pub(crate) fn server(host: Option<&OsStr>) -> Option<Server> {
     parse_server(&probe_output(rex(host, wait).args(["whoami", "--json"]), deadline)?)
 }
 
+pub(crate) fn server(host: Option<&OsStr>) -> Option<Server> {
+    ask_server(host)?.identified()
+}
+
+pub(crate) fn server_report() -> Option<ServerReport> {
+    ask_server(None)
+}
+
 fn parse_command_version(output: &[u8]) -> Option<CommandVersion> {
-    let [version, api] = Value::parse(output)?.fields(["rex_version", "api_revision"]);
-    Some(CommandVersion { version: version_word(version?)?, api: api?.unsigned()? })
+    let [version, max, min] = Value::parse(output)?.fields(["rex_version", "api_revision", "api_min_revision"]);
+    let version = version.and_then(version_word);
+    let api = ApiRange::from_fields(min, max);
+    (version.is_some() || api != ApiRange::default()).then_some(CommandVersion { version, api })
 }
 
 /// The `rex` command on the search path. It asks no server.
-pub(crate) fn command_version() -> Option<CommandVersion> {
+pub(crate) fn command_version() -> CommandReport {
     if !ASKS_REX {
-        return None;
+        return CommandReport::Unavailable;
     }
-    parse_command_version(&probe_output(Command::new("rex").args(["version", "--json"]), PROBE_WAIT)?)
+    match output_within(Command::new("rex").args(["version", "--json"]), None, PROBE_WAIT) {
+        Ok(Some(output)) => parse_command_version(&output).map_or(CommandReport::Unavailable, CommandReport::Reported),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => CommandReport::Missing,
+        _ => CommandReport::Unavailable,
+    }
 }
 
 fn parse_viewers(output: &[u8]) -> Option<Viewers> {
@@ -348,7 +396,7 @@ impl RemoteEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommandVersion, NATIVE_REMOTE, NATIVE_UNKNOWN, Server, Viewers, native_clients, native_identity,
+        ApiRange, CommandVersion, NATIVE_REMOTE, NATIVE_UNKNOWN, Server, Viewers, native_clients, native_identity,
         parse_command_version, parse_created, parse_server, parse_viewers,
     };
     #[cfg(unix)]
@@ -424,25 +472,50 @@ mod tests {
     }
 
     #[test]
-    fn a_server_is_known_by_its_whole_host_id_and_a_plain_version() {
-        let reply = format!(r#"{{"host_id":"{HOST}","rex_version":"0.1.0-preview.21","api_revision":18}}"#);
+    fn a_server_can_report_partial_metadata_without_relaxing_remote_editor_identity_checks() {
+        let reply = format!(
+            r#"{{"host_id":"{HOST}","rex_version":"0.1.0-preview.21","api_revision":18,"api_min_revision":0}}"#
+        );
         let server = Server { version: "0.1.0-preview.21".into(), api: 18, host_id: HOST.into() };
-        assert_eq!(parse_server(reply.as_bytes()), Some(server));
-        for broken in [
+        assert_eq!(parse_server(reply.as_bytes()).unwrap().api, ApiRange { min: Some(0), max: Some(18) });
+        assert_eq!(parse_server(reply.as_bytes()).unwrap().identified(), Some(server));
+        for partial in [
             reply.replace("0.1.0-preview.21", "0.1\\u001b[31m"),
-            reply.replace(HOST, "d4744373"),
-            reply.replace("18", "\"18\""),
-            reply.replace("\"host_id\"", "\"other\""),
+            reply.replace("\"api_revision\":18,", ""),
+            reply.replace(":18", ":\"18\""),
         ] {
-            assert_eq!(parse_server(broken.as_bytes()), None, "{broken}");
+            let report = parse_server(partial.as_bytes()).unwrap();
+            assert_eq!(report.host_id.as_deref(), Some(HOST));
+            assert_eq!(report.identified(), None, "{partial}");
         }
+        let who = format!(r#"{{"host_id":"{HOST}"}}"#);
+        let report = parse_server(who.as_bytes()).unwrap();
+        assert_eq!(report.api, ApiRange::default());
+        assert_eq!(report.version, None);
+        for broken in [reply.replace(HOST, "d4744373"), reply.replace("\"host_id\"", "\"other\"")] {
+            let report = parse_server(broken.as_bytes()).unwrap();
+            assert_eq!(report.host_id, None, "{broken}");
+            assert_eq!(report.identified(), None, "{broken}");
+        }
+        assert_eq!(parse_server(b"[]"), None);
     }
 
     #[test]
     fn the_command_reports_its_own_version_and_api() {
-        let reply = br#"{"rex_version":"0.1.0-preview.21","platform":"darwin_arm64","api_revision":18}"#;
-        assert_eq!(parse_command_version(reply), Some(CommandVersion { version: "0.1.0-preview.21".into(), api: 18 }));
-        assert_eq!(parse_command_version(br#"{"rex_version":"0.1.0"}"#), None);
+        let reply =
+            br#"{"rex_version":"0.1.0-preview.21","platform":"darwin_arm64","api_revision":18,"api_min_revision":0}"#;
+        assert_eq!(
+            parse_command_version(reply),
+            Some(CommandVersion {
+                version: Some("0.1.0-preview.21".into()),
+                api: ApiRange { min: Some(0), max: Some(18) }
+            })
+        );
+        assert_eq!(
+            parse_command_version(br#"{"rex_version":"0.1.0"}"#),
+            Some(CommandVersion { version: Some("0.1.0".into()), api: ApiRange::default() })
+        );
+        assert_eq!(parse_command_version(br#"{"rex_version":"0.1\u001b[31m"}"#), None);
     }
 
     #[test]

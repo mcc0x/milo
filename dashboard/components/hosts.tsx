@@ -2,7 +2,7 @@
 
 import {useRef, useState} from 'react';
 import {useSession} from './session';
-import type {HostState, TransferGroup, TransferPreview, TransferScope} from './session-state';
+import type {HostState, RexVersion, TransferGroup, TransferPreview, TransferScope} from './session-state';
 import './hosts.css';
 
 const openCommand = 'milo web --host LABEL';
@@ -17,7 +17,8 @@ const scopes: readonly (readonly [TransferScope, string])[] = [
 ];
 
 const compatibilityLabels = {
-  checked: 'Checked', newer: 'Newer Rex', older: 'Older Rex', command_differs: 'Versions differ',
+  checked: 'API in range', newer: 'API in range', older: 'API below baseline', command_differs: 'Versions differ',
+  minimum_newer: 'API above baseline', unknown: 'Range unknown',
 };
 const viewerLabels = {
   here: 'A Rex app is open on this computer.',
@@ -25,9 +26,31 @@ const viewerLabels = {
   nobody: 'No Rex app is connected.',
 };
 
+function apiRange({api: max, api_min: min}: RexVersion) {
+  if (max == null) return min == null ? 'API range not reported' : `API ${min} (maximum not reported)`;
+  if (min == null) return `API ${max} (minimum not reported)`;
+  if (min === max) return `API ${max}`;
+  return `API ${min}–${max}${min > max ? ' (invalid range)' : ''}`;
+}
+
+function commandReport({rex, rex_command, rex_command_status}: HostState) {
+  const command = rex?.command ?? rex_command;
+  if (!command) {
+    if (rex_command_status === 'missing') return 'Rex command: not found on PATH.';
+    if (rex_command_status === 'unavailable') return 'Rex command: version and API unavailable.';
+    return null;
+  }
+  if (rex && command.version != null && command.version === rex.version && command.api != null
+      && command.api === rex.api && command.api_min === rex.api_min) {
+    return 'Rex command: same reported version and API.';
+  }
+  return `Rex command: ${command.version ?? 'version not reported'} · ${apiRange(command)}`;
+}
+
 /** Which computer these settings belong to, and whether its Rex is one Milo was checked with. */
 export function HostSummary({host, headingId}: {host: HostState; headingId: string}) {
   const rex = host.rex;
+  const commandDetail = commandReport(host);
   return (
     <div className="host-summary" role="group" aria-labelledby={headingId}>
       <span className="host-mark" aria-hidden="true">
@@ -38,16 +61,16 @@ export function HostSummary({host, headingId}: {host: HostState; headingId: stri
       <div className="setting-info">
         <span className="setting-label" id="host-name">{host.name}</span>
         <span className="setting-detail" id="host-rex">
-          {rex ? `Rex ${rex.version} · API ${rex.api} · host ${rex.host_id}` : host.rex_unsupported ?? 'No Rex server answered. The panes work without it.'}
+          {rex ? `Rex ${rex.version ?? 'version not reported'} · ${apiRange(rex)} · ${rex.host_id ? `host ${rex.host_id}` : 'host ID not reported'}` : host.rex_unsupported ?? 'No Rex server answered. The panes work without it.'}
         </span>
-        {rex ? <span className="setting-detail" id="host-note">{rex.note}</span> : null}
-        {rex?.command && (rex.command.version !== rex.version || rex.command.api !== rex.api)
-          ? <span className="setting-detail">The rex command is {rex.command.version}, API {rex.command.api}.</span> : null}
+        {rex ? <span className="setting-detail" id="host-note">Checked with API {rex.checked_api}. {rex.note}</span> : null}
+        {commandDetail ? <span className="setting-detail">{commandDetail}</span> : null}
+        {rex?.build_warning ? <span className="setting-detail">{rex.build_warning}</span> : null}
         {rex?.viewers ? <span className="setting-detail">{viewerLabels[rex.viewers]}</span> : null}
         {host.forwarded ? <span className="setting-detail">You opened these settings from another computer, through a Rex forward.</span> : null}
       </div>
-      {rex ? <span className="integration-state" id="host-compatibility" data-state={rex.warning ? 'warning' : 'on'}>
-        {compatibilityLabels[rex.compatibility]}</span> : null}
+      {rex ? <span className="integration-state" id="host-compatibility" data-state={rex.warning ? 'warning' : rex.compatibility === 'unknown' ? 'unavailable' : 'on'}>
+        {rex.build_warning ? compatibilityLabels.command_differs : compatibilityLabels[rex.compatibility]}</span> : null}
     </div>
   );
 }
