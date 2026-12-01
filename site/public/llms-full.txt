@@ -257,7 +257,7 @@ Turn on **Arrange new shell tabs** to apply the layout to new shell tabs, includ
 
 Use the appearance choices to preview icons, choose text change marks, and turn animated activity marks off. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](https://github.com/mcc0x/milo/blob/main/docs/usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
 
-**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but on Rex preview.23 (server API 19) the running programs do not. To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app. Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
+**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but on Rex preview.23 (server API 19) the running programs do not. To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
 
 **Text zoom is separate from split size.** On Rex preview.21 (server API 18), Milo can read a terminal's cell dimensions, but creating or resizing a terminal does not set the font the Mac app renders. The app exposes relative font actions and an app-wide [starting font size](https://www.superlogical.com/rex/docs/reference/mac-settings.md#setting-typography-font-size), not an absolute per-pane zoom setting. Milo therefore remembers divider positions, not text zoom, for Outline, History and Usage.
 
@@ -469,10 +469,10 @@ Saving installs these actions in the Rex command palette:
 | Milo: Peek Outline | `milo_peek_outline` |
 | [Milo: Reopen Last Reader Tabs…](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reopening-tabs-and-named-sets) | `milo_reopen_tabs` |
 | [Milo: Open a Reader Tab Set…](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reopening-tabs-and-named-sets) | `milo_tab_sets` |
-| Close the outline peek | `milo_close_peek` |
-| Remember the current rail | `milo_remember_layout` |
-| Reset a remembered layout | `milo_reset_layout` |
-| Name the session after this project | `milo_name_session` |
+| Milo: Dismiss Outline Peek | `milo_close_peek` |
+| Milo: Remember This Layout… | `milo_remember_layout` |
+| Milo: Reset Saved Layout… | `milo_reset_layout` |
+| Milo: Name Session from This Project | `milo_name_session` |
 | Milo: New Agent Task… | `milo_new_agent_task` |
 | Milo: Open File from Terminal Output… | `milo_open_output` |
 
