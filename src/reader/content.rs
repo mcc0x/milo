@@ -418,6 +418,7 @@ impl Reader {
             if replaced_media {
                 // Release the old player and its snapshot before admitting another.
                 self.body = Body::Note("Git did not answer.");
+                self.find = None;
                 work.stamp = None;
                 self.kind = Kind::None;
             }

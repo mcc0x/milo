@@ -14,14 +14,14 @@ use crate::screen::{self, Screen, Style, Wash};
 use crate::syntax::{Class, Lang, Span, State};
 use crate::ui::{self, ADD, DEL, FAINT};
 use crate::when;
-use crate::width::{byte_at_col, str_width};
+use crate::width::{byte_and_col, byte_at_col, str_width};
 
 /// The byte to draw from and the prefix needed to colour what is shown.
-fn text_for_draw(text: &str, pan: usize, width: usize) -> (usize, &str) {
-    let skip = byte_at_col(text, pan);
+fn text_for_draw(text: &str, pan: usize, width: usize) -> (usize, usize, &str) {
+    let (skip, col) = byte_and_col(text, pan);
     let rest = &text[skip..];
     let end = if rest.len() <= width { text.len() } else { skip + byte_at_col(rest, width) };
-    (skip, &text[..end])
+    (skip, col, &text[..end])
 }
 
 /// Columns of a heading kept for the file's name, whatever is said at its right.
@@ -32,6 +32,7 @@ const HELP: &str = "? help";
 const ACTIONS: &str = "a Actions";
 const ACTIONS_SHORT: &str = "Actions";
 const EDIT: &str = "e edit";
+const FIND: &str = "/ find";
 const GAP: &str = " · ";
 
 #[derive(Clone, Copy)]
@@ -106,7 +107,7 @@ impl LinePainter<'_> {
         self.pan + self.width + self.lang.map_or(0, Lang::lookahead)
     }
 
-    pub(super) fn draw_line(&mut self, s: &mut Screen, y: usize, line: &Line, state: &State) {
+    pub(super) fn draw_line(&mut self, s: &mut Screen, y: usize, line: &Line, state: &State) -> usize {
         let (sign, text_style, margin_style) = match line.kind {
             LineKind::Same => (" ", Style::PLAIN, FAINT),
             LineKind::Add if self.lang.is_some() => ("+", Style::PLAIN, ADD.bold()),
@@ -123,7 +124,7 @@ impl LinePainter<'_> {
             }
         }
         let lang = self.lang.filter(|_| line.kind != LineKind::Del);
-        let (skip, text) = text_for_draw(&line.text, self.pan, self.width + lang.map_or(0, Lang::lookahead));
+        let (skip, col, text) = text_for_draw(&line.text, self.pan, self.width + lang.map_or(0, Lang::lookahead));
         let used = s.put(self.x, y, self.width, &text[skip..], text_style);
         if used > 0 {
             if let Some(lang) = lang {
@@ -146,6 +147,7 @@ impl LinePainter<'_> {
             LineKind::Add => s.wash(0, y, s.w - 1, Wash::Added),
             LineKind::Del => s.wash(0, y, s.w - 1, Wash::Removed),
         }
+        col
     }
 
     fn draw_code(&self, s: &mut Screen, y: usize, skip: usize, text: &str, used: usize) {
@@ -219,13 +221,20 @@ impl Reader {
             return;
         }
         let notice = self.change_notice.map(|(notice, _)| notice);
-        let right = match notice {
-            Some(notice) if !hint => draw_change_notice(s, 0, notice).start,
-            _ => self.draw_details(s),
-        };
-        self.draw_heading(s, right);
+        if hint || self.find.is_none() {
+            let right = match notice {
+                Some(notice) if !hint => draw_change_notice(s, 0, notice).start,
+                _ => self.draw_details(s),
+            };
+            self.draw_heading(s, right);
+        }
         if self.rows > 0 {
             self.draw_body(s);
+        }
+        if let Some(find) = &self.find {
+            let y = if hint { s.h - 1 } else { 0 };
+            find.draw(s, y);
+            return;
         }
         if hint {
             self.hints.row = s.h - 1;
@@ -281,7 +290,9 @@ impl Reader {
         if std::mem::take(&mut self.opening) {
             self.reveal_first_change();
         }
-        self.clamp_top();
+        if self.find.is_none() {
+            self.clamp_top();
+        }
         if let Some(line) = self.pick_cursor() {
             // A panel under the file can have taken the cursor's row.
             self.show_cursor(line);
@@ -295,7 +306,10 @@ impl Reader {
             Body::Text(text) => {
                 let folds = self.review.folds();
                 let total = folds.row_count(text.lines.len());
-                let shown = folds.rows(self.top..(self.top + self.rows).min(total));
+                let hit = self.find.as_ref().and_then(super::find::Find::hit);
+                let top = hit
+                    .map_or_else(|| self.clamped_top(), |hit| hit.row.saturating_sub(self.lead()).min(self.last_top()));
+                let shown = folds.rows(top..(top + self.rows).min(total));
                 let gutter = text.digits + 4;
                 let x = if s.w >= gutter + 3 { gutter } else { 0 };
                 let width = s.w - 1 - x;
@@ -309,8 +323,11 @@ impl Reader {
                     .max()
                     .unwrap_or(0)
                     .saturating_sub(width);
-                self.pan = self.pan.min(self.pan_limit);
-                let mut painter = LinePainter { x, width, pan: self.pan, lang: text.lang, spans: &mut self.spans };
+                let pan = hit.map_or(self.pan, |hit| hit.pan(self.pan, width)).min(self.pan_limit);
+                if self.find.is_none() {
+                    self.pan = pan;
+                }
+                let mut painter = LinePainter { x, width, pan, lang: text.lang, spans: &mut self.spans };
                 let marked = self.spot.map(|spot| spot.line);
                 let mut starts = text.starts.as_slice();
                 let mut state = &State::Code;
@@ -324,7 +341,12 @@ impl Reader {
                                 starts = &starts[used..];
                             }
                             let shown = &text.lines[line];
-                            painter.draw_line(s, i + 1, shown, state);
+                            let left = painter.draw_line(s, i + 1, shown, state);
+                            if let Some(hit) = hit.filter(|hit| hit.row == line) {
+                                let start = hit.columns.start.saturating_sub(left).min(width);
+                                let end = hit.columns.end.saturating_sub(left).min(width);
+                                s.emphasise(x + start, i + 1, end - start);
+                            }
                             if x > 0 && shown.kind != LineKind::Del && marked == Some(shown.number) {
                                 // The line the reader was asked for keeps its number picked out.
                                 s.paint(x - 3 - text.digits, i + 1, text.digits, Style::PLAIN.bold().reverse());
@@ -342,7 +364,7 @@ impl Reader {
                 if !folds.is_empty() {
                     self.review.click_width = s.w - 1;
                 }
-                ui::thumb(s, s.w - 1, 1, self.rows, total, self.top);
+                ui::thumb(s, s.w - 1, 1, self.rows, total, top);
                 return;
             }
         };
@@ -474,6 +496,28 @@ impl Reader {
         let actions_at = native + middle.len();
         items[native..actions_at].copy_from_slice(middle);
         let actions = self.offers_actions();
+        let with_find;
+        let action = if self.find_available()
+            && s.w >= 72
+            && 2 + FIND.len()
+                + [action, HELP]
+                    .into_iter()
+                    .chain(items[..actions_at].iter().copied())
+                    .chain(actions.then_some(ACTIONS))
+                    .filter(|hint| !hint.is_empty())
+                    .map(|hint| str_width(hint) + str_width(GAP))
+                    .sum::<usize>()
+                <= s.w
+        {
+            if action.is_empty() {
+                FIND
+            } else {
+                with_find = format!("{FIND}{GAP}{action}");
+                &with_find
+            }
+        } else {
+            action
+        };
         let mut compact = false;
         if actions {
             let edit = middle.iter().position(|&item| item == EDIT);

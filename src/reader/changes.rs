@@ -180,6 +180,13 @@ impl Reader {
             None
         };
         self.body = body;
+        if self.find_available() {
+            if let Some(find) = &mut self.find {
+                find.refresh(self.body.lines(), self.top);
+            }
+        } else {
+            self.find = None;
+        }
         if let Some(anchor) = anchor {
             self.set_source_top(self.source_row(anchor));
         }
@@ -223,12 +230,17 @@ impl Reader {
     }
 
     pub(super) fn clamp_top(&mut self) {
+        self.top = self.clamped_top();
+    }
+
+    pub(super) fn clamped_top(&self) -> usize {
+        let mut top = self.top;
         if self.rows != 0
             && let Some(row) = self.change_row()
         {
-            self.top = self.top.clamp(row.saturating_sub(self.rows - 1), row);
+            top = top.clamp(row.saturating_sub(self.rows - 1), row);
         }
-        self.top = self.top.min(self.last_top());
+        top.min(self.last_top())
     }
 
     pub(super) fn focused_fold(&self) -> Option<usize> {

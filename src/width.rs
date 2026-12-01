@@ -54,8 +54,12 @@ pub fn char_width(ch: char) -> usize {
 /// The byte offset of the first base character starting at or after column
 /// `col`, or the length of `text`. Never cuts before an attached continuation.
 pub fn byte_at_col(text: &str, col: usize) -> usize {
+    byte_and_col(text, col).0
+}
+
+pub(crate) fn byte_and_col(text: &str, col: usize) -> (usize, usize) {
     if col == 0 {
-        return 0;
+        return (0, 0);
     }
     // Printable ASCII takes a column a byte, so a run of it that starts the text is not measured.
     let plain = text.bytes().take(col).take_while(|byte| matches!(byte, b' '..=b'~')).count();
@@ -63,11 +67,11 @@ pub fn byte_at_col(text: &str, col: usize) -> usize {
     for (byte, ch) in text[plain..].char_indices() {
         let width = char_width(ch);
         if width > 0 && start >= col {
-            return plain + byte;
+            return (plain + byte, start);
         }
         start += width;
     }
-    text.len()
+    (text.len(), start)
 }
 
 pub fn str_width(s: &str) -> usize {
