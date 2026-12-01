@@ -972,15 +972,17 @@ if operation then
   return
 end
 
-rex.action{ name = "milo_layout", title = "Milo: Arrange This Tab", run = function(ctx) arrange(ctx) end }
-rex.action{ name = "milo_outline", title = "Milo: Add the Outline", run = function(ctx) arrange(ctx, "outline") end }
-rex.action{ name = "milo_history", title = "Milo: Add the History", run = function(ctx) arrange(ctx, "history") end }
-rex.action{ name = "milo_usage", title = "Milo: Add the Usage", run = function(ctx) arrange(ctx, "usage") end }
+rex.action{ name = "milo_layout", title = "Milo: Arrange This Tab",
+  description = "Add or rebuild the Milo sidebar panes in this tab, for example after Rex restarts and brings them back as shells.",
+  keywords = "sidebar rail restore rebuild restart shells outline history usage layout", run = function(ctx) arrange(ctx) end }
+rex.action{ name = "milo_outline", title = "Milo: Add the Outline", keywords = "sidebar rail pane files", run = function(ctx) arrange(ctx, "outline") end }
+rex.action{ name = "milo_history", title = "Milo: Add the History", keywords = "sidebar rail pane commits git", run = function(ctx) arrange(ctx, "history") end }
+rex.action{ name = "milo_usage", title = "Milo: Add the Usage", keywords = "sidebar rail pane limits agent", run = function(ctx) arrange(ctx, "usage") end }
 rex.action{ name = "milo_remember_layout", title = "Milo: Remember This Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, false) end }
 rex.action{ name = "milo_reset_layout", title = "Milo: Reset Saved Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, true) end }
-rex.action{ name = "milo_peek_outline", title = "Milo: Peek Outline", run = function(ctx) peek(ctx, false) end }
+rex.action{ name = "milo_peek_outline", title = "Milo: Peek Outline", keywords = "sidebar rail files floating", run = function(ctx) peek(ctx, false) end }
 rex.action{ name = "milo_close_peek", title = "Milo: Dismiss Outline Peek", run = function(ctx) peek(ctx, true) end }
 
 -- Opens the lists of Reader tabs remembered for the project of this tab's
@@ -1312,7 +1314,7 @@ rex.action{ name = "milo_new_agent_task", title = "Milo: New Agent Task…",
   args = { agent = "string?", worktree = "string?", branch = "string?", base = "string?", prompt = "string?" },
   run = function(ctx, args) return new_task(ctx, args or {}) end }
 rex.action{
-  name = "milo_close", title = "Milo: Close Panes in This Tab",
+  name = "milo_close", title = "Milo: Close Panes in This Tab", keywords = "sidebar rail hide remove",
   run = function(ctx)
     local window = tab(ctx)
     if not window then return end
