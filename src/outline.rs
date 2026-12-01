@@ -590,7 +590,7 @@ impl Pane for Outline {
             if !self.git_busy() {
                 self.check_outline(settled);
             }
-            return self.refresh.is_none().then_some(settled);
+            return Some(settled);
         }
         self.finish_refresh()
     }
@@ -603,6 +603,7 @@ impl Pane for Outline {
             reader.filesystem_changed();
         }
     }
+
     fn next_frame(&self) -> Option<Duration> {
         let now = Instant::now();
         let sweep = self.untracked.next_sweep(now);

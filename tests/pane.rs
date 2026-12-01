@@ -808,6 +808,16 @@ fn reader_with_a_git_that_can_be_held(project: &Project, pane: &str, width: u16)
     elif [ -f "$HOME/hold" ]; then
       echo "$$" > "$HOME/held"
       while [ -f "$HOME/hold" ] && [ -d "$HOME" ]; do sleep 0.02; done
+    elif [ -f "$HOME/hold-outline" ]; then
+      "$REAL_GIT" "$@" || exit $?
+      touch "$HOME/diff-read"
+      exit
+    fi ;;
+  *" status "*)
+    for last do :; done
+    if [ "$last" != page.txt ] && [ -f "$HOME/hold-outline" ] && [ -f "$HOME/diff-read" ]; then
+      echo "$$" > "$HOME/held"
+      while [ -f "$HOME/hold-outline" ] && [ -d "$HOME" ]; do sleep 0.02; done
     fi ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -818,6 +828,8 @@ exec "$REAL_GIT" "$@"
         command.arg("page.txt");
     }
     let mut tty = Terminal::sized(&mut command, width, 15);
+    tty.until("\x1b[c");
+    tty.master.write_all(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[6;16;8t\x1b[?62;22c").unwrap();
     if pane == "outline" {
         tty.shows("page.txt");
         tty.master.write_all(b"\r").unwrap();
@@ -865,6 +877,21 @@ fn reader_help_and_quit_do_not_wait_for_an_external_diff() {
         assert_held_git_was_reaped(&project);
         assert!(project.0.join("hold").exists());
     }
+}
+
+#[test]
+fn inline_reader_paints_the_new_diff_while_outline_is_still_refreshing() {
+    let project = Project::new();
+    let mut tty = reader_with_a_git_that_can_be_held(&project, "outline", 90);
+    let gate = project.0.join("hold-outline");
+    fs::write(&gate, "").unwrap();
+    save_reader_fixture(&project, "fresh inline diff");
+    wait_for_held_git(&project);
+    tty.shows_before("fresh inline diff", Duration::from_secs(5));
+    assert!(gate.exists());
+    tty.master.write_all(b"qq").unwrap();
+    assert!(tty.wait_for_exit().success());
+    assert_held_git_was_reaped(&project);
 }
 
 #[test]
