@@ -175,6 +175,8 @@ function Health() {
   const {state, queue, paused, running, command} = useSession();
   const checking = queue.some(item => item.action === 'doctor');
   const result = checking ? null : state.doctor;
+  const rex = state.host?.rex;
+  const note = result?.note !== rex?.note && result?.note !== rex?.build_warning ? result?.note : null;
   return (
     <section className="health" data-level={result?.level}>
       <h2 id="diagnostics-title">Health Check</h2>
@@ -194,7 +196,7 @@ function Health() {
         {checking || result ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0-.7 6"/></svg> : 'Run check'}
       </button>
       </div>
-      {result?.note && <p className="setting-detail health-note">{result.note}</p>}
+      {note && <p className="setting-detail health-note">{note}</p>}
       {state.host ? <div className="health-host"><span className="sr-only" id="health-host-title">This host</span>
         <HostSummary host={state.host} headingId="health-host-title"/></div> : null}
       </div>
