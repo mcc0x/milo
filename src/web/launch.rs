@@ -6,7 +6,9 @@ use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -100,18 +102,37 @@ impl Launch {
 
 /// Firefox from Snap runs with a private /tmp, so it cannot open a handoff there. Snap gives
 /// each confined app its own runtime directory, `/run/user/UID/snap.NAME`, which it can read.
-/// Use it only when the Firefox snap is installed and the path is a real owner-only directory
-/// under our own owner-only runtime directory; it lives on a per-user tmpfs, never in the home.
+/// Use it only when the default handler for the HTML page we are about to open is the Firefox
+/// snap, and the path is a real owner-only directory under our own owner-only runtime directory;
+/// it lives on a per-user tmpfs, never in the home. Any doubt keeps the ordinary handoff.
 #[cfg(target_os = "linux")]
 fn snap_firefox_runtime_dir() -> Option<PathBuf> {
-    // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
-    let user = unsafe { libc::geteuid() };
-    let installed = ["/snap/firefox", "/var/lib/snapd/snap/firefox"].iter().any(|path| Path::new(path).is_dir());
-    if !installed {
+    let output = Command::new("xdg-mime")
+        .args(["query", "default", "text/html"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let desktop = fs::read_to_string("/var/lib/snapd/desktop/applications/firefox_firefox.desktop").unwrap_or_default();
+    if !is_firefox_snap_default(std::env::var_os("BROWSER").as_deref(), &output.stdout, &desktop) {
         return None;
     }
-    let runtime = PathBuf::from(format!("/run/user/{user}"));
-    owner_only_dir(&runtime, "snap.firefox", user)
+    // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
+    let user = unsafe { libc::geteuid() };
+    owner_only_dir(Path::new(&format!("/run/user/{user}")), "snap.firefox", user)
+}
+
+/// True only when nothing overrides the desktop's HTML handler, that handler is the Snap
+/// store's `firefox_firefox.desktop`, and its entry starts `/snap/bin/firefox`.
+#[cfg(target_os = "linux")]
+fn is_firefox_snap_default(
+    browser_override: Option<&std::ffi::OsStr>,
+    default_handler: &[u8],
+    desktop_entry: &str,
+) -> bool {
+    browser_override.is_none()
+        && default_handler.trim_ascii() == b"firefox_firefox.desktop"
+        && desktop_entry.lines().any(|line| line.trim() == "Exec=/snap/bin/firefox %u")
 }
 
 /// `parent/name` as a real directory we own that nobody else can enter, made when missing.
@@ -199,7 +220,10 @@ mod tests {
         assert!(launch.child.as_mut().unwrap().wait().unwrap().success());
         assert!(fs::read_to_string(folder.root.join("page")).unwrap().contains(PRIVATE_URL));
 
-        assert_eq!(launch.poll(started + Duration::from_secs(60)), Some(*launch.handoff.as_ref().map(|(_, e)| e).unwrap()));
+        assert_eq!(
+            launch.poll(started + Duration::from_secs(60)),
+            Some(*launch.handoff.as_ref().map(|(_, e)| e).unwrap())
+        );
         assert!(path.exists());
         launch.connected();
         assert!(!path.exists(), "authentication removes the file at once");
@@ -233,13 +257,30 @@ mod tests {
         assert!(!parent.join("later").exists());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_confirmed_firefox_snap_default_gets_the_snap_directory() {
+        let entry = "[Desktop Entry]\nExec=/snap/bin/firefox %u\n";
+        let snap = b"firefox_firefox.desktop\n";
+        assert!(is_firefox_snap_default(None, snap, entry));
+        assert!(!is_firefox_snap_default(Some("firefox".as_ref()), snap, entry), "an explicit BROWSER wins");
+        assert!(!is_firefox_snap_default(None, b"firefox.desktop\n", entry), "a deb or portable Firefox");
+        assert!(!is_firefox_snap_default(None, b"debian-sensible-browser.desktop\n", entry), "an alias is ambiguous");
+        assert!(!is_firefox_snap_default(None, b"", entry), "no answer");
+        assert!(!is_firefox_snap_default(None, snap, ""), "no Snap entry installed");
+        assert!(!is_firefox_snap_default(None, snap, "Exec=/opt/firefox/firefox %u\n"));
+    }
+
     #[test]
     fn the_opener_does_not_share_the_terminal_process_group() {
         let folder = Fixture::folder();
         let command = shell(&folder, "ps -o pgid= -p $$ > pgid");
         let mut launch = Launch::spawn(&folder.root, command, PRIVATE_URL).unwrap();
         assert!(launch.child.as_mut().unwrap().wait().unwrap().success());
-        let own = String::from_utf8(Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap().stdout).unwrap();
+        let own = String::from_utf8(
+            Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap().stdout,
+        )
+        .unwrap();
         let opener = fs::read_to_string(folder.root.join("pgid")).unwrap();
         assert_ne!(opener.trim(), own.trim(), "Ctrl-C would also stop the browser");
     }
