@@ -507,6 +507,12 @@ impl Editor {
 
     fn discard(&mut self, group: Group) -> Result<(), &'static str> {
         let setup = &mut self.setup;
+        // Read before changing anything, so an unreadable file leaves the draft and its snapshot as they were.
+        let saved_prefs = if matches!(group, Group::Preferences | Group::All) {
+            Some(PreferenceSnapshot::load(&setup.store()?.config, setup.root.as_deref()).map_err(|_| PREFS_READ)?)
+        } else {
+            None
+        };
         if matches!(group, Group::Layout | Group::All) {
             if setup.trial.is_some() {
                 setup.undo()?;
@@ -516,10 +522,9 @@ impl Editor {
                 setup.layout.clone_from(saved);
             }
         }
-        if matches!(group, Group::Preferences | Group::All)
-            && let Some(saved) = &setup.saved_prefs
-        {
+        if let Some(saved) = saved_prefs {
             setup.prefs = saved.prefs;
+            setup.saved_prefs = Some(saved);
         }
         if matches!(group, Group::Account | Group::All) {
             setup.show_limits = setup.claude == Claude::On;
@@ -1593,6 +1598,84 @@ mod tests {
         action(&mut newer, r#""action":"inherit","group":"preferences""#).unwrap();
         assert_eq!(newer.setup.prefs_scope(), Source::Default);
         assert_eq!(newer.setup.prefs, Preferences::default());
+    }
+
+    #[test]
+    fn discarding_a_stale_preferences_draft_shows_what_is_saved_and_lets_a_new_edit_save() {
+        let f = Fixture::folder();
+        let store = fixture_store(&f);
+        let root = &f.root;
+        let save_global = r#""action":"save","group":"preferences","scope":"global""#;
+        let save_worktree = r#""action":"save","group":"preferences","scope":"worktree""#;
+        let discard = r#""action":"discard","group":"preferences""#;
+        let mut page = outside(store.clone(), Some(root));
+        let mut other = outside(store.clone(), Some(root));
+
+        set(&mut other, "workflow.changes_only", "true");
+        action(&mut other, save_global).unwrap();
+        set(&mut page, "appearance.static_marks", "true");
+        assert_eq!(action(&mut page, save_global).unwrap_err(), PREFS_CHANGED);
+        assert!(page.setup.prefs.static_marks, "a refused save keeps the draft");
+        assert!(!page.setup.prefs.changes_only);
+
+        action(&mut page, discard).unwrap();
+        assert!(page.setup.prefs.changes_only, "discard shows what is saved now");
+        assert!(!page.setup.prefs.static_marks);
+        assert!(!page.setup.prefs_dirty());
+
+        set(&mut page, "appearance.static_marks", "true");
+        action(&mut page, save_global).unwrap();
+        let saved = PreferenceSnapshot::load(&store.config, Some(root)).unwrap();
+        assert!(saved.prefs.changes_only && saved.prefs.static_marks);
+
+        let mut other = outside(store.clone(), Some(root));
+        set(&mut other, "appearance.icons", "\"off\"");
+        action(&mut other, save_worktree).unwrap();
+        set(&mut page, "workflow.project_mode", "\"pin\"");
+        assert_eq!(action(&mut page, save_global).unwrap_err(), PREFS_CHANGED);
+        action(&mut page, discard).unwrap();
+        assert_eq!(page.setup.prefs.icons, IconMode::Off);
+        assert_eq!(page.setup.prefs_scope(), Source::Worktree);
+        set(&mut page, "workflow.project_mode", "\"pin\"");
+        action(&mut page, save_worktree).unwrap();
+        let saved = PreferenceSnapshot::load(&store.config, Some(root)).unwrap();
+        assert_eq!((saved.prefs.icons, saved.prefs.project_mode), (IconMode::Off, ProjectMode::Pin));
+    }
+
+    #[test]
+    fn discarding_preferences_keeps_other_drafts_and_never_hides_an_unreadable_change() {
+        let f = Fixture::folder();
+        let store = fixture_store(&f);
+        let root = &f.root;
+        let file = store.config.join("preferences.conf");
+        let save_global = r#""action":"save","group":"preferences","scope":"global""#;
+        let discard = r#""action":"discard","group":"preferences""#;
+        let mut page = outside(store.clone(), Some(root));
+
+        set(&mut page, "workflow.changes_only", "true");
+        action(&mut page, save_global).unwrap();
+        set(&mut page, "layout.side", "\"left\"");
+        set(&mut page, "appearance.static_marks", "true");
+        action(&mut page, discard).unwrap();
+        assert!(!page.setup.prefs.static_marks && page.setup.prefs.changes_only);
+        assert_eq!(page.setup.layout.geometry.side, Side::Left, "the layout draft is not a preference");
+
+        fs::write(&file, [0xff, 0xfe, b'\n']).unwrap();
+        set(&mut page, "appearance.static_marks", "true");
+        let broken = fs::read(&file).unwrap();
+        assert!(action(&mut page, save_global).is_err(), "a save over an unreadable file is refused");
+        assert_eq!(action(&mut page, discard).unwrap_err(), PREFS_READ);
+        assert!(page.setup.prefs.static_marks, "an unreadable file does not erase the draft");
+        assert_eq!(page.setup.layout.geometry.side, Side::Left);
+        assert!(action(&mut page, save_global).is_err());
+        assert_eq!(fs::read(&file).unwrap(), broken, "nothing was written over the file");
+
+        fs::write(&file, "workflow.changes_only = false\n").unwrap();
+        action(&mut page, discard).unwrap();
+        assert!(!page.setup.prefs.changes_only);
+        set(&mut page, "appearance.static_marks", "true");
+        action(&mut page, save_global).unwrap();
+        assert!(PreferenceSnapshot::load(&store.config, Some(root)).unwrap().prefs.static_marks);
     }
 
     #[test]
