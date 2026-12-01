@@ -7,7 +7,7 @@ use crate::ui::{self, FAINT};
 use crate::when;
 use crate::width::{char_width, str_width};
 
-use super::{Entry, FILE_PREVIEW, History, Painted, TimelineRow};
+use super::{COPY_HINT, Entry, FILE_PREVIEW, History, Painted, TimelineRow};
 
 const HEADING_ROWS: usize = 4;
 const DOT_ROWS: usize = 8;
@@ -41,6 +41,7 @@ impl History {
             key("Enter", "read"),
             key("← h  ", "parent or close"),
             key("→ l  ", "open or page text"),
+            key("c    ", "copy commit ID"),
             key("r    ", "reload"),
             key("q    ", "quit"),
             HelpRow::new(),
@@ -54,11 +55,16 @@ impl History {
 
     pub(super) fn draw_contents(&mut self, s: &mut Screen) {
         self.painted = None;
+        self.hints = help::HintHits::default();
         if let Some(reader) = &mut self.reading {
             reader.draw(s);
             return;
         }
         s.clear();
+        if let Some(copy) = &mut self.copy {
+            self.hints = copy.draw(s, "Commit ID");
+            return;
+        }
         if s.w < 8 || s.h == 0 {
             return;
         }
@@ -341,7 +347,7 @@ impl History {
         s.put_fit(3 + used, y, room - used, &commit.subject[split..], style);
     }
 
-    fn draw_hint(&self, s: &mut Screen) {
+    fn draw_hint(&mut self, s: &mut Screen) {
         if let Some(error) = self.read_error {
             s.put_fit(1, s.h - 1, s.w - 2, error, FAINT);
             return;
@@ -353,9 +359,23 @@ impl History {
             Some(TimelineRow::More) => "Enter show all",
             _ => "",
         };
-        let middle: &[_] =
-            if self.entries.is_empty() { &["r reload", "q quit"] } else { &["↑↓ move", "r reload", "q quit"] };
-        help::draw_hint(s, action, middle, "? help");
+        self.hints = if self.selected_commit_id().is_some() {
+            let compact = s.w < 39;
+            let middle: &[_] = match (self.selected(), compact) {
+                (Some(TimelineRow::File(_)), _) => &["↑↓ move", "r reload", "q quit", "Enter read"],
+                (_, true) => &["↑↓ move", "r reload", "q quit", "Enter files"],
+                (Some(TimelineRow::Commit(i)), false) if self.open_index() == Some(i) => {
+                    &["↑↓ move", "r reload", "q quit", "Enter hide files"]
+                }
+                _ => &["↑↓ move", "r reload", "q quit", "Enter show files"],
+            };
+            let draw = if compact { help::draw_compact_hint } else { help::draw_hint };
+            draw(s, COPY_HINT, middle, "? help")
+        } else {
+            let middle: &[_] =
+                if self.entries.is_empty() { &["r reload", "q quit"] } else { &["↑↓ move", "r reload", "q quit"] };
+            help::draw_hint(s, action, middle, "? help")
+        };
     }
 }
 
