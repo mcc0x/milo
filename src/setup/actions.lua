@@ -195,8 +195,34 @@ local function restored_shell(process)
   end
 end
 
+-- Rex can bring a pane back by running its saved command again, under the
+-- shells it starts it through. Accept that only when Milo's own binary is in
+-- front, behind nothing but shells (and macOS login) of the same account, and
+-- the process's command line is exactly this pane's role and the block of its shell.
+local function resumed_milo(process, role, block, host)
+  local child, front, chain = process.child, process.foreground, process.ancestors
+  if not (type(child) == "table" and type(front) == "table" and type(chain) == "table"
+    and #chain >= 1 and #chain <= 4 and type(front.pid) == "number" and front.pid > 0
+    and type(front.user_id) == "number" and front.path == milo and front.invoked_path == milo
+    and front.argv0 == milo and type(child.pid) == "number" and front.pid ~= child.pid
+    and type(chain[#chain]) == "table" and chain[#chain].pid == child.pid
+    and type(host) == "string" and block.host_id == host) then return false end
+  for i, entry in ipairs(chain) do
+    if type(entry) ~= "table" then return false end
+    local login = i == #chain and entry.path == "/usr/bin/login" and entry.user_id == 0
+    if not (login or (shell_names[entry.name] and entry.user_id == front.user_id)) then return false end
+  end
+  local result = rex.exec({ "/bin/ps", "-ww", "-o", "args=", "-p", tostring(front.pid) }, { timeout = 2, env = { LC_ALL = "C" } })
+  if not result or not result.ok or type(result.stdout) ~= "string" then return false end
+  local args = result.stdout:match("^%s*(.-)%s*$")
+  local command = milo .. " " .. role
+  if args == command then return true end
+  local shell = args:sub(1, #command + 9) == command .. " --shell " and args:sub(#command + 10)
+  return shell and shell:match("^block:[%x%-]+$") ~= nil or false
+end
+
 local function rail_processes(ctx, rail)
-  local shells, running = {}, 0
+  local shells, running, host = {}, 0
   for _, role in ipairs(rail.order) do
     local block = rail.blocks[role]
     if block.flavor ~= shell_flavor then return "unverified" end
@@ -204,6 +230,11 @@ local function rail_processes(ctx, rail)
     if not process or type(process.last_exit) == "table" then return "unverified" end
     local child = process.child
     if child and (child.path == milo or child.invoked_path == milo) then
+      running = running + 1
+    elseif child and type(process.ancestors) == "table" and #process.ancestors > 0
+      and type(process.foreground) == "table" and process.foreground.path == milo then
+      host = host or (rex.call("server.status") or {}).host_id
+      if not resumed_milo(process, role, block, host) then return "unverified" end
       running = running + 1
     else
       shells[role] = restored_shell(process)
