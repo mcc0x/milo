@@ -35,14 +35,18 @@ local named, title_reply, rename_reply, rename_error = {}, { ok = true, stdout =
 local running = { child = { path = "/test/bin/milo", pid = 80 } }
 local processes = { [outline.block_id] = running, [history.block_id] = running, [usage.block_id] = running }
 local pick_answer, on_close, ps_reply
-local args_reply = {}
+local args_reply, uid_reply = {}, { ok = true, stdout = "501\n" }
 local input_answer, options_reply, task_reply
 -- What the stand-in terminal holds and what Milo answers about it, for the output action.
 local output = { runs = {}, reads = {} }
 rex = {
   action = function(action) actions[action.name] = action.run end,
   exec = function(argv, options)
-    if argv[1] == "/bin/ps" then return argv[4] == "args=" and args_reply[argv[6]] or ps_reply end
+    if argv[1] == "/bin/ps" then
+      if argv[3] == "uid=" then return uid_reply end
+      if argv[4] == "args=" then return args_reply[argv[6]] or { ok = false, stdout = "" } end
+      return ps_reply
+    end
     if argv[2] == "output-files" then
       output.runs[#output.runs + 1] = { argv = argv, stdin = options.stdin }
       return argv[3] == "list" and output.listed or output.opened
@@ -72,7 +76,7 @@ rex = {
       closed[#closed + 1] = args.block_id
       if on_close then on_close(args.block_id) end
     elseif name == "server.status" then
-      return { host_id = "host:local" }
+      return { host_id = "host:local", pid = 4242 }
     elseif name == "session.create" or name == "session.destroy" or name == "session.set_label" then
       error("an action changed a session through " .. name)
     end
@@ -673,6 +677,19 @@ refused(function() processes[outline.block_id].ancestors[3] = { pid = 999, name 
 refused(function() processes[outline.block_id].ancestors = {} end)
 refused(function() outline.host_id = "host:remote" end)
 outline.host_id = "host:local"
+refused(function() uid_reply = { ok = true, stdout = "0\n" } end)
+uid_reply = { ok = true, stdout = "501\n" }
+refused(function() uid_reply = { ok = false, stdout = "" } end)
+uid_reply = { ok = true, stdout = "501\n" }
+refused(function() uid_reply = { ok = true, stdout = "501 502\n" } end)
+uid_reply = { ok = true, stdout = "501\n" }
+refused(function() processes[outline.block_id].foreground.invoked_path = "/other/milo" end)
+refused(function() processes[outline.block_id].foreground.pid = processes[outline.block_id].child.pid end)
+refused(function()
+  local chain = processes[outline.block_id].ancestors
+  for i = 1, 4 do table.insert(chain, 1, { pid = 900 + i, name = "bash", user_id = 501 }) end
+end)
+refused(function() processes[outline.block_id].ancestors[1].name = "milo" end)
 resume_all()
 for i, original in ipairs{ outline, history, usage } do processes[original.block_id] = saved_processes[i] end
 args_reply = {}
