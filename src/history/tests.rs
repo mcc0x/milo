@@ -251,7 +251,7 @@ fn opening_a_long_commit_in_a_narrow_pane_keeps_the_subject_and_previews_eight_n
         );
     }
     assert!(rows[10].contains("… 32 more"), "{rows:?}");
-    assert_eq!(rows[11], " Enter hide files · ? help");
+    assert_eq!(rows[11], " c Copy ID Enter files ? help");
 
     history.key(Key::End);
     history.key(Key::Up);
@@ -316,15 +316,68 @@ fn enter_hints_follow_the_selected_row_and_disappear_where_enter_does_nothing() 
     assert!(history.check());
     let uncommitted = draw(&mut history, 65, 12).text();
     assert!(uncommitted[1].contains("1 file to commit") && !uncommitted[11].contains("Enter"));
+    assert!(!history.tracks_hover());
+    assert!(!uncommitted[11].contains(COPY_HINT));
+    assert_eq!(history.key(Key::Char('c')), After::Ignored);
+    assert!(!draw(&mut history, 65, 12).emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
     history.key(Key::Enter);
     assert_eq!(draw(&mut history, 65, 12).text(), uncommitted);
     f.commit("add notes");
     assert!(history.check());
-    assert_eq!(draw(&mut history, 30, 12).text()[11], " Enter show files · ? help");
+    assert_eq!(draw(&mut history, 30, 12).text()[11], " c Copy ID Enter files ? help");
     history.key(Key::Enter);
-    assert_eq!(draw(&mut history, 30, 12).text()[11], " Enter hide files · ? help");
+    assert_eq!(draw(&mut history, 30, 12).text()[11], " c Copy ID Enter files ? help");
     history.key(Key::Down);
-    assert_eq!(draw(&mut history, 30, 12).text()[11], " Enter read · q quit · ? help");
+    assert_eq!(draw(&mut history, 30, 12).text()[11], " c Copy ID Enter read ? help");
+}
+
+#[test]
+fn copy_uses_the_selected_revision_and_keeps_the_timeline_position() {
+    let f = Fixture::new();
+    f.write("older.txt", "older\n");
+    f.commit("same subject");
+    f.write("newer.txt", "newer\n");
+    f.commit("same subject");
+    let mut git = Command::new(&*crate::git::run::GIT);
+    crate::fixture::isolate_git(&mut git);
+    let out = git.current_dir(&f.root).args(["rev-parse", "--verify", "HEAD^"]).output().unwrap();
+    assert!(out.status.success());
+    let id = String::from_utf8(out.stdout).unwrap();
+    let id = id.trim();
+    let mut request = b"\x1b]52;c;".to_vec();
+    crate::picture::append_base64(id.as_bytes(), &mut request);
+    request.extend_from_slice(b"\x1b\\");
+
+    for width in [34, 85] {
+        let mut history = open(&f);
+        draw(&mut history, width, 16);
+        history.key(Key::Down);
+        assert_eq!(history.selected(), Some(TimelineRow::Commit(1)));
+        for row in [TimelineRow::Commit(1), TimelineRow::File(0)] {
+            let before = draw(&mut history, width, 16);
+            let before_text = before.text();
+            let x = before_text[15].find(COPY_HINT).unwrap();
+            assert!(history.tracks_hover());
+            assert_eq!(history.hover_span(x, 15), Some(x..x + COPY_HINT.len()));
+            let key = if width == 34 { Key::Char('c') } else { Key::Click(x, 15) };
+            assert_eq!(history.key(key), After::Stay);
+            let mut copied = draw(&mut history, width, 16);
+            assert_eq!(copied.emitted().windows(request.len()).filter(|bytes| *bytes == request).count(), 1);
+            let text = copied.text();
+            assert!(text[0].contains("Commit ID"));
+            assert_eq!(text[1..15].iter().map(|line| line.trim()).collect::<String>(), id);
+            assert_eq!(text[15].contains("Join lines"), width == 34);
+            assert_eq!(history.selected(), Some(row));
+            assert!(!draw(&mut history, 20, 8).emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+            assert_eq!(history.key(Key::Esc), After::Stay);
+            assert_eq!(draw(&mut history, width, 16).text(), before_text);
+            assert_eq!(history.selected(), Some(row));
+            if matches!(row, TimelineRow::Commit(_)) {
+                history.key(Key::Enter);
+                history.key(Key::Down);
+            }
+        }
+    }
 }
 
 #[test]

@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use self::listing::Listing;
 
+use crate::actions::CopyText;
 use crate::git::{Commit, CommitFilesError, DiffFiles, HistoryVersion, Repo};
-use crate::help::Page;
+use crate::help::{HintHits, Page};
 use crate::keys::Key;
 use crate::pane::{After, Pane};
 use crate::preferences::{IconMode, Preferences, ProjectMode};
@@ -33,6 +34,7 @@ use crate::watch::Scope;
 const LIMIT: usize = 300;
 /// Show the first few files without losing the commit or the next row.
 const FILE_PREVIEW: usize = 8;
+const COPY_HINT: &str = "c Copy ID";
 /// How long a key waits for Git to list a commit's files before the pane
 /// says it is reading them and takes the next key. Most commits are listed
 /// within it, and then show no such note.
@@ -187,6 +189,8 @@ pub struct History {
     opener: OpenReader,
     reading: Option<Reader>,
     read_error: Option<&'static str>,
+    copy: Option<CopyText>,
+    hints: HintHits<'static>,
 }
 
 impl History {
@@ -223,6 +227,8 @@ impl History {
             opener: OpenReader::new(inside_rex),
             reading: None,
             read_error: None,
+            copy: None,
+            hints: HintHits::default(),
         };
         history.load();
         history
@@ -347,6 +353,15 @@ impl History {
         self.rows.get(self.cursor)
     }
 
+    fn selected_commit_id(&self) -> Option<&str> {
+        let index = match self.selected()? {
+            TimelineRow::Commit(index) => index,
+            TimelineRow::File(_) => self.open_index()?,
+            _ => return None,
+        };
+        Some(&self.entries.get(index)?.commit.hash)
+    }
+
     fn open_index(&self) -> Option<usize> {
         self.open.as_ref().map(|open| open.index)
     }
@@ -363,6 +378,7 @@ impl History {
 
     fn build_rows(&mut self, selected: Option<TimelineRow>) {
         self.painted = None;
+        self.hints = HintHits::default();
         self.rows.clear();
         if self.uncommitted > 0 && (!self.compact || self.entries.is_empty()) {
             self.rows.push(TimelineRow::Uncommitted);
@@ -490,6 +506,14 @@ impl Pane for History {
         self.reading.as_ref().map_or_else(Self::help_page, Pane::help)
     }
 
+    fn tracks_hover(&self) -> bool {
+        self.reading.is_none() && (self.copy.is_some() || self.selected_commit_id().is_some())
+    }
+
+    fn hover_span(&self, x: usize, y: usize) -> Option<Range<usize>> {
+        self.hints.hit(x, y).and_then(|(_, label, span)| matches!(label, COPY_HINT | "Esc back").then_some(span))
+    }
+
     /// While a commit's files are read, the next frame looks for them: this
     /// reaches the loop through a pane that wraps this one, as a descriptor
     /// of its own would not.
@@ -569,6 +593,15 @@ impl Pane for History {
                 }
                 after => after,
             }
+        } else if let Some(copy) = &mut self.copy {
+            if matches!(key, Key::Esc | Key::Char('q' | 'c'))
+                || matches!(key, Key::Click(x, y) if self.hints.item_at(x, y) == Some("Esc back"))
+            {
+                self.copy = None;
+            } else {
+                copy.scroll(key);
+            }
+            After::Stay
         } else if key == Key::Char('q') {
             After::Leave
         } else {

@@ -47,7 +47,7 @@ pub(crate) struct Menu {
     shown: usize,
     width: usize,
     footer: HintHits<'static>,
-    copy: Option<CopyPath>,
+    copy: Option<CopyText>,
 }
 
 impl Menu {
@@ -75,7 +75,7 @@ impl Menu {
     pub(crate) fn draw(&mut self, s: &mut Screen, path: &str) {
         s.clear();
         if let Some(copy) = &mut self.copy {
-            self.footer = copy.draw(s);
+            self.footer = copy.draw(s, "Relative path");
             return;
         }
         // In a short split keep at least one selectable row, ahead of decoration.
@@ -140,9 +140,7 @@ impl Menu {
                 Key::Esc | Key::Char('q') | Key::Ctrl(b'a' | b'c') => Step::Close,
                 Key::Click(x, y) if self.footer.item_at(x, y) == Some("Esc back") => Step::Close,
                 _ => {
-                    if let Some(delta) = key.rows(copy.shown) {
-                        copy.top = copy.top.saturating_add_signed(delta).min(copy.last);
-                    }
+                    copy.scroll(key);
                     Step::Stay
                 }
             };
@@ -171,7 +169,7 @@ impl Menu {
     }
 
     pub(crate) fn show_copy(&mut self, path: String) {
-        self.copy = Some(CopyPath { path, pending: true, top: 0, shown: 0, last: 0 });
+        self.copy = Some(CopyText::new(path));
         self.footer = HintHits::default();
     }
 }
@@ -186,25 +184,35 @@ pub(crate) fn copy_text(path: &Path) -> Result<String, &'static str> {
     Ok(text.to_owned())
 }
 
-struct CopyPath {
-    path: String,
+pub(crate) struct CopyText {
+    text: String,
     pending: bool,
     top: usize,
     shown: usize,
     last: usize,
 }
 
-impl CopyPath {
-    fn draw(&mut self, s: &mut Screen) -> HintHits<'static> {
+impl CopyText {
+    pub(crate) fn new(text: String) -> Self {
+        Self { text, pending: true, top: 0, shown: 0, last: 0 }
+    }
+
+    pub(crate) fn scroll(&mut self, key: Key) {
+        if let Some(delta) = key.rows(self.shown) {
+            self.top = self.top.saturating_add_signed(delta).min(self.last);
+        }
+    }
+
+    pub(crate) fn draw(&mut self, s: &mut Screen, title: &str) -> HintHits<'static> {
         if std::mem::take(&mut self.pending) {
-            s.copy(&self.path);
+            s.copy(&self.text);
         }
         let heading = usize::from(s.h >= 4);
         let hint = usize::from(s.h >= 3);
         let width = if s.w >= 4 { s.w - 2 } else { s.w };
         let x = usize::from(s.w >= 4);
         let rows: Vec<_> = if width >= 2 {
-            let mut rest = self.path.as_str();
+            let mut rest = self.text.as_str();
             std::iter::from_fn(|| {
                 if rest.is_empty() {
                     return None;
@@ -225,7 +233,7 @@ impl CopyPath {
         self.last = rows.len().saturating_sub(self.shown);
         self.top = self.top.min(self.last);
         if heading != 0 {
-            ui::section_heading(s, 0, width, "Relative path");
+            ui::section_heading(s, 0, width, title);
         }
         for (y, line) in rows.iter().skip(self.top).take(self.shown).enumerate() {
             s.put(x, heading + y, width, line, Style::PLAIN);
@@ -241,7 +249,8 @@ impl CopyPath {
             &[]
         };
         let select = if s.w < 56 { "Shift+drag" } else { "Shift+drag to select" };
-        help::draw_hint(s, select, hints, "Esc back")
+        let draw = if s.w < 36 { help::draw_compact_hint } else { help::draw_hint };
+        draw(s, select, hints, "Esc back")
     }
 }
 

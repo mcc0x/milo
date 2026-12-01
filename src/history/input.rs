@@ -1,13 +1,19 @@
 use std::time::Instant;
 
+use crate::actions::CopyText;
 use crate::keys::{DOUBLE_CLICK, Key};
 use crate::pane::After;
 use crate::reader::ReadFile;
 
-use super::{Click, FILE_PREVIEW, History, TimelineRow};
+use super::{COPY_HINT, Click, FILE_PREVIEW, History, TimelineRow};
 
 impl History {
     pub(super) fn input(&mut self, key: Key, now: Instant) -> After {
+        if key == Key::Char('c') || matches!(key, Key::Click(x, y) if self.hints.item_at(x, y) == Some(COPY_HINT)) {
+            let Some(id) = self.selected_commit_id() else { return After::Ignored };
+            self.copy = Some(CopyText::new(id.to_owned()));
+            return After::Stay;
+        }
         let unclicked = !matches!(key, Key::Click(..)) && self.clicked.take().is_some();
         let cleared = self.read_error.take().is_some();
         match key {
