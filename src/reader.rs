@@ -774,13 +774,26 @@ impl Pane for Reader {
             sample("-", DEL, "removed"),
             sample("word", Style::PLAIN.reverse(), "what changed"),
             HelpRow::new(),
+        ];
+        if self.find_available() {
+            rows.extend([
+                heading("Find in source"),
+                key("/    ", "find literal text"),
+                note("Case-sensitive"),
+                key("Enter", "find, then keep"),
+                key("n N  ", "next/prev in Find"),
+                key("Esc  ", "cancel Find"),
+                HelpRow::new(),
+            ]);
+        }
+        rows.extend([
             heading("Keys"),
             key("↑↓   ", "scroll (k j)"),
             key("Space", "page down"),
             key("b    ", "page up"),
             key("n N  ", "next/prev change"),
             key("←→   ", "scroll (h l)"),
-        ];
+        ]);
         if self.markdown().is_some() {
             rows.push(key("m    ", "render Markdown"));
         }
@@ -825,20 +838,6 @@ impl Pane for Reader {
                 let lead = about.into_iter().chain(files).chain([key("r    ", "reload"), HelpRow::new()]);
                 rows.splice(0..0, lead.chain(notes));
             }
-        }
-        if self.find_available() {
-            rows.splice(
-                0..0,
-                [
-                    heading("Find in source"),
-                    key("/    ", "find literal text"),
-                    note("Case-sensitive"),
-                    key("Enter", "find, then keep"),
-                    key("n N  ", "next/prev in Find"),
-                    key("Esc  ", "cancel Find"),
-                    HelpRow::new(),
-                ],
-            );
         }
         Page::new(rows)
     }
