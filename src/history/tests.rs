@@ -316,6 +316,7 @@ fn enter_hints_follow_the_selected_row_and_disappear_where_enter_does_nothing() 
     assert!(history.check());
     let uncommitted = draw(&mut history, 65, 12).text();
     assert!(uncommitted[1].contains("1 file to commit") && !uncommitted[11].contains("Enter"));
+    assert!(!history.tracks_hover());
     assert!(!uncommitted[11].contains(COPY_HINT));
     assert_eq!(history.key(Key::Char('c')), After::Ignored);
     assert!(!draw(&mut history, 65, 12).emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
@@ -356,6 +357,7 @@ fn copy_uses_the_selected_revision_and_keeps_the_timeline_position() {
             let before = draw(&mut history, width, 16);
             let before_text = before.text();
             let x = before_text[15].find(COPY_HINT).unwrap();
+            assert!(history.tracks_hover());
             assert_eq!(history.hover_span(x, 15), Some(x..x + COPY_HINT.len()));
             let key = if width == 34 { Key::Char('c') } else { Key::Click(x, 15) };
             assert_eq!(history.key(key), After::Stay);

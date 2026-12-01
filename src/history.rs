@@ -506,6 +506,10 @@ impl Pane for History {
         self.reading.as_ref().map_or_else(Self::help_page, Pane::help)
     }
 
+    fn tracks_hover(&self) -> bool {
+        self.reading.is_none() && (self.copy.is_some() || self.selected_commit_id().is_some())
+    }
+
     fn hover_span(&self, x: usize, y: usize) -> Option<Range<usize>> {
         self.hints.hit(x, y).and_then(|(_, label, span)| matches!(label, COPY_HINT | "Esc back").then_some(span))
     }
