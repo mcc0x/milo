@@ -35,13 +35,18 @@ local named, title_reply, rename_reply, rename_error = {}, { ok = true, stdout =
 local running = { child = { path = "/test/bin/milo", pid = 80 } }
 local processes = { [outline.block_id] = running, [history.block_id] = running, [usage.block_id] = running }
 local pick_answer, on_close, ps_reply
+local args_reply, uid_reply = {}, { ok = true, stdout = "501\n" }
 local input_answer, options_reply, task_reply
 -- What the stand-in terminal holds and what Milo answers about it, for the output action.
 local output = { runs = {}, reads = {} }
 rex = {
   action = function(action) actions[action.name] = action.run end,
   exec = function(argv, options)
-    if argv[1] == "/bin/ps" then return ps_reply end
+    if argv[1] == "/bin/ps" then
+      if argv[3] == "uid=" then return uid_reply end
+      if argv[4] == "args=" then return args_reply[argv[6]] or { ok = false, stdout = "" } end
+      return ps_reply
+    end
     if argv[2] == "output-files" then
       output.runs[#output.runs + 1] = { argv = argv, stdin = options.stdin }
       return argv[3] == "list" and output.listed or output.opened
@@ -71,7 +76,7 @@ rex = {
       closed[#closed + 1] = args.block_id
       if on_close then on_close(args.block_id) end
     elseif name == "server.status" then
-      return { host_id = "host:local" }
+      return { host_id = "host:local", pid = 4242 }
     elseif name == "session.create" or name == "session.destroy" or name == "session.set_label" then
       error("an action changed a session through " .. name)
     end
@@ -620,6 +625,74 @@ outline.flavor = terminal .. ".shell"
 outline.host_id = "host:remote"
 aborted("could not verify that the restored shells are idle")
 outline.host_id = "host:local"
+
+-- Rex can run a pane's saved command again, under the shells it starts it
+-- through. Milo's own binary there, with this pane's role, counts as running;
+-- anything that does not match exactly stays unverified and nothing is closed.
+local milo_bin = "/test/bin/milo"
+local saved_processes = { processes[outline.block_id], processes[history.block_id], processes[usage.block_id] }
+local function resumed(role, pid, wrappers, shell)
+  local login = { pid = pid, name = "login", path = "/usr/bin/login", user_id = 0 }
+  local front = { pid = pid + 3, user_id = 501, name = "milo", argv0 = milo_bin, path = milo_bin, invoked_path = milo_bin, cwd = "/my project" }
+  args_reply[tostring(front.pid)] = { ok = true, stdout = milo_bin .. " " .. role .. (shell and " --shell " .. shell or "") .. "\n" }
+  local chain = {}
+  for i = 1, wrappers do chain[i] = { pid = pid + i, name = "bash", argv0 = "sh", path = "/bin/bash", user_id = 501 } end
+  chain[#chain + 1] = login
+  return { child = login, ancestors = chain, foreground = front }
+end
+local function resume_all()
+  processes[outline.block_id] = resumed("outline", 100, 2, "block:0001-ab")
+  processes[history.block_id] = resumed("history", 200, 2)
+  processes[usage.block_id] = resumed("usage", 300, 2, "block:0001-ab")
+end
+resume_all()
+assert(observe():match("^ok "))
+local linux = resumed("outline", 400, 2, "block:0001-ab")
+linux.child = linux.ancestors[2]
+linux.ancestors[3] = nil
+processes[outline.block_id] = linux
+assert(observe():match("^ok "))
+processes[outline.block_id] = saved_processes[1]
+assert(observe() == "unverified") -- One resumed pane beside restored shells is mixed.
+resume_all()
+local function refused(change)
+  resume_all()
+  change()
+  assert(observe() == "unverified")
+  resume_all()
+end
+refused(function() args_reply["103"] = { ok = true, stdout = milo_bin .. " history --shell block:0001-ab\n" } end)
+refused(function() args_reply["103"] = { ok = true, stdout = milo_bin .. " outline --shell block:0001-ab --peek-origin x\n" } end)
+refused(function() args_reply["103"] = { ok = true, stdout = milo_bin .. " outline --shell /bin/zsh\n" } end)
+refused(function() args_reply["103"] = { ok = true, stdout = "/other/milo outline\n" } end)
+refused(function() args_reply["103"] = { ok = false, stdout = "" } end)
+refused(function() args_reply["103"] = nil end)
+refused(function() processes[outline.block_id].foreground.path = "/other/milo" end)
+refused(function() processes[outline.block_id].foreground.argv0 = "milo" end)
+refused(function() processes[outline.block_id].foreground.user_id = 0 end)
+refused(function() processes[outline.block_id].ancestors[1].name = "sudo" end)
+refused(function() processes[outline.block_id].ancestors[1].user_id = 0 end)
+refused(function() processes[outline.block_id].ancestors[3].user_id = 501 end)
+refused(function() processes[outline.block_id].ancestors[3] = { pid = 999, name = "login", path = "/usr/bin/login", user_id = 0 } end)
+refused(function() processes[outline.block_id].ancestors = {} end)
+refused(function() outline.host_id = "host:remote" end)
+outline.host_id = "host:local"
+refused(function() uid_reply = { ok = true, stdout = "0\n" } end)
+uid_reply = { ok = true, stdout = "501\n" }
+refused(function() uid_reply = { ok = false, stdout = "" } end)
+uid_reply = { ok = true, stdout = "501\n" }
+refused(function() uid_reply = { ok = true, stdout = "501 502\n" } end)
+uid_reply = { ok = true, stdout = "501\n" }
+refused(function() processes[outline.block_id].foreground.invoked_path = "/other/milo" end)
+refused(function() processes[outline.block_id].foreground.pid = processes[outline.block_id].child.pid end)
+refused(function()
+  local chain = processes[outline.block_id].ancestors
+  for i = 1, 4 do table.insert(chain, 1, { pid = 900 + i, name = "bash", user_id = 501 }) end
+end)
+refused(function() processes[outline.block_id].ancestors[1].name = "milo" end)
+resume_all()
+for i, original in ipairs{ outline, history, usage } do processes[original.block_id] = saved_processes[i] end
+args_reply = {}
 
 -- Rex still reports the shell in the foreground with a background job.
 local quiet_ps = ps_reply.stdout
