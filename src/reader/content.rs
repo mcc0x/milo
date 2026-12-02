@@ -649,13 +649,17 @@ impl Reader {
             let empty = text.lines.iter().all(|line| line.kind == LineKind::Del);
             text.markdown = Some(if empty { MarkdownBody::Empty } else { MarkdownBody::Populated });
             if let Some(preview) = &mut self.markdown_preview {
-                if !empty {
+                if empty {
+                    preview.close_sections();
+                } else {
                     preview.replace(&text.lines);
                 }
             } else {
                 let lines = if empty { &[] } else { text.lines.as_slice() };
                 self.markdown_preview = Some(Box::new(super::markdown::Preview::new(lines)));
             }
+        } else if let Some(preview) = &mut self.markdown_preview {
+            preview.close_sections();
         }
         self.replace_body(body);
     }
