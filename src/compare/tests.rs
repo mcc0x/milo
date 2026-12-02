@@ -260,6 +260,43 @@ fn every_uncommitted_row_can_be_scrolled_to_with_or_without_files_to_compare() {
 }
 
 #[test]
+fn going_back_from_a_file_repaints_the_list_on_the_same_screen_at_any_width() {
+    let f = diverged();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, None).unwrap();
+    let deep = pane.files.files.iter().position(|file| file.path == "deep.txt").unwrap();
+    let mut s = Screen::sized(100, 24);
+    let fresh = |pane: &mut Compare, w, h| screen(pane, w, h);
+    for (w, h) in [(100, 24), (44, 14), (100, 24), (30, 9)] {
+        s.resize(w, h);
+        pane.draw(&mut s);
+        for key in [Key::Home, Key::Down, Key::Down] {
+            pane.key(key);
+        }
+        pane.cursor = deep;
+        for back in [Key::Esc, Key::Char('q')] {
+            pane.key(Key::Enter);
+            pane.draw(&mut s);
+            assert!(s.text().iter().any(|row| row.contains("line 80 on the branch")) || h < 12, "{:#?}", s.text());
+            pane.key(Key::Char(']'));
+            pane.draw(&mut s);
+            pane.key(back);
+            pane.draw(&mut s);
+            assert_eq!(pane.cursor, (deep + 1) % pane.files.files.len(), "the list selects the file read last");
+            assert_eq!(s.text(), fresh(&mut pane, w, h), "{w}×{h} after {back:?}");
+            assert!(s.text().iter().all(|row| !row.contains("line ")), "{:#?}", s.text());
+            let barred: Vec<usize> = (0..h).filter(|&y| s.bar_at(y)).collect();
+            let name = pane.files.files[pane.cursor].path.as_str();
+            assert!(
+                matches!(barred[..], [y] if s.text()[y].contains(name)),
+                "{barred:?} for {name} in {:#?}",
+                s.text()
+            );
+            pane.cursor = deep;
+        }
+    }
+}
+
+#[test]
 fn a_file_without_a_line_to_go_to_says_so_in_place_of_a_place() {
     let f = diverged();
     let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("moved.txt")).unwrap();
