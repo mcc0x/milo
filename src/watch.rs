@@ -829,7 +829,7 @@ mod tests {
         assert!(!changed(&watcher, 300), "edits unrelated to the Reader must not wake it");
 
         f.write("src/.gitattributes", "page.txt -diff\n");
-        check(&mut reader, &mut watcher, "This file is not text.");
+        check(&mut reader, &mut watcher, "No text diff available.");
         f.write("src/.gitattributes", "page.txt diff\n");
         check(&mut reader, &mut watcher, "+ edited text");
         f.write("src/.gitignore", "other.txt\n");

@@ -22,7 +22,13 @@ use crate::syntax;
 
 /// How many bytes to read when there is no diff text to show, and the most that can be edited.
 pub(super) const LIMIT: u64 = 2 << 20;
-pub(super) const NOT_TEXT: &str = "This file is not text.";
+pub(super) const NO_TEXT_DIFF: &str = "No text diff available.";
+const UTF16_LE_BOM: &str = "Leading UTF-16 LE BOM.";
+const UTF16_BE_BOM: &str = "Leading UTF-16 BE BOM.";
+const UTF32_LE_BOM: &str = "Leading UTF-32 LE BOM.";
+const UTF32_BE_BOM: &str = "Leading UTF-32 BE BOM.";
+const NUL: &str = "Contains NUL bytes.";
+const INVALID_UTF8: &str = "Not valid UTF-8.";
 pub(super) const EMPTY: &str = "Empty.";
 pub(super) const NOT_FILE: &str = "Not a file, so there is nothing to show.";
 
@@ -840,7 +846,7 @@ fn body_from_patch(
     lang: Option<&'static syntax::Lang>,
 ) -> Result<Body, LineKind> {
     if !picture_suffix && patch.binary {
-        return Ok(Body::Note(NOT_TEXT));
+        return Ok(Body::Note(NO_TEXT_DIFF));
     }
     if !patch.lines.is_empty() {
         return Ok(Body::Text(Text::new(patch.lines, lang)));
@@ -862,8 +868,19 @@ fn body_from_working_content(content: &Content, kind: LineKind, lang: Option<&'s
     Body::from_lines(lines, lang)
 }
 
-pub(super) fn text(bytes: &[u8]) -> Option<&str> {
-    if bytes.contains(&0) { None } else { std::str::from_utf8(bytes).ok() }
+pub(super) fn text(bytes: &[u8]) -> Result<&str, &'static str> {
+    match bytes {
+        [0xff, 0xfe, 0, 0, ..] => Err(UTF32_LE_BOM),
+        [0, 0, 0xfe, 0xff, ..] => Err(UTF32_BE_BOM),
+        [0xff, 0xfe, ..] => Err(UTF16_LE_BOM),
+        [0xfe, 0xff, ..] => Err(UTF16_BE_BOM),
+        _ if bytes.contains(&0) => Err(NUL),
+        _ => std::str::from_utf8(bytes).map_err(|_| INVALID_UTF8),
+    }
+}
+
+pub(super) fn refuses_text(note: &str) -> bool {
+    matches!(note, NO_TEXT_DIFF | UTF16_LE_BOM | UTF16_BE_BOM | UTF32_LE_BOM | UTF32_BE_BOM | NUL | INVALID_UTF8)
 }
 
 /// Turns a stored file into text, or says why it cannot be shown.
@@ -871,7 +888,7 @@ fn byte_lines(bytes: &[u8], kind: LineKind) -> Result<Vec<Line>, &'static str> {
     if bytes.is_empty() {
         return Err(EMPTY);
     }
-    let text = text(bytes).ok_or(NOT_TEXT)?;
+    let text = text(bytes)?;
     Ok((1..).zip(text.lines()).map(|(no, line)| Line::new(kind, no, line)).collect())
 }
 
@@ -911,7 +928,7 @@ pub(crate) fn compared_lines(
     })?;
     let patch = diff::parse(&raw);
     if patch.binary || file.binary {
-        return Err(NOT_TEXT);
+        return Err(NO_TEXT_DIFF);
     }
     if !patch.lines.is_empty() {
         return Ok(patch.lines);
@@ -937,7 +954,7 @@ fn committed_lines(repo: &Repo, path: &str, hash: &str, file: Option<&PendingFil
         })?;
         let patch = diff::parse(&raw);
         if patch.binary {
-            return Err(NOT_TEXT);
+            return Err(NO_TEXT_DIFF);
         }
         if !patch.lines.is_empty() {
             return Ok(patch.lines);
