@@ -235,6 +235,18 @@ impl Outline {
         self.folder_filter.as_ref().filter(|_| self.reading.is_none())
     }
 
+    fn check_outline(&mut self, reader_settled: bool) {
+        if self.repo.git {
+            self.check_untracked(Instant::now());
+            let away = self.refresh.is_some() || self.refresh_away && self.start_refresh(reader_settled);
+            if !away && !self.reload_queued && self.repo.poll(&self.pending) {
+                self.reload();
+            }
+        } else {
+            self.check_folder();
+        }
+    }
+
     fn check_folder(&mut self) {
         let Some(repo) = self.repo.discover_git() else {
             self.refresh_folder(self.selected_path());
@@ -551,23 +563,35 @@ impl Pane for Outline {
     /// Checks both the outline and the reader when they share a pane.
     fn check(&mut self) -> bool {
         let reader_settled = self.reading.as_mut().is_none_or(Pane::check);
-        if self.repo.git {
-            self.check_untracked(Instant::now());
-            let away = self.refresh.is_some() || self.refresh_away && self.start_refresh(reader_settled);
-            if !away && !self.reload_queued && self.repo.poll(&self.pending) {
-                self.reload();
-            }
-        } else {
-            self.check_folder();
+        self.check_outline(reader_settled);
+        reader_settled
+    }
+
+    fn check_with_watcher(&mut self, watching: bool, started: Instant) -> bool {
+        let reader_settled = self.reading.as_mut().is_none_or(|reader| reader.check_with_watcher(watching, started));
+        if self.reading.as_ref().and_then(Pane::unfinished_check).is_none() {
+            self.check_outline(reader_settled);
         }
         reader_settled
     }
 
     fn unfinished_check(&self) -> Option<RawFd> {
-        self.refresh.as_ref().map(refresh::Running::fd)
+        self.reading
+            .as_ref()
+            .and_then(Pane::unfinished_check)
+            .or_else(|| self.refresh.as_ref().map(refresh::Running::fd))
     }
 
     fn finish_check(&mut self) -> Option<bool> {
+        if let Some(reader) = &mut self.reading
+            && reader.unfinished_check().is_some()
+        {
+            let settled = reader.finish_check()?;
+            if !self.git_busy() {
+                self.check_outline(settled);
+            }
+            return Some(settled);
+        }
         self.finish_refresh()
     }
 

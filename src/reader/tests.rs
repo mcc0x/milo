@@ -1001,7 +1001,7 @@ fn a_directory_replaced_by_a_link_while_open_does_not_show_its_target() {
 
 #[test]
 fn moved_project_readers_keep_reading_the_original_text_and_picture() {
-    use crate::pane::{check_watched_pane, watch_pane};
+    use crate::pane::{check_watched_pane, finish_away_check, watch_pane};
 
     let f = Fixture::new();
     f.write("sub/file.txt", "original text\n");
@@ -1042,6 +1042,8 @@ fn moved_project_readers_keep_reading_the_original_text_and_picture() {
     fs::rename(&f.root, f.root.with_file_name("replacement")).unwrap();
     fs::rename(moved, &f.root).unwrap();
     assert!(check_watched_pane(&mut text, &mut watcher, &mut pace, false));
+    wait_for_text_refresh(&text);
+    assert!(finish_away_check(&mut text, &mut watcher, &mut pace, false, Instant::now));
     assert_eq!(watcher.scope().roots.as_slice(), std::slice::from_ref(&f.root));
 }
 
@@ -1402,7 +1404,7 @@ fn a_failed_git_read_does_not_replace_the_file_on_screen() {
 
 #[test]
 fn a_working_reader_refreshes_after_the_index_lock_clears() {
-    use crate::pane::{check_watched_pane, watch_pane};
+    use crate::pane::{check_watched_pane, finish_away_check, watch_pane};
 
     let f = Fixture::new();
     f.write("page.txt", "base\n");
@@ -1420,7 +1422,38 @@ fn a_working_reader_refreshes_after_the_index_lock_clears() {
 
     fs::remove_file(f.root.join(".git/index.lock")).unwrap();
     assert!(check_watched_pane(&mut reader, &mut watcher, &mut pace, false));
+    wait_for_text_refresh(&reader);
+    assert!(finish_away_check(&mut reader, &mut watcher, &mut pace, false, Instant::now));
     assert!(drawn(&mut reader, 60, 6).iter().any(|row| row.contains("latest edit")));
+}
+
+fn wait_for_text_refresh(reader: &Reader) {
+    let fd = reader.unfinished_check().expect("a text refresh is running");
+    let mut fds = [crate::sys::pollfd { fd, events: crate::sys::POLLIN, revents: 0 }];
+    assert_eq!(crate::term::wait_ready(&mut fds, 60_000), 1);
+}
+
+#[test]
+fn ready_text_from_a_moved_project_does_not_replace_the_open_body() {
+    let f = Fixture::new();
+    f.write("page.txt", "base\n");
+    f.commit("base");
+    f.write("page.txt", "already dirty\n");
+    let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
+    let before = drawn(&mut reader, 60, 6);
+    f.write("page.txt", "fresh contents\n");
+    assert!(reader.check_with_watcher(false, Instant::now()));
+    wait_for_text_refresh(&reader);
+
+    fs::rename(&f.root, f.root.with_file_name("moved-project")).unwrap();
+    fs::create_dir(&f.root).unwrap();
+    f.write("page.txt", "unrelated replacement\n");
+    assert_eq!(reader.finish_check(), Some(false));
+    assert_eq!(drawn(&mut reader, 60, 6), before);
+    assert!(reader.check_with_watcher(false, Instant::now()));
+    let rows = drawn(&mut reader, 60, 6);
+    assert!(rows.iter().any(|row| row.contains("fresh contents")), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.contains("unrelated replacement")), "{rows:?}");
 }
 
 #[test]

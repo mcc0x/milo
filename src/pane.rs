@@ -93,8 +93,9 @@ pub trait Pane {
         None
     }
 
-    /// Takes in what that check found, or returns `None` while there is nothing
-    /// to take in. False asks the loop to check again soon.
+    /// Takes in what that check found and requests a redraw, or returns `None`
+    /// when there is nothing to show yet. If a follow-up is already running,
+    /// the look stays open; otherwise false asks the loop to check again soon.
     fn finish_check(&mut self) -> Option<bool> {
         None
     }
@@ -453,7 +454,7 @@ fn finish_watched_look(
 }
 
 /// Takes in a check that was left running, once it has an answer or the pane has dropped it.
-fn finish_away_check(
+pub(super) fn finish_away_check(
     pane: &mut dyn Pane,
     watcher: &mut Watcher,
     pace: &mut Option<Pace>,
@@ -466,6 +467,7 @@ fn finish_away_check(
         return false;
     }
     let settled = match pane.finish_check() {
+        Some(_) if pane.unfinished_check().is_some() => return true,
         Some(settled) => settled,
         // The pane loaded by itself meanwhile, and nothing says that was the latest.
         None if pane.unfinished_check().is_none() => false,

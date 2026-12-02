@@ -269,7 +269,11 @@ impl Terminal {
 
     /// Waits until some row of the screen holds `text`.
     fn shows(&mut self, text: &str) {
-        let until = Instant::now() + TEST_WAIT;
+        self.shows_before(text, TEST_WAIT);
+    }
+
+    fn shows_before(&mut self, text: &str, wait: Duration) {
+        let until = Instant::now() + wait;
         while !self.screen().iter().any(|row| row.contains(text)) {
             assert!(self.read(until), "expected {text:?} on {:#?}", self.screen());
         }
@@ -785,6 +789,173 @@ fn assert_held_git_was_reaped(project: &Project) {
     // SAFETY: Signal zero checks the held fixture's process without delivering a signal.
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "held Git survived");
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+fn reader_with_a_git_that_can_be_held(project: &Project, pane: &str, width: u16) -> Terminal {
+    history_fixture(project, "Baseline");
+    save_reader_fixture(project, "original");
+    let real = Path::new(project.git(&["--exec-path"]).trim()).join("git");
+    let mut command = project.standalone();
+    project.stand_in_git(
+        command.env("REAL_GIT", real),
+        r#"case " $* " in
+  *" diff "*" --unified=8388608 "*)
+    if [ -f "$HOME/hold-result" ]; then
+      "$REAL_GIT" "$@" > "$HOME/patch" || exit $?
+      echo "$$" > "$HOME/held-result"
+      while [ -f "$HOME/hold-result" ] && [ -d "$HOME" ]; do sleep 0.02; done
+      exec cat "$HOME/patch"
+    elif [ -f "$HOME/hold" ]; then
+      echo "$$" > "$HOME/held"
+      while [ -f "$HOME/hold" ] && [ -d "$HOME" ]; do sleep 0.02; done
+    elif [ -f "$HOME/hold-outline" ]; then
+      "$REAL_GIT" "$@" || exit $?
+      touch "$HOME/diff-read"
+      exit
+    fi ;;
+  *" status "*)
+    for last do :; done
+    if [ "$last" != page.txt ] && [ -f "$HOME/hold-outline" ] && [ -f "$HOME/diff-read" ]; then
+      echo "$$" > "$HOME/held"
+      while [ -f "$HOME/hold-outline" ] && [ -d "$HOME" ]; do sleep 0.02; done
+    fi ;;
+esac
+exec "$REAL_GIT" "$@"
+"#,
+    );
+    command.arg(pane).env("MILO_TELEMETRY", "0");
+    if pane == "view" {
+        command.arg("page.txt");
+    }
+    let mut tty = Terminal::sized(&mut command, width, 15);
+    tty.until("\x1b[c");
+    tty.master.write_all(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[6;16;8t\x1b[?62;22c").unwrap();
+    if pane == "outline" {
+        tty.shows("page.txt");
+        tty.master.write_all(b"\r").unwrap();
+    }
+    tty.shows("original");
+    tty
+}
+
+fn save_reader_fixture(project: &Project, first_line: &str) {
+    let mut body = format!("{first_line}\n");
+    for line in 2..=36 {
+        use std::fmt::Write as _;
+        writeln!(body, "context {line}").unwrap();
+    }
+    fs::write(project.0.join("next"), body).unwrap();
+    fs::rename(project.0.join("next"), project.0.join("project/page.txt")).unwrap();
+}
+
+fn hold_reader_diff(project: &Project, next: &str) {
+    fs::write(project.0.join("hold"), "").unwrap();
+    save_reader_fixture(project, next);
+    wait_for_held_git(project);
+}
+
+#[test]
+fn reader_help_and_quit_do_not_wait_for_an_external_diff() {
+    for pane in ["view", "outline"] {
+        let project = Project::new();
+        let mut tty = reader_with_a_git_that_can_be_held(&project, pane, 90);
+        hold_reader_diff(&project, "first save");
+        tty.master.write_all(b"?").unwrap();
+        tty.shows_before("what changed", Duration::from_secs(5));
+        tty.master.write_all(b"q").unwrap();
+        tty.shows_before("original", Duration::from_secs(5));
+        let asked = Instant::now();
+        tty.master.write_all(b"q").unwrap();
+        if pane == "outline" {
+            tty.shows_before("1 to commit", Duration::from_secs(5));
+            assert_held_git_was_reaped(&project);
+            tty.master.write_all(b"q").unwrap();
+        }
+        assert!(tty.wait_for_exit().success());
+        assert!(asked.elapsed() < Duration::from_secs(5), "{pane} waited for Git");
+        assert!(tty.restored());
+        assert_held_git_was_reaped(&project);
+        assert!(project.0.join("hold").exists());
+    }
+}
+
+#[test]
+fn inline_reader_paints_the_new_diff_while_outline_is_still_refreshing() {
+    let project = Project::new();
+    let mut tty = reader_with_a_git_that_can_be_held(&project, "outline", 90);
+    let gate = project.0.join("hold-outline");
+    fs::write(&gate, "").unwrap();
+    save_reader_fixture(&project, "fresh inline diff");
+    wait_for_held_git(&project);
+    tty.shows_before("fresh inline diff", Duration::from_secs(5));
+    assert!(gate.exists());
+    tty.master.write_all(b"qq").unwrap();
+    assert!(tty.wait_for_exit().success());
+    assert_held_git_was_reaped(&project);
+}
+
+#[test]
+fn reader_find_recovers_on_the_newest_external_diff_without_showing_the_superseded_one() {
+    let project = Project::new();
+    let mut tty = reader_with_a_git_that_can_be_held(&project, "view", 42);
+    tty.master.write_all(b"G").unwrap();
+    tty.shows("context 36");
+    let end = tty.screen()[1..14].to_vec();
+    let gate = project.0.join("hold-result");
+    fs::write(&gate, "").unwrap();
+    save_reader_fixture(&project, "SUPERSEDED");
+    let until = Instant::now() + TEST_WAIT;
+    while !project.0.join("held-result").exists() {
+        assert!(Instant::now() < until, "Git did not read the first save");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tty.master.write_all(b"/original\r").unwrap();
+    tty.shows_before("Line 1", Duration::from_secs(5));
+    fs::write(project.0.join("hold"), "").unwrap();
+    save_reader_fixture(&project, "newest");
+    fs::remove_file(gate).unwrap();
+    wait_for_held_git(&project);
+    tty.master.write_all(b"/").unwrap();
+    tty.shows_before("Find: original", Duration::from_secs(5));
+    tty.master.write_all(b"\r").unwrap();
+    tty.shows_before("Line 1", Duration::from_secs(5));
+    fs::remove_file(project.0.join("hold")).unwrap();
+    tty.shows("No match");
+    assert!(!tty.output().contains("SUPERSEDED"), "Reader painted the overtaken patch");
+    tty.master.write_all(b"/\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7fnewest\r").unwrap();
+    tty.shows("Line 1");
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.hides("Line 1");
+    assert_eq!(tty.screen()[1..14], end);
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.wait_for_exit().success());
+}
+
+#[test]
+fn reader_enters_edit_while_git_is_held_and_keeps_the_draft_on_another_save() {
+    let project = Project::new();
+    let mut tty = reader_with_a_git_that_can_be_held(&project, "view", 90);
+    hold_reader_diff(&project, "external-one");
+    tty.master.write_all(b"e").unwrap();
+    tty.shows_before("editing", Duration::from_secs(5));
+    tty.shows("external-one");
+    assert_held_git_was_reaped(&project);
+    tty.master.write_all(b"DRAFT-").unwrap();
+    tty.shows("DRAFT-external-one");
+    save_reader_fixture(&project, "external-two");
+    tty.master.write_all(b"\x13").unwrap();
+    tty.shows("Changed on disk");
+    tty.shows("DRAFT-external-one");
+    fs::remove_file(project.0.join("hold")).unwrap();
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.hides("Changed on disk");
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.shows("Unsaved edits");
+    tty.master.write_all(b"d").unwrap();
+    tty.shows("external-two");
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.wait_for_exit().success());
+    assert!(fs::read_to_string(project.0.join("project/page.txt")).unwrap().starts_with("external-two\n"));
 }
 
 #[test]

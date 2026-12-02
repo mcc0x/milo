@@ -20,7 +20,8 @@ use std::time::SystemTime;
 use crate::read::{self, Content};
 use crate::watch::{Events, GitFilter, Ignored, Scope};
 use parse::{Status, parse_files, parse_history, parse_status};
-use pending::{DiffStamp, TrackedDiff, tracked_records};
+pub(crate) use pending::DiffStamp;
+use pending::{TrackedDiff, tracked_records};
 use run::OutputError;
 
 /// A diff of one file larger than this is not loaded.

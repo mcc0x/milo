@@ -11,7 +11,7 @@ use super::{FileStamp, Kind, PATHS_LIMIT, PendingFile, Repo, parse_files};
 
 /// Worktree inputs that can be stamped without opening a file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum DiffStamp {
+pub(crate) enum DiffStamp {
     Missing,
     File { stamp: FileStamp, device: u64, inode: u64, changed: (i64, i64) },
     Uncertain(Option<FileStamp>),
@@ -155,7 +155,7 @@ impl Repo {
         })
     }
 
-    pub(super) fn diff_index(&self) -> Option<DiffStamp> {
+    pub(crate) fn diff_index(&self) -> Option<DiffStamp> {
         let stamp = DiffStamp::at(&self.git_dir.as_ref()?.join("index"));
         matches!(stamp, DiffStamp::File { .. }).then_some(stamp)
     }
