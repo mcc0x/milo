@@ -63,7 +63,7 @@ impl List {
         moved
     }
 
-    /// The text the chosen entry is copied as.
+    /// The text the chosen entry is previewed and copied as.
     pub fn text(&self, notes: &[Note]) -> Option<String> {
         match self.chosen {
             Chosen::Waiting => notes::waiting(notes),
@@ -129,11 +129,11 @@ impl List {
                 s.put(1 + used, y, 9, " · ? help", FAINT);
             }
         } else if matches!(self.chosen, Chosen::Waiting) {
-            help::draw_hint(s, "y copy all", &["↑↓ choose", "Esc back"], "? help");
+            help::draw_hint(s, "v preview", &["y copy all", "↑↓ choose", "Esc back"], "? help");
         } else if notes.is_empty() {
             help::draw_hint(s, "", &["Esc back"], "? help");
         } else {
-            help::draw_hint(s, "y copy", &["↑↓ choose", "d remove", "e edit", "Esc back"], "? help");
+            help::draw_hint(s, "v preview", &["y copy", "↑↓ choose", "d remove", "e edit", "Esc back"], "? help");
         }
     }
 }
