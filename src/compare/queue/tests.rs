@@ -95,6 +95,81 @@ fn next_unread_and_clear_work_across_refresh_and_restart() {
 }
 
 #[test]
+fn refreshing_a_review_queue_preserves_detached_notes_without_marking_new_lines() {
+    let f = Fixture::new();
+    f.write("base", "base\n");
+    f.commit("base");
+    f.git(&["checkout", "-q", "-b", "topic"]);
+    f.write("a", "original line\n");
+    f.write("b", "other file\n");
+    f.commit("topic");
+    let state = f.root.with_file_name("state");
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let original_tip = pane.comparison.tip.hash.clone();
+    let mut screen = Screen::sized(96, 18);
+    pane.key(Key::Char('m'));
+    pane.key(Key::Down);
+    pane.key(Key::Char('m'));
+    pane.key(Key::Up);
+    pane.key(Key::Enter);
+    pane.draw(&mut screen);
+    pane.key(Key::Char('i'));
+    pane.key(Key::Enter);
+    for ch in "mnCpr".chars() {
+        pane.key(Key::Char(ch));
+    }
+    pane.key(Key::Enter);
+    pane.draw(&mut screen);
+    assert!(screen.text().iter().any(|row| row.starts_with('•')));
+    let original_note = pane.taking().text().unwrap();
+    assert!(original_note.contains(&format!("new side: a, line 1, at tip {original_tip}")));
+    assert!(original_note.contains("mnCpr") && original_note.contains("original line"));
+    pane.key(Key::Char('q'));
+
+    f.write("a", "new line unrelated to the note\n");
+    f.commit("external change");
+    pane.key(Key::Char('r'));
+    pane.draw(&mut screen);
+    let text = screen.text().join("\n");
+    assert!(text.lines().any(|row| row.split_whitespace().take(4).eq(["A", "Changed", "again", "a"])), "{text}");
+    assert!(text.lines().any(|row| row.split_whitespace().take(3).eq(["A", "Reviewed", "b"])), "{text}");
+    assert!(text.contains("1 note keeps the commits it was written on"), "{text}");
+    assert!(!text.contains("original line"), "{text}");
+    pane.key(Key::Char('n'));
+    pane.draw(&mut screen);
+    let rows = screen.text();
+    assert!(rows.iter().any(|row| row.contains("new line unrelated to the note")), "{rows:?}");
+    assert!(rows.iter().all(|row| !row.starts_with('•')), "{rows:?}");
+    assert_eq!(pane.taking().text().as_deref(), Some(original_note.as_str()));
+    pane.key(Key::Char('q'));
+    pane.key(Key::Char('p'));
+    pane.key(Key::Enter);
+    pane.draw(&mut screen);
+    assert_eq!(pane.taking().waiting(), 0);
+    let mut bytes = Vec::new();
+    screen
+        .flush(|out| {
+            bytes.extend_from_slice(out);
+            Ok(())
+        })
+        .unwrap();
+    let mut expected = b"\x1b]52;c;".to_vec();
+    crate::picture::append_base64(original_note.as_bytes(), &mut expected);
+    assert!(bytes.windows(expected.len()).any(|part| part == expected));
+
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    assert_eq!(pane.taking().count(), 0);
+    let text = frame(&mut pane, 44);
+    assert!(text.lines().any(|row| row.split_whitespace().take(3).eq(["A", "!", "a"])), "{text}");
+    assert!(text.lines().any(|row| row.split_whitespace().take(3).eq(["A", "*", "b"])), "{text}");
+    pane.help().draw(&mut screen);
+    let help = screen.text().join("\n");
+    for hint in ["mark reviewed", "open next unread", "clear marks", "the notes"] {
+        assert!(help.contains(hint), "{hint}: {help}");
+    }
+}
+
+#[test]
 fn base_names_and_linked_worktrees_keep_separate_marks() {
     let f = history();
     let state = f.root.with_file_name("state");
