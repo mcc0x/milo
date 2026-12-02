@@ -195,21 +195,35 @@ local function restored_shell(process)
   end
 end
 
+-- Homebrew's version-independent launcher resolves to the installed version's
+-- file. Rex reports a resumed process as that file, while its invoked path and
+-- argv0 stay the launcher. The file counts as Milo only while it is what the
+-- saved launcher points to right now, so a process still running from a replaced
+-- or removed version, or from any other path, never matches.
+local function launcher_file()
+  local linked = rex.exec({ "/usr/bin/readlink", "-f", "--", milo }, { timeout = 2, env = { LC_ALL = "C" } })
+  local target = linked and linked.ok and type(linked.stdout) == "string" and linked.stdout:match("^(/[^\n]+)\n?$")
+  if not target then return nil end
+  local file = rex.exec({ "/bin/test", "-f", target, "-a", "-x", target }, { timeout = 2, env = { LC_ALL = "C" } })
+  return file and file.ok and target or nil
+end
+
 -- Rex can bring a pane back by running its saved command again, under the
 -- shells it starts it through. Accept that only when Milo's own binary is in
 -- front, behind nothing but shells (and macOS login) run by the account the
 -- server runs as, and the process's command line is exactly this pane's role,
 -- optionally followed by --shell and a block ID. A person who runs Milo by hand
 -- in such a shell looks the same, which is safe: nothing is ever closed for it.
-local function resumed_milo(process, role, block, host, owner)
+local function resumed_milo(process, role, block, host, owner, launcher)
   local child, front, chain = process.child, process.foreground, process.ancestors
   if not (type(child) == "table" and type(front) == "table" and type(chain) == "table"
     and #chain >= 1 and #chain <= 4 and type(front.pid) == "number" and front.pid > 0
-    and type(front.user_id) == "number" and front.path == milo and front.invoked_path == milo
+    and type(front.user_id) == "number" and front.invoked_path == milo
     and front.argv0 == milo and type(child.pid) == "number" and front.pid ~= child.pid
     and type(chain[#chain]) == "table" and chain[#chain].pid == child.pid
     and type(host) == "string" and host ~= "" and block.host_id == host
-    and type(owner) == "number" and front.user_id == owner) then return false end
+    and type(owner) == "number" and front.user_id == owner
+    and type(front.path) == "string" and (front.path == milo or front.path == launcher())) then return false end
   for i, entry in ipairs(chain) do
     if type(entry) ~= "table" then return false end
     local login = i == #chain and entry.path == "/usr/bin/login" and entry.user_id == 0
@@ -226,6 +240,11 @@ end
 
 local function rail_processes(ctx, rail, server)
   local shells, running, owner = {}, {}
+  local resolved, file
+  local function launcher()
+    if not resolved then file, resolved = launcher_file(), true end
+    return file
+  end
   for _, role in ipairs(rail.order) do
     local block = rail.blocks[role]
     if block.flavor ~= shell_flavor then return "unverified" end
@@ -235,14 +254,15 @@ local function rail_processes(ctx, rail, server)
     if child and (child.path == milo or child.invoked_path == milo) then
       running[#running + 1] = child
     elseif child and type(process.ancestors) == "table" and #process.ancestors > 0
-      and type(process.foreground) == "table" and process.foreground.path == milo then
+      and type(process.foreground) == "table"
+      and (process.foreground.path == milo or process.foreground.invoked_path == milo) then
       if owner == nil then
         server = server or rex.call("server.status") or {}
         local ps = type(server.pid) == "number" and rex.exec({ "/bin/ps", "-o", "uid=", "-p", tostring(server.pid) },
           { timeout = 2, env = { LC_ALL = "C" } })
         owner = ps and ps.ok and type(ps.stdout) == "string" and tonumber(ps.stdout:match("^%s*(%d+)%s*$")) or false
       end
-      if not resumed_milo(process, role, block, server.host_id, owner) then return "unverified" end
+      if not resumed_milo(process, role, block, server.host_id, owner, launcher) then return "unverified" end
       running[#running + 1] = process.foreground
     else
       shells[role] = restored_shell(process)

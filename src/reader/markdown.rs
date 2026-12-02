@@ -8,8 +8,10 @@ use crate::screen::{CYAN, MAGENTA, Screen, Style, YELLOW};
 use crate::ui::{self, FAINT};
 use crate::width::{CellWidth, cell_width};
 
+mod sections;
 mod updates;
 
+pub(super) use sections::{HINT as SECTIONS_HINT, OPEN as SECTIONS_KEY};
 use updates::{Marks, Matches};
 
 pub(super) const EMPTY: &str = "No Markdown content.";
@@ -36,6 +38,7 @@ pub(super) struct Preview {
     pending_line: Option<usize>,
     following: bool,
     marks: Marks,
+    sections: Option<sections::Picker>,
 }
 
 impl Preview {
@@ -49,6 +52,7 @@ impl Preview {
             pending_line: None,
             following: false,
             marks: Marks::default(),
+            sections: None,
         }
     }
 
@@ -63,12 +67,16 @@ impl Preview {
         if self.doc.text == doc.text
             && self.doc.blocks == doc.blocks
             && self.doc.runs == doc.runs
+            && self.doc.headings == doc.headings
             && self.doc.trimmed == doc.trimmed
         {
             self.doc.sources = doc.sources;
             return;
         }
         let matches = Matches::between(&self.doc, &doc);
+        if let Some(picker) = &mut self.sections {
+            picker.update(&self.doc, &doc, &matches);
+        }
         self.anchor = if self.following {
             None
         } else {
@@ -150,16 +158,7 @@ impl Preview {
             return;
         }
         let width = screen.w - usize::from(screen.w > 1);
-        if self.pending_line.is_some() || width != self.layout.width || height != self.height {
-            if !self.following {
-                self.anchor = self.pending_line.take().map(|line| self.line_position(line)).or_else(|| self.position());
-            }
-            self.height = height;
-            if width != self.layout.width {
-                self.layout.reflow(&self.doc, width);
-            }
-            self.place();
-        }
+        self.prepare(width, height);
         let shown = &self.layout.rows[self.top.min(self.layout.rows.len())..];
         let shown = &shown[..shown.len().min(self.height)];
         for (i, row) in shown.iter().enumerate() {
@@ -173,6 +172,20 @@ impl Preview {
             ui::thumb(screen, width, 1, self.height, total, self.top);
         }
         self.marks.draw(screen, shown);
+    }
+
+    fn prepare(&mut self, width: usize, height: usize) {
+        if self.pending_line.is_none() && width == self.layout.width && height == self.height {
+            return;
+        }
+        if !self.following {
+            self.anchor = self.pending_line.take().map(|line| self.line_position(line)).or_else(|| self.position());
+        }
+        self.height = height;
+        if width != self.layout.width {
+            self.layout.reflow(&self.doc, width);
+        }
+        self.place();
     }
 
     fn last_top(&self) -> usize {
@@ -257,6 +270,7 @@ struct Document {
     runs: Vec<Run>,
     blocks: Vec<Block>,
     sources: Vec<Source>,
+    headings: Vec<sections::Heading>,
     trimmed: bool,
 }
 
@@ -347,9 +361,8 @@ impl Document {
             if let Some(open) = (indent <= 3).then(|| Fence::open(text, quotes, indent)).flatten() {
                 fence = Some(open);
                 paragraph = None;
-            } else if let Some(title) = (indent <= 3).then(|| atx_heading(text)).flatten() {
-                doc.begin(source, format);
-                doc.inline(title, HEADING);
+            } else if let Some((level, title)) = (indent <= 3).then(|| atx_heading(text)).flatten() {
+                doc.heading(source, format, level, title);
                 paragraph = None;
             } else if text.is_empty() {
                 doc.begin(source, format);
@@ -381,10 +394,9 @@ impl Document {
             } else if indent <= 3
                 && remaining > 0
                 && let Some(next) = input.peek().filter(|next| next.text.len() <= MAX_BYTES - bytes)
-                && setext_heading(&next.text, quotes)
+                && let Some(level) = setext_heading(&next.text, quotes)
             {
-                doc.begin(source, format);
-                doc.inline(text.trim_end_matches(' '), HEADING);
+                doc.heading(source, format, level, text.trim_end_matches(' '));
                 bytes += next.text.len();
                 input.next();
                 remaining -= 1;
@@ -437,6 +449,12 @@ impl Document {
     fn begin(&mut self, source: usize, format: Format) {
         self.blocks.push(Block { start: self.text.len(), format });
         self.mark(source);
+    }
+
+    fn heading(&mut self, source: usize, format: Format, level: usize, title: &str) {
+        self.headings.push(sections::Heading { block: self.blocks.len(), level });
+        self.begin(source, format);
+        self.inline(title, HEADING);
     }
 
     fn mark(&mut self, line: usize) {
@@ -559,7 +577,7 @@ fn run_len(text: &str, marker: u8) -> usize {
     text.bytes().take_while(|byte| *byte == marker).count()
 }
 
-fn atx_heading(text: &str) -> Option<&str> {
+fn atx_heading(text: &str) -> Option<(usize, &str)> {
     let hashes = run_len(text, b'#');
     let tail = &text[hashes..];
     if !(1..=6).contains(&hashes) || !(tail.is_empty() || tail.starts_with(' ')) {
@@ -567,19 +585,16 @@ fn atx_heading(text: &str) -> Option<&str> {
     }
     let tail = tail.trim_end_matches(' ');
     let content = tail.trim_end_matches('#');
-    Some(if content.ends_with(' ') { content } else { tail }.trim_matches(' '))
+    Some((hashes, if content.ends_with(' ') { content } else { tail }.trim_matches(' ')))
 }
 
-fn setext_heading(text: &str, depth: usize) -> bool {
+fn setext_heading(text: &str, depth: usize) -> Option<usize> {
     let (quotes, text) = quote_prefix(text, 8);
     let indent = leading_spaces(text, 4);
     let text = text[indent..].trim_end_matches(' ');
-    quotes == depth
-        && indent <= 3
-        && text
-            .as_bytes()
-            .first()
-            .is_some_and(|mark| matches!(mark, b'=' | b'-') && text.bytes().all(|byte| byte == *mark))
+    let &mark = text.as_bytes().first()?;
+    (quotes == depth && indent <= 3 && matches!(mark, b'=' | b'-') && text.bytes().all(|byte| byte == mark))
+        .then_some(if mark == b'=' { 1 } else { 2 })
 }
 
 fn rule(text: &str) -> bool {

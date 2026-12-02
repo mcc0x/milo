@@ -111,7 +111,7 @@ fn waiting_notes_are_copied_as_one_message_and_only_when_asked() {
     let rows = drawn(&mut review, 70, 16);
     assert_eq!(rows[1], "› All 2 waiting notes, as one message");
     assert_eq!(&rows[4..7], [" Copied as", " Review notes (2)", ""]);
-    assert_eq!(rows[15], " y copy all · ↑↓ choose · Esc back · ? help");
+    assert_eq!(rows[15], " v preview · y copy all · ↑↓ choose · Esc back · ? help");
     review.key(Key::Char('y'));
     let batch = "Review notes (2)\n\n1. app.txt, removed line 4 (old numbering):\n> 4 - line 4\nFirst.\n\n\
                  2. new.txt, line 1:\n> 1 + made by the agent\nSecond, on a new file.\n";
@@ -124,6 +124,86 @@ fn waiting_notes_are_copied_as_one_message_and_only_when_asked() {
     assert!(drawn(&mut review, 90, 6)[5].ends_with("i note · p notes · ? help"));
     assert_eq!(review.key(Key::Char('q')), After::Leave);
     assert_eq!(std::fs::read(f.root.join("app.txt")).unwrap(), before);
+}
+
+#[test]
+fn preview_shows_the_same_single_and_batch_text_as_copy_without_moving_the_choice() {
+    let (f, patch) = mixed_project();
+    let mut review = Review::open(&f.root, &patch, None).unwrap();
+    drawn(&mut review, 80, 18);
+    keys(&mut review, &[Key::Char('i'), Key::Char('v'), Key::Down, Key::Enter]);
+    assert_eq!(review.paste(Some("Keep this.\n\n最後の行。")), After::Stay);
+    keys(&mut review, &[Key::Enter, Key::Char(']')]);
+    note(&mut review, "Second note.");
+    review.key(Key::Char('p'));
+
+    let expected = "Review notes (2)\n\n1. app.txt, line 4, removed line 4 (old numbering):\n\
+                    > 4 - line 4\n> 4 + line 4, by the agent\nKeep this.\n\n最後の行。\n\n\
+                    2. new.txt, line 1:\n> 1 + made by the agent\nSecond note.\n";
+    let mut previews = Vec::new();
+    for payload in [
+        expected.to_owned(),
+        "Review note\n\napp.txt, line 4, removed line 4 (old numbering):\n\
+         > 4 - line 4\n> 4 + line 4, by the agent\nKeep this.\n\n最後の行。\n"
+            .to_owned(),
+    ] {
+        let list = drawn(&mut review, 80, 18);
+        assert_eq!(review.key(Key::Char('v')), After::Stay);
+        let rows = drawn(&mut review, 80, 18);
+        let visible: String = rows[1..1 + payload.lines().count()]
+            .iter()
+            .map(|row| format!("{}\n", row.strip_prefix(' ').unwrap_or(row)))
+            .collect();
+        assert_eq!(visible, payload);
+        assert_eq!(review.key(Key::Char('y')), After::Ignored);
+        assert_eq!(review.key(Key::Enter), After::Ignored);
+        assert_eq!(review.paste(Some("ignored")), After::Ignored);
+        assert_eq!(copied(&mut review), None);
+
+        let start = drawn(&mut review, 22, 6);
+        assert!(start[1].contains("Review note"));
+        assert_eq!(review.key(Key::PgDn), After::Stay);
+        assert_ne!(drawn(&mut review, 22, 6), start);
+        review.key(Key::End);
+        let end = drawn(&mut review, 22, 6);
+        assert!(end.iter().any(|row| row.ends_with(payload.lines().last().unwrap())));
+        review.key(Key::Home);
+        assert_eq!(drawn(&mut review, 22, 6), start);
+        assert_eq!(review.waiting(), 2);
+        review.key(Key::Esc);
+        assert_eq!(drawn(&mut review, 80, 18), list);
+        previews.push(visible);
+        review.key(if previews.len() == 1 { Key::Down } else { Key::Up });
+    }
+    review.key(Key::Char('y'));
+    assert_eq!(copied(&mut review), Some(previews.remove(0)));
+    assert_eq!(review.waiting(), 0);
+    review.key(Key::Char('v'));
+    assert!(drawn(&mut review, 80, 18).iter().any(|row| row.ends_with("最後の行。")));
+    keys(&mut review, &[Key::Esc, Key::Char('y')]);
+    assert_eq!(copied(&mut review), previews.pop());
+}
+
+#[test]
+fn a_batch_over_the_copy_limit_can_still_be_read_to_the_end() {
+    let (f, patch) = mixed_project();
+    let mut review = Review::open(&f.root, &patch, None).unwrap();
+    drawn(&mut review, 70, 8);
+    let text = "é".repeat(notes::NOTE_LIMIT);
+    for _ in 0..9 {
+        keys(&mut review, &[Key::Char('i'), Key::Enter]);
+        assert_eq!(review.paste(Some(&text)), After::Stay);
+        review.key(Key::Enter);
+    }
+    note(&mut review, "Last note.");
+    keys(&mut review, &[Key::Char('p'), Key::Char('v')]);
+    assert_eq!(drawn(&mut review, 34, 8)[1], " Too long to copy at once");
+    review.key(Key::End);
+    assert!(drawn(&mut review, 34, 8).iter().any(|row| row.ends_with("Last note.")));
+    keys(&mut review, &[Key::Esc, Key::Char('y')]);
+    assert_eq!(copied(&mut review), None);
+    assert_eq!(review.waiting(), 10);
+    assert_eq!(drawn(&mut review, 70, 8)[7], " Too long to copy at once; copy notes one by one · ? help");
 }
 
 #[test]
@@ -285,4 +365,7 @@ fn every_help_page_of_the_review_fits_a_column() {
     keys(&mut review, &[Key::Enter, Key::Char('p')]);
     review.help().assert_rows_fit(26);
     assert!(review.help().text().contains("Milo sends nothing"));
+    review.key(Key::Char('v'));
+    review.help().assert_rows_fit(26);
+    assert!(review.help().text().contains("Nothing is copied"));
 }

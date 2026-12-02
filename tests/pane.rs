@@ -1466,7 +1466,7 @@ fn help_and_version_write_to_stdout_and_argument_errors_write_to_stderr() {
         (&["usage", "--help"][..], "Usage: milo usage [--menu-stream]"),
         (&["menubar", "--help"][..], "Usage: milo menubar install | uninstall"),
         (&["setup", "--help"][..], "Usage: milo setup"),
-        (&["view", "--help"][..], "Usage: milo view FILE [--commit ID | --edit | --line LINE[:COLUMN]]"),
+        (&["view", "--help"][..], "Usage: milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]"),
         (&["listen", "--help"][..], "Usage: milo listen [--stop]"),
         (&["claude-status", "--help"][..], "Usage: milo claude-status"),
     ] {
@@ -1477,7 +1477,7 @@ fn help_and_version_write_to_stdout_and_argument_errors_write_to_stderr() {
     }
     for (args, message) in [
         (&["not-a-milo-command"][..], "milo: not-a-milo-command is not a directory; see milo --help for commands\n"),
-        (&["view"][..], "milo: missing file; use milo view FILE [--commit ID | --edit | --line LINE[:COLUMN]]\n"),
+        (&["view"][..], "milo: missing file; use milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]\n"),
         (&["view", "page.txt", "--line", "0"][..], "milo: --line requires LINE or LINE:COLUMN, counted from 1\n"),
         (&["view", "page.txt", "--line", "3:x"][..], "milo: --line requires LINE or LINE:COLUMN, counted from 1\n"),
     ] {
@@ -2167,6 +2167,53 @@ fn the_reader_opens_at_a_named_line_and_edits_from_its_column() {
 }
 
 #[test]
+fn the_reader_opens_at_a_source_line_in_an_older_commit() {
+    let project = Project::new();
+    let root = project.0.join("project");
+    let file = root.join("guide.txt");
+    let snapshot: String = (1..=65).map(|n| format!("snapshot line {n}\n")).collect();
+    let removed: String = (1..=30).map(|n| format!("removed line {n}\n")).collect();
+    project.git(&["init", "-q", "--template="]);
+    fs::write(&file, format!("{removed}{snapshot}{removed}")).unwrap();
+    project.git(&["add", "guide.txt"]);
+    project.git(&["commit", "-qm", "Parent"]);
+    fs::write(&file, &snapshot).unwrap();
+    project.git(&["commit", "-qam", "Snapshot"]);
+    let id = project.git(&["rev-parse", "HEAD"]);
+    let id = &id[..12];
+    fs::write(&file, "current line 1\n").unwrap();
+    fs::write(root.join("new.txt"), "only in the checkout\n").unwrap();
+    project.git(&["add", "new.txt"]);
+    project.git(&["commit", "-qam", "Current"]);
+
+    let mut tty =
+        Terminal::sized(project.standalone().args(["view", "guide.txt", "--commit", id, "--line", "38:4"]), 34, 12);
+    tty.shows("Line 38:4");
+    let frame = tty.screen();
+    assert!(frame[0].contains(&format!("commit {}", &id[..7])), "{frame:?}");
+    assert!(frame[4].contains("38   snapshot line 38"), "{frame:?}");
+    tty.master.write_all(b"e").unwrap();
+    tty.shows("this is a commit");
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.wait_for_exit().success() && tty.restored());
+
+    let mut end =
+        Terminal::sized(project.standalone().args(["view", "guide.txt", "--line", "900", "--commit", id]), 34, 12);
+    end.shows("Line 900");
+    assert!(end.screen()[4].contains("65   snapshot line 65"), "{:?}", end.screen());
+    end.master.write_all(b"q").unwrap();
+    assert!(end.wait_for_exit().success() && end.restored());
+
+    let mut missing = Terminal::run(project.standalone().args(["view", "new.txt", "--commit", id, "--line", "1"]));
+    missing.shows("There is no file here in this commit.");
+    assert!(!missing.screen().join("\n").contains("Line 1"));
+    assert!(!missing.screen().join("\n").contains("only in the checkout"));
+    missing.master.write_all(b"q").unwrap();
+    assert!(missing.wait_for_exit().success() && missing.restored());
+    assert_eq!(fs::read_to_string(file).unwrap(), "current line 1\n");
+}
+
+#[test]
 fn the_reader_edits_a_file_and_asks_before_ctrl_c_can_lose_the_draft() {
     let project = Project::new();
     let file = project.0.join("project/page.txt");
@@ -2248,7 +2295,7 @@ fn view_edit_opens_a_read_only_file_for_reading_and_says_why() {
 
     let both = project.command(env!("CARGO_BIN_EXE_milo")).args(["view", "x", "--edit", "--commit"]).output().unwrap();
     assert!(!both.status.success());
-    assert!(String::from_utf8_lossy(&both.stderr).contains("[--commit ID | --edit | --line LINE[:COLUMN]]"));
+    assert!(String::from_utf8_lossy(&both.stderr).contains("[--edit | [--commit ID] [--line LINE[:COLUMN]]]"));
 }
 
 #[test]
@@ -2967,6 +3014,8 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
     terminal.shows("Enter first change");
     // Going back repaints every row the reader had drawn.
     assert_eq!(settled(&mut terminal), list);
+    // Only the frames drawn at the new size count from here.
+    terminal.bytes.clear();
     let size = libc::winsize { ws_row: 12, ws_col: 44, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: The PTY descriptor and the size record are both live.
     assert_eq!(unsafe { libc::ioctl(terminal.slave.as_raw_fd(), libc::TIOCSWINSZ as _, &raw const size) }, 0);
@@ -2974,6 +3023,8 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
     assert_eq!(unsafe { libc::kill(i32::try_from(terminal.child.id()).unwrap(), libc::SIGWINCH) }, 0);
     terminal.shows("Enter first change");
     let narrow = settled(&mut terminal);
+    assert!(narrow.len() == 12 && narrow[11].contains("Enter first change"), "{narrow:#?}");
+    assert!(narrow.iter().all(|row| row.chars().count() <= 44), "{narrow:#?}");
     terminal.master.write_all(b"\r").unwrap();
     terminal.shows("removed at line 1");
     terminal.master.write_all(b"\x1b").unwrap();

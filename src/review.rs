@@ -6,6 +6,7 @@ pub(crate) mod list;
 #[cfg(test)]
 mod note_tests;
 pub(crate) mod notes;
+mod preview;
 
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
@@ -23,6 +24,7 @@ use crate::screen::{Screen, Style, Wash};
 use compose::Draft;
 use list::{Chosen, List};
 use notes::{COPY_LIMIT, NOTES_LIMIT, Note};
+use preview::Preview;
 
 /// The most rows of a note shown while it is written; a longer one scrolls.
 const DRAFT_ROWS: usize = 6;
@@ -51,6 +53,10 @@ enum Mode {
     Pick,
     Write(Box<Writing>),
     List(List),
+    Preview {
+        list: List,
+        view: Preview,
+    },
     /// Asked whether to close with notes that were never copied.
     Leaving,
 }
@@ -297,6 +303,11 @@ impl Review {
         if matches!(key, Key::Focus(_)) {
             return After::Ignored;
         }
+        if key == Key::Char('v') && !list.removing {
+            let Some(text) = list.text(&self.notes) else { return After::Ignored };
+            self.mode = Mode::Preview { list: *list, view: Preview::new(text) };
+            return After::Stay;
+        }
         let removing = std::mem::take(&mut list.removing);
         list.said = None;
         match (key, list.chosen) {
@@ -422,6 +433,7 @@ impl Pane for Review {
             Mode::Read | Mode::Pick => self.reader.draw(screen),
             Mode::Write(_) => self.draw_writing(screen),
             Mode::List(list) => list.draw(screen, &self.notes),
+            Mode::Preview { view, .. } => view.draw(screen),
             Mode::Leaving => {
                 self.reader.draw(screen);
                 self.draw_leaving(screen);
@@ -455,6 +467,7 @@ impl Pane for Review {
             Mode::List(_) => Page::new(vec![
                 heading("Notes"),
                 key("↑↓   ", "choose (k j)"),
+                key("v    ", "preview choice"),
                 key("y    ", "copy the choice"),
                 key("e    ", "edit (Enter)"),
                 key("d    ", "remove"),
@@ -464,6 +477,17 @@ impl Pane for Review {
                 note("Milo sends nothing to"),
                 note("an agent: paste it."),
                 note("Notes are not saved."),
+            ]),
+            Mode::Preview { .. } => Page::new(vec![
+                heading("Feedback preview"),
+                key("↑↓   ", "scroll (k j)"),
+                key("PgUp ", "previous page"),
+                key("PgDn ", "next page"),
+                key("Home ", "start"),
+                key("End  ", "end"),
+                key("Esc  ", "back to notes"),
+                note("Nothing is copied"),
+                note("or sent from here."),
             ]),
         }
     }
@@ -500,6 +524,13 @@ impl Pane for Review {
             Mode::Pick => self.pick_key(key),
             Mode::Write(_) => self.write_key(key),
             Mode::List(_) => self.list_key(key),
+            Mode::Preview { list, ref mut view } => match key {
+                Key::Esc | Key::Char('q' | 'v') | Key::Ctrl(b'c') => {
+                    self.mode = Mode::List(list);
+                    After::Stay
+                }
+                _ => view.key(key),
+            },
             Mode::Leaving => self.leaving_key(key),
         }
     }

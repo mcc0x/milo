@@ -217,6 +217,12 @@ impl Reader {
         self.rows = s.h.saturating_sub(1 + usize::from(hint));
         self.columns = 0;
         self.pan_limit = 0;
+        if let Some(preview) = &mut self.markdown_preview
+            && preview.sections_open()
+        {
+            preview.draw_sections(s, self.rows);
+            return;
+        }
         if s.w == 0 || s.h == 0 {
             return;
         }
@@ -342,6 +348,10 @@ impl Reader {
                             }
                             let shown = &text.lines[line];
                             let left = painter.draw_line(s, i + 1, shown, state);
+                            if width > 0 && shown.display_width() > pan.max(left) + width {
+                                // The scroll thumb, drawn after the rows, takes the cell where both apply.
+                                s.put(s.w - 1, i + 1, 1, "›", FAINT);
+                            }
                             if let Some(hit) = hit.filter(|hit| hit.row == line) {
                                 let start = hit.columns.start.saturating_sub(left).min(width);
                                 let end = hit.columns.end.saturating_sub(left).min(width);
@@ -445,6 +455,15 @@ impl Reader {
         if let Some(preview) = self.markdown() {
             let action = if self.markdown_source { "m preview" } else { "m source" };
             let follow = if preview.following() { "↑↓ stop follow" } else { "G follow end" };
+            if !self.markdown_source && matches!(self.markdown_body(), Some(MarkdownBody::Populated)) {
+                let middle: &[_] = if self.read_only.is_none() {
+                    &[markdown::SECTIONS_HINT, follow, EDIT, "q close"]
+                } else {
+                    &[markdown::SECTIONS_HINT, follow, "q close"]
+                };
+                self.draw_reader_hint(s, action, middle);
+                return;
+            }
             let middle: &[_] = match (self.read_only.is_none(), self.markdown_source, self.can_fold()) {
                 (true, false, _) => &[follow, EDIT, "q close"],
                 (false, false, _) => &[follow, "q close"],

@@ -86,7 +86,7 @@ Usage: milo
        milo setup --repair | --remove
        milo presence [status] | enable | disable
        milo presence details DETAILS | application ID
-       milo view FILE [--commit ID | --edit | --line LINE[:COLUMN]]
+       milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]
        milo review PATCH [--from NAME] [--float]
        milo compare BASE [TIP] [--print | --first FILE | --open FILE]
        milo tabs [--last]
@@ -204,8 +204,8 @@ need pushing, faint dots are pushed, and a hollow dot is uncommitted work.
 The reader colours supported code and marks added and removed lines. It
 shows a picture as a picture where the terminal can draw one.
 Use milo view FILE --commit ID to see the file as of that commit, not as
-it is now. ID is a full or abbreviated Git commit ID in hex. Use
-milo view FILE --line LINE to open a working file with that line marked.
+it is now. ID is a full or abbreviated Git commit ID in hex. Add
+--line LINE to mark a source line in the working file or the chosen commit.
 milo review PATCH reads a unified diff that a coding agent wrote of its own
 edits, and shows each file as it is now with only those edits marked. [ and ]
 move between the patch's files and r reads them again. Milo checks that a
@@ -243,7 +243,7 @@ fn command_help(name: &str) -> Option<&'static str> {
             "Usage: milo menubar install | uninstall\n       milo menubar indicator quota | cpu | memory\n       milo menubar attention [off | menu | dot | states LIST]\n\nInstall and open the optional macOS usage app, or remove it without changing Milo settings.\nThe indicator command saves what the menu bar shows without opening the app.\n\nattention saves whether the menu lists Rex panes whose program waits for you, failed or finished: off (the default), menu, or dot for a dot in the menu bar as well. states takes the ones to list, from waiting, errors and done, separated by commas. Without a word it prints the choice. While off, Milo does not watch Rex for it."
         }
         "view" => {
-            "Usage: milo view FILE [--commit ID | --edit | --line LINE[:COLUMN]]\n\nRead a file now or as it was at a Git commit. --edit starts editing a working text file; in the reader, e does the same. --line opens a working file at that line, counted from one, with its number marked."
+            "Usage: milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]\n\nRead a file now or as it was at a Git commit. --edit starts editing a working text file; in the reader, e does the same. --line opens the working file or read-only snapshot at that source line, counted from one, with its number marked."
         }
         "review" => {
             "Usage: milo review PATCH [--from NAME] [--float]\n\nRead the edits in PATCH, a unified diff that a coding agent wrote of its own edits. Each file is shown as it is now with only those edits marked; other uncommitted work reads as unchanged. Milo checks that the file still holds the patch's lines, not who wrote them. A file that no longer holds them shows no diff.\n--from NAME shows whose patch it is said to be.\n--float opens the review in a floating Rex pane and prints what it shows, for a program with no terminal of its own."
@@ -505,23 +505,28 @@ fn command<'a>(
         (Some("outline"), path) => Command::Outline(path),
         (Some("history"), path) => Command::History(path),
         (Some("view"), Some(file)) => {
-            const EXPECTED: &str = "expected milo view FILE [--commit ID | --edit | --line LINE[:COLUMN]]";
-            let (commit, spot) = match rest {
+            const EXPECTED: &str = "expected milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]";
+            let (id, line) = match rest {
                 [] => (None, None),
                 [flag] if flag == "--edit" => return Ok(Command::Edit(file)),
-                [flag, id] if flag == "--commit" => {
-                    (Some(id.to_str().and_then(CommitId::parse).ok_or("commit ID must be 4 to 64 hex digits")?), None)
-                }
-                [flag, spot] if flag == "--line" => {
-                    let spot = spot.to_str().and_then(Spot::parse);
-                    (None, Some(spot.ok_or("--line requires LINE or LINE:COLUMN, counted from 1")?))
-                }
+                [flag, id] if flag == "--commit" => (Some(id), None),
+                [flag, line] if flag == "--line" => (None, Some(line)),
+                [flag, id, other, line] if flag == "--commit" && other == "--line" => (Some(id), Some(line)),
+                [flag, line, other, id] if flag == "--line" && other == "--commit" => (Some(id), Some(line)),
                 _ => return Err(EXPECTED.to_string()),
             };
+            let commit = id
+                .map(|id| id.to_str().and_then(CommitId::parse).ok_or("commit ID must be 4 to 64 hex digits"))
+                .transpose()?;
+            let spot = line
+                .map(|line| {
+                    line.to_str().and_then(Spot::parse).ok_or("--line requires LINE or LINE:COLUMN, counted from 1")
+                })
+                .transpose()?;
             Command::View { file, commit, spot }
         }
         (Some("view"), None) => {
-            return Err("missing file; use milo view FILE [--commit ID | --edit | --line LINE[:COLUMN]]".to_string());
+            return Err("missing file; use milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]".to_string());
         }
         (Some("review"), Some(patch)) => {
             let (mut from, mut float) = (None, false);
@@ -1021,6 +1026,34 @@ mod tests {
             assert!(compare(bad).is_err(), "{bad:?}");
         }
         assert!(command(Some(OsStr::new("compare")), None, &[]).is_err_and(|why| why.starts_with("missing base")));
+    }
+
+    #[test]
+    fn a_commit_and_line_are_independent_but_neither_combines_with_edit() {
+        let file = OsStr::new("-notes");
+        let view = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(Into::into).collect();
+            command(Some(OsStr::new("view")), Some(file), &args).map(|command| format!("{command:?}"))
+        };
+        let expected =
+            Ok(format!("{:?}", Command::View { file, commit: CommitId::parse("a123"), spot: Spot::parse("38:4") }));
+        assert_eq!(view(&["--commit", "a123", "--line", "38:4"]), expected);
+        assert_eq!(view(&["--line", "38:4", "--commit", "a123"]), expected);
+        for bad in [
+            &["--commit", "a123", "--line"][..],
+            &["--line", "38", "--commit"],
+            &["--commit", "a123", "--commit", "b234"],
+            &["--line", "38", "--line", "39"],
+            &["--commit", "a123", "--edit"],
+            &["--edit", "--line", "38"],
+            &["--commit", "a123", "--line", "38", "extra"],
+        ] {
+            assert!(view(bad).is_err_and(|why| why.starts_with("expected milo view FILE")), "{bad:?}");
+        }
+        for line in ["0", "-1", "38:x", "38:"] {
+            assert!(view(&["--commit", "a123", "--line", line]).is_err_and(|why| why.starts_with("--line requires")));
+        }
+        assert!(view(&["--line", "38", "--commit", "HEAD"]).is_err_and(|why| why.starts_with("commit ID must")));
     }
 
     #[test]

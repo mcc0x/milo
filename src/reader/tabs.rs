@@ -768,12 +768,13 @@ impl Pane for Tabs {
             return self.reopen_key(key);
         }
         let several = self.tabs.len() > 1;
+        let modal = self.reader().actions.is_some() || self.reader().sections_open();
         match key {
             Key::Ctrl(b'c') if !self.reader().editing() => self.quit(),
-            Key::Click(_, y) if y < self.strip_rows && self.reader().actions.is_some() => After::Ignored,
+            Key::Click(_, y) if y < self.strip_rows && modal => After::Ignored,
             Key::Click(x, y) if y < self.strip_rows => self.click_strip(x),
             Key::Click(x, y) => self.pass(Key::Click(x, y - self.strip_rows)),
-            key if self.reader().actions.is_some() => self.pass(key),
+            key if modal => self.pass(key),
             Key::Ctrl(b't') if !self.reader().asking() => self.show_lists(),
             Key::Ctrl(b'n') if several => self.step(true),
             Key::Ctrl(b'p') if several => self.step(false),

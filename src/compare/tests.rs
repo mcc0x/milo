@@ -249,6 +249,17 @@ fn every_uncommitted_row_can_be_scrolled_to_with_or_without_files_to_compare() {
         let rows = screen(&mut pane, 80, 12);
         assert!(rows.iter().any(|row| row.contains("wip/29.txt")), "{base}: {rows:#?}");
         if base == "main" {
+            // Reading on to another file and going back shows that file selected.
+            pane.key(Key::Enter);
+            pane.key(Key::Char(']'));
+            pane.key(Key::Char('q'));
+            let mut s = Screen::sized(80, 12);
+            pane.draw(&mut s);
+            let name = pane.files.files[pane.cursor].path.as_str();
+            let barred: Vec<usize> = (0..12).filter(|&y| s.bar_at(y)).collect();
+            assert!(matches!(barred[..], [y] if s.text()[y].contains(name)), "{barred:?} {name} {:#?}", s.text());
+            pane.key(Key::End);
+            pane.key(Key::End);
             // Moving up selects files again and brings the selection back into view.
             pane.key(Key::Up);
             let rows = screen(&mut pane, 80, 12);
