@@ -17,7 +17,7 @@ pub struct Draft {
 /// The rows `text` takes at `width` columns, as byte ranges without their
 /// line breaks. A row that would overflow breaks after its last space, or
 /// mid-word where it has none. The last row is where a cursor at the end goes.
-pub(super) fn rows(text: &str, width: usize) -> Vec<Range<usize>> {
+pub(crate) fn rows(text: &str, width: usize) -> Vec<Range<usize>> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let (mut start, mut used, mut space) = (0, 0, None);

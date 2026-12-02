@@ -7,7 +7,7 @@ use crate::keys::Key;
 use crate::pane::{After, Pane};
 use crate::screen::Screen;
 
-fn rev(f: &Fixture, name: &str) -> String {
+pub(super) fn rev(f: &Fixture, name: &str) -> String {
     let mut command = Command::new(&*crate::git::run::GIT);
     isolate_git(&mut command);
     let out = command.arg("-C").arg(&f.root).args(["rev-parse", "--verify", name]).output().unwrap();
@@ -15,7 +15,7 @@ fn rev(f: &Fixture, name: &str) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn numbered(lines: std::ops::RangeInclusive<u32>, changed: &[(u32, &str)]) -> String {
+pub(super) fn numbered(lines: std::ops::RangeInclusive<u32>, changed: &[(u32, &str)]) -> String {
     lines
         .map(|n| {
             changed
@@ -28,7 +28,7 @@ fn numbered(lines: std::ops::RangeInclusive<u32>, changed: &[(u32, &str)]) -> St
 
 /// A feature branch cut from main, with main moved on since and uncommitted work
 /// in the checkout: every kind of change a review has to tell apart.
-fn diverged() -> Fixture {
+pub(super) fn diverged() -> Fixture {
     let f = Fixture::new();
     f.write("deep.txt", &numbered(1..=120, &[]));
     f.write("trim.txt", &numbered(1..=60, &[]));
@@ -194,7 +194,7 @@ fn unrelated_and_criss_cross_histories_have_no_one_merge_base_to_choose() {
     assert_eq!(Comparison::pin(&repo, &bases[0], "left").unwrap().merge_base, bases[0]);
 }
 
-fn screen(pane: &mut Compare, w: usize, h: usize) -> Vec<String> {
+pub(super) fn screen(pane: &mut Compare, w: usize, h: usize) -> Vec<String> {
     let mut s = Screen::sized(w, h);
     pane.draw(&mut s);
     s.text()

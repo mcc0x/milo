@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use super::notes::{Reading as Noting, Taking};
 use super::{Comparison, Place, first_change, letter, project, short, uncommitted};
 use crate::git::compare::ComparedFiles;
 use crate::git::{PendingFile, Repo};
@@ -22,7 +23,7 @@ pub struct Compare {
     repo: Repo,
     /// The base and tip as the person named them, to compare again with on `r`.
     asked: [String; 2],
-    comparison: Comparison,
+    pub(super) comparison: Comparison,
     pub(super) files: ComparedFiles,
     /// The checkout's uncommitted files, listed apart: none of them is compared.
     uncommitted: Option<Vec<PendingFile>>,
@@ -34,6 +35,7 @@ pub struct Compare {
     scrolled: bool,
     said: Option<String>,
     pub(super) reading: Option<Reading>,
+    taking: Taking,
 }
 
 /// A file of the comparison being read, and where its first change was found.
@@ -41,6 +43,17 @@ pub(super) struct Reading {
     pub(super) at: usize,
     reader: Reader,
     first: Result<Place, &'static str>,
+}
+
+/// The file being read, with what notes need of it.
+fn noting<'a>(
+    comparison: &'a Comparison,
+    files: &'a ComparedFiles,
+    reading: &'a mut Option<Reading>,
+) -> Option<Noting<'a>> {
+    let reading = reading.as_mut()?;
+    let file = files.files.get(reading.at)?;
+    Some(Noting { comparison, file, reader: &mut reading.reader })
 }
 
 /// A row of the list under the heading.
@@ -73,6 +86,7 @@ impl Compare {
             scrolled: false,
             said: None,
             reading: None,
+            taking: Taking::new(),
         };
         if let Some(path) = path {
             let at = compare
@@ -96,6 +110,9 @@ impl Compare {
         self.cursor = at;
         self.scrolled = false;
         self.reading = Some(Reading { at, reader, first });
+        if let Some(reading) = &mut noting(&self.comparison, &self.files, &mut self.reading) {
+            self.taking.mark(reading);
+        }
     }
 
     /// Resolves the names again. A comparison that cannot be made keeps the last one.
@@ -113,13 +130,19 @@ impl Compare {
             }
         };
         let moved = comparison != self.comparison;
+        self.reading = None;
         self.comparison = comparison;
         self.files = files;
         self.uncommitted = uncommitted(&mut self.repo);
         self.cursor = self.cursor.min(self.files.files.len().saturating_sub(1));
-        self.said = Some(
-            if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." }.into(),
-        );
+        let moved = if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." };
+        let detached = self.taking.detached(&self.comparison, &self.files);
+        let said = match detached {
+            0 => moved.to_owned(),
+            1 => format!("1 note keeps the commits it was written on. {moved}"),
+            detached => format!("{detached} notes keep the commits they were written on. {moved}"),
+        };
+        self.said = Some(said);
     }
 
     fn rows(&self) -> Vec<Row<'_>> {
@@ -251,6 +274,7 @@ impl Compare {
     }
 
     fn draw_reading(&mut self, s: &mut Screen) {
+        let (picking, count) = (self.taking.picking(), self.taking.count());
         let Some(reading) = &mut self.reading else { return };
         let bar = usize::from(s.h >= 3);
         s.above(bar, |s| reading.reader.draw(s));
@@ -263,10 +287,21 @@ impl Compare {
             Ok(place) => format!("first change {}", self.comparison.describe(place)),
             Err(why) => why.to_string(),
         };
+        s.put(0, y, s.w, &" ".repeat(s.w), Style::PLAIN);
+        if picking {
+            help::draw_hint(s, "↑↓ line", &["v range", "n N changes", "Esc back"], "Enter write");
+            return;
+        }
         let files = if total > 1 { " · [ ] other files" } else { "" };
         let text = format!("{} of {total} · {place}{files}", reading.at + 1);
-        s.put(0, y, s.w, &" ".repeat(s.w), Style::PLAIN);
-        s.put_fit(1, y, s.w.saturating_sub(2), &text, Style::PLAIN);
+        let notes = match count {
+            0 => "i note".to_owned(),
+            1 => "i note · p 1 note".to_owned(),
+            count => format!("i note · p {count} notes"),
+        };
+        let room = s.w.saturating_sub(2);
+        let used = if notes.chars().count() + 41 <= room { s.put_right(room, y, &notes, Style::PLAIN) } else { 0 };
+        s.put_fit(1, y, room.saturating_sub(used + usize::from(used > 0)), &text, Style::PLAIN);
         s.wash(0, y, s.w, Wash::Bar);
     }
 
@@ -295,12 +330,39 @@ impl Compare {
                 self.compare_again();
                 After::Stay
             }
-            Key::Char('q') | Key::Esc => After::Leave,
-            _ => After::Ignored,
+            Key::Char('q') | Key::Esc | Key::Ctrl(b'c') if self.taking.may_leave() => After::Leave,
+            Key::Char('q') | Key::Esc | Key::Ctrl(b'c') => After::Stay,
+            _ => self.begin_note(key).unwrap_or(After::Ignored),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn taking(&self) -> &Taking {
+        &self.taking
+    }
+
+    fn begin_note(&mut self, key: Key) -> Option<After> {
+        if self.reading.as_ref().is_some_and(|reading| reading.reader.editing()) {
+            return None;
+        }
+        let mut reading = noting(&self.comparison, &self.files, &mut self.reading);
+        match self.taking.begin(key, &mut reading) {
+            Ok(false) => None,
+            Ok(true) => Some(After::Stay),
+            Err(said) => {
+                match reading {
+                    Some(reading) => reading.reader.tell(said),
+                    None => self.said = Some(said.to_owned()),
+                }
+                Some(After::Stay)
+            }
         }
     }
 
     fn reading_key(&mut self, key: Key) -> After {
+        if let Some(after) = self.begin_note(key) {
+            return after;
+        }
         let Some(reading) = &self.reading else { return After::Ignored };
         let (at, total) = (reading.at, self.files.files.len());
         if !reading.reader.editing() && total > 1 {
@@ -329,19 +391,28 @@ impl Compare {
 
 impl Pane for Compare {
     fn draw(&mut self, s: &mut Screen) {
-        if self.reading.is_some() {
-            self.draw_reading(s);
-        } else {
-            self.draw_list(s);
+        if !self.taking.covers() {
+            if self.reading.is_some() {
+                self.draw_reading(s);
+            } else {
+                self.draw_list(s);
+            }
         }
+        let reader = self.reading.as_mut().map(|reading| &mut reading.reader);
+        self.taking.draw(s, reader);
     }
 
     fn help(&self) -> Page {
+        if let Some(page) = self.taking.help() {
+            return page;
+        }
         if let Some(reading) = &self.reading {
             let mut page = reading.reader.help();
             page.lead([
                 heading("Branch review"),
                 key("[ ]  ", "prev/next file"),
+                key("i    ", "note on lines"),
+                key("p    ", "the notes"),
                 key("q    ", "back to the files"),
                 HelpRow::new(),
             ]);
@@ -352,6 +423,7 @@ impl Pane for Compare {
             key("↑↓   ", "move (k j)"),
             key("Enter", "first change"),
             key("r    ", "compare again"),
+            key("p    ", "the notes"),
             key("q Esc", "quit"),
             HelpRow::new(),
             note("Files changed from the"),
@@ -373,10 +445,19 @@ impl Pane for Compare {
     }
 
     fn editing(&self) -> bool {
-        self.reading.as_ref().is_some_and(|reading| reading.reader.editing())
+        self.taking.writing() || self.reading.as_ref().is_some_and(|reading| reading.reader.editing())
+    }
+
+    fn holds_drafts(&self) -> bool {
+        self.taking.waiting() > 0 || self.taking.active()
     }
 
     fn paste(&mut self, text: Option<&str>) -> After {
+        if let Some(text) = text
+            && self.taking.paste(text)
+        {
+            return After::Stay;
+        }
         match &mut self.reading {
             Some(reading) => reading.reader.paste(text),
             None => After::Ignored,
@@ -390,6 +471,10 @@ impl Pane for Compare {
     fn key(&mut self, key: Key) -> After {
         if matches!(key, Key::Focus(_)) {
             return After::Ignored;
+        }
+        if self.taking.active() {
+            let reading = noting(&self.comparison, &self.files, &mut self.reading);
+            return self.taking.key(key, reading);
         }
         if self.reading.is_some() {
             return self.reading_key(key);

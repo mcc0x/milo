@@ -28,6 +28,8 @@ pub struct Note {
     removed: Option<(u32, u32)>,
     pub text: String,
     pub copied: bool,
+    /// Lines said before the quoted lines, for a note whose place needs more than its file and numbers.
+    pub context: Vec<String>,
 }
 
 fn numbers(out: &mut String, one: &str, many: &str, (first, last): (u32, u32)) {
@@ -54,7 +56,12 @@ pub fn place(kept: Option<(u32, u32)>, removed: Option<(u32, u32)>) -> String {
 impl Note {
     pub fn new(path: String, picked: Picked, text: String) -> Self {
         let Picked { at, len, lines, kept, removed } = picked;
-        Self { path, at, len, lines, kept, removed, text, copied: false }
+        Self { path, at, len, lines, kept, removed, text, copied: false, context: Vec::new() }
+    }
+
+    pub fn with_context(mut self, context: Vec<String>) -> Self {
+        self.context = context;
+        self
     }
 
     pub fn place(&self) -> String {
@@ -68,6 +75,9 @@ impl Note {
 
     fn write(&self, out: &mut String) {
         let _ = writeln!(out, "{}, {}:", self.path, self.place());
+        for line in &self.context {
+            let _ = writeln!(out, "{line}");
+        }
         let width = self.lines.iter().map(|line| line.number).max().unwrap_or(1).ilog10() as usize + 1;
         for line in &self.lines {
             let sign = match line.kind {

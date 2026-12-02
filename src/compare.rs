@@ -8,6 +8,9 @@
 //! checkout is never part of a comparison; it is listed apart from it. Nothing is
 //! fetched, checked out or written.
 
+#[cfg(test)]
+mod note_tests;
+mod notes;
 mod pane;
 #[cfg(test)]
 mod tests;
