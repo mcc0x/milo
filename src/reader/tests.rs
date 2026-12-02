@@ -5,7 +5,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
-use super::content::{CommittedTarget, NOT_TEXT};
+use super::content::{CommittedTarget, NO_TEXT_DIFF};
 use super::*;
 use crate::fixture::Fixture;
 use crate::git::CommitId;
@@ -455,7 +455,7 @@ fn committed_pictures_and_other_binary_files_have_a_plain_note() {
         screen.set_pictures(true);
         reader.draw(&mut screen);
         assert!(screen.picture_at().is_none());
-        assert_eq!(screen.text()[2], format!("  {NOT_TEXT}"));
+        assert_eq!(screen.text()[2], format!("  {NO_TEXT_DIFF}"));
     }
 }
 
@@ -467,19 +467,85 @@ fn working_diffs_forced_to_text_do_not_show_binary_bytes() {
     f.commit("binary files");
     f.write("data.bin", "after\0");
     let mut reader = Reader::open(&f.root.join("data.bin")).unwrap();
-    assert_eq!(drawn(&mut reader, 45, 8)[2].trim_start(), "This file is not text.");
+    assert_eq!(drawn(&mut reader, 45, 8)[2].trim_start(), NO_TEXT_DIFF);
 }
 
 #[test]
-fn invalid_text_bytes_are_not_drawn_even_without_a_nul() {
+fn diff_refusal_does_not_diagnose_either_side() {
     let f = Fixture::new();
-    f.write("file.rs", "fn main() {}\n");
+    f.write("file.rs", "before\n");
     f.commit("text file");
-    for file in ["file.rs", "new.rs"] {
-        fs::write(f.root.join(file), b"fn \xff() {}\n").unwrap();
-        let mut reader = Reader::open(&f.root.join(file)).unwrap();
-        assert_eq!(drawn(&mut reader, 45, 8)[2].trim_start(), NOT_TEXT);
+    let file = f.root.join("file.rs");
+    for bytes in [b"\xff\xfeX\x00".as_slice(), b"fn \xff() {}\n"] {
+        fs::write(&file, bytes).unwrap();
+        let mut working = Reader::open(&file).unwrap();
+        assert_eq!(drawn(&mut working, 28, 8)[2].trim_start(), "No text diff available.");
     }
+    f.commit("invalid file");
+    f.write("file.rs", "ordinary UTF-8 now\n");
+    f.commit("restore text");
+    let mut repo = Repo::open(&f.root).unwrap();
+    repo.read();
+    for commit in repo.history(2).unwrap() {
+        let mut reader = Reader::at_commit(&file, CommitId::parse(&commit.hash).unwrap()).unwrap();
+        assert_eq!(drawn(&mut reader, 28, 8)[2].trim_start(), "No text diff available.");
+    }
+    let untracked = f.root.join("new.rs");
+    fs::write(&untracked, b"fn \xff() {}\n").unwrap();
+    let mut reader = Reader::open(&untracked).unwrap();
+    assert_eq!(drawn(&mut reader, 28, 8)[2].trim_start(), "Not valid UTF-8.");
+}
+
+#[test]
+fn refused_file_bytes_are_explained_without_exposing_them_or_enabling_edit() {
+    let f = Fixture::new();
+    let cases: [(_, &[_], _); 6] = [
+        ("le.txt", b"\xff\xfeX\x00", "Leading UTF-16 LE BOM."),
+        ("be.txt", b"\xfe\xff\x00X", "Leading UTF-16 BE BOM."),
+        ("le32.txt", b"\xff\xfe\x00\x00X\x00\x00\x00", "Leading UTF-32 LE BOM."),
+        ("be32.txt", b"\x00\x00\xfe\xff\x00\x00\x00X", "Leading UTF-32 BE BOM."),
+        ("invalid.txt", b"X\xe9\n", "Not valid UTF-8."),
+        ("with-nul.txt", b"X\x00\n", "Contains NUL bytes."),
+    ];
+    for (name, bytes, _) in cases {
+        fs::write(f.root.join(name), bytes).unwrap();
+    }
+    f.write("utf8.txt", "\u{feff}café\n");
+    f.commit("stored fixtures");
+    f.write("other.txt", "only this file changes\n");
+    f.commit("unrelated change");
+    let mut repo = Repo::open(&f.root).unwrap();
+    repo.read();
+    let history = repo.history(1).unwrap();
+    let id = CommitId::parse(&history[0].hash).unwrap();
+    for (name, bytes, note) in cases {
+        let file = f.root.join(name);
+        let check = |mut reader: Reader| {
+            let rows = drawn(&mut reader, 28, 8);
+            assert_eq!(rows[2].trim_start(), note, "{name}: {rows:?}");
+            assert!(
+                !rows.iter().any(|row| row.contains("X") || row.contains("working copy") || row.contains("e edit"))
+            );
+            reader.key(Key::Char('e'));
+            assert!(!reader.editing());
+            reader.key(Key::Ctrl(b's'));
+        };
+        check(Reader::open(&file).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        fs::write(&file, b"working copy differs\n").unwrap();
+        check(Reader::at_commit(&file, id).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"working copy differs\n");
+        fs::write(&file, bytes).unwrap();
+    }
+    let utf8 = f.root.join("utf8.txt");
+    let mut working = Reader::open(&utf8).unwrap();
+    assert!(drawn(&mut working, 28, 8).iter().any(|row| row.contains("café")));
+    working.key(Key::Char('e'));
+    assert!(working.editing());
+    working.key(Key::Esc);
+    assert_eq!(fs::read(&utf8).unwrap(), "\u{feff}café\n".as_bytes());
+    let mut committed = Reader::at_commit(&utf8, id).unwrap();
+    assert!(drawn(&mut committed, 28, 8).iter().any(|row| row.contains("café")));
 }
 
 #[test]
@@ -490,7 +556,7 @@ fn replacing_a_binary_file_with_text_does_not_look_like_an_unchanged_file() {
     f.commit("binary file");
     f.write("data.bin", "ordinary text now\n");
     let mut reader = Reader::open(&f.root.join("data.bin")).unwrap();
-    assert_eq!(drawn(&mut reader, 45, 8)[2].trim_start(), "This file is not text.");
+    assert_eq!(drawn(&mut reader, 45, 8)[2].trim_start(), NO_TEXT_DIFF);
 }
 
 #[test]
@@ -1473,7 +1539,10 @@ fn polling_a_working_reader_refreshes_attribute_only_diff_changes() {
     };
     replace("page.txt -diff\n");
     assert!(reader.check());
-    assert_eq!(drawn(&mut reader, 60, 6)[2].trim_start(), NOT_TEXT);
+    assert_eq!(drawn(&mut reader, 60, 6)[2].trim_start(), NO_TEXT_DIFF);
+    reader.key(Key::Char('e'));
+    assert!(!reader.editing());
+    assert_eq!(drawn(&mut reader, 60, 6)[5], " Read-only: no text diff · ? help");
 
     replace("page.txt diff\n");
     assert!(reader.check());
@@ -1493,7 +1562,7 @@ fn polling_a_linked_worktree_reader_checks_shared_info_attributes() {
 
     f.write(".git/info/attributes", "page.txt -diff\n");
     assert!(reader.check());
-    assert_eq!(drawn(&mut reader, 60, 6)[2].trim_start(), NOT_TEXT);
+    assert_eq!(drawn(&mut reader, 60, 6)[2].trim_start(), NO_TEXT_DIFF);
 }
 
 #[test]
@@ -1520,7 +1589,7 @@ fn the_inline_reader_refreshes_configured_attributes_after_a_notification() {
     outline.filesystem_changed();
     assert!(outline.check());
     outline.draw(&mut screen);
-    assert_eq!(screen.text()[2].trim_start(), NOT_TEXT);
+    assert_eq!(screen.text()[2].trim_start(), NO_TEXT_DIFF);
     assert!(!screen.text()[11].contains("Change 1 of 1"));
 }
 

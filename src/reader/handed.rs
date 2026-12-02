@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::content::{self, LIMIT, NOT_FILE, NOT_TEXT};
+use super::content::{self, LIMIT, NOT_FILE};
 use super::disk::ReadOnly;
 use super::working_path::Root;
 use super::{Body, Reader, Source};
@@ -57,7 +57,7 @@ pub fn handed_lines(repo: &Repo, patch: &Patch<'_>, path: &str) -> Result<Vec<Li
         Content::Unreadable => return Err(UNREADABLE),
     };
     let now = match &bytes {
-        Some(bytes) => Now::Text(content::text(bytes).ok_or(NOT_TEXT)?),
+        Some(bytes) => Now::Text(content::text(bytes)?),
         None => Now::Gone,
     };
     let shown = diff::parse(&patch.whole_file_diff(path, now)?);
