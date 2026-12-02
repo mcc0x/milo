@@ -1,11 +1,11 @@
 //! The branch review pane: the files of one comparison, and a reader over each
 //! from its first change.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::notes::{Reading as Noting, Taking};
 use super::queue::{Mark, Progress, Store};
-use super::{Comparison, Place, first_change, letter, project, short};
+use super::{Comparison, Place, first_change, letter, plain, project, short};
 use crate::git::compare::ComparedFiles;
 use crate::git::{PendingFile, Repo};
 use crate::help::{self, HelpRow, Page, heading, key, note};
@@ -37,6 +37,8 @@ pub struct Compare {
     said: Option<String>,
     pub(super) reading: Option<Reading>,
     taking: Taking,
+    /// Milo's state folder, where marks are kept.
+    state: Option<PathBuf>,
     store: std::io::Result<Store>,
     progress: Progress,
     queue_error: Option<String>,
@@ -48,6 +50,21 @@ pub(super) struct Reading {
     pub(super) at: usize,
     reader: Reader,
     first: Result<Place, &'static str>,
+}
+
+/// Says that marks saved for HEAD before reviews were kept by branch are not
+/// shown, because more than one branch could own them. Branches are named only
+/// when every one has a name that is text.
+fn set_aside_note(branches: &[Option<String>]) -> String {
+    let names: Option<Vec<String>> = branches
+        .iter()
+        .map(|branch| branch.as_deref().map(|branch| plain(branch.strip_prefix("refs/heads/").unwrap_or(branch))))
+        .collect();
+    match names.as_deref() {
+        Some([one, two]) => format!("Earlier HEAD marks could belong to {one} or {two}, so they are not shown."),
+        Some(names) => format!("Earlier HEAD marks could belong to {} branches, so they are not shown.", names.len()),
+        None => "Earlier HEAD marks could belong to more than one branch, so they are not shown.".into(),
+    }
 }
 
 /// The file being read, with what notes need of it.
@@ -103,13 +120,16 @@ impl Compare {
             said: None,
             reading: None,
             taking: Taking::new(),
+            state: state.map(Path::to_path_buf),
             store,
             progress: Progress::default(),
             queue_error: None,
             clearing: false,
         };
-        compare.reload_marks();
-        if compare.progress.different_pins(&compare.comparison) {
+        let set_aside = compare.reload_marks();
+        if !set_aside.is_empty() {
+            compare.said = Some(set_aside_note(&set_aside));
+        } else if compare.progress.different_pins(&compare.comparison) {
             compare.said = Some("Comparison differs from saved review. Exact file changes keep their marks.".into());
         }
         if let Some(path) = path {
@@ -159,6 +179,8 @@ impl Compare {
             .and_then(|path| files.files.iter().position(|file| &file.path == path))
             .unwrap_or_else(|| self.cursor.min(files.files.len().saturating_sub(1)));
         self.reading = None;
+        // A tip named by HEAD may now be another branch, and so another review.
+        self.store = Store::new(self.state.as_deref(), &self.repo, &comparison);
         self.comparison = comparison;
         self.files = files;
         self.uncommitted = self.repo.read_uncommitted();
@@ -174,14 +196,22 @@ impl Compare {
         self.said = Some(said);
     }
 
-    fn reload_marks(&mut self) {
-        match self.store.as_ref().map_err(ToString::to_string).and_then(|s| s.load().map_err(|e| e.to_string())) {
-            Ok(progress) => {
-                self.progress = progress;
+    /// Loads this review's marks, and gives the branches that earlier marks for
+    /// HEAD could belong to when they could not be given to one, each none if
+    /// its name is not text.
+    fn reload_marks(&mut self) -> Vec<Option<String>> {
+        let store = self.store.as_ref().map_err(ToString::to_string);
+        match store.and_then(|s| s.load(&self.repo).map_err(|e| e.to_string())) {
+            Ok(loaded) => {
+                self.progress = loaded.progress;
                 self.queue_error = None;
+                loaded.set_aside
             }
             Err(e) => {
-                self.queue_error = Some(format!("Can't load review marks: {e}"));
+                // Marks loaded for another review, or before the failure, are not this review's.
+                self.progress = Progress::default();
+                self.queue_error = Some(format!("Can't load review marks: {}", plain(&e)));
+                Vec::new()
             }
         }
     }
@@ -192,7 +222,7 @@ impl Compare {
             .store
             .as_ref()
             .map_err(ToString::to_string)
-            .and_then(|s| s.review(&self.progress, &self.comparison, file).map_err(|e| e.to_string()))
+            .and_then(|s| s.review(&self.repo, &self.progress, &self.comparison, file).map_err(|e| e.to_string()))
         {
             Ok(progress) => {
                 self.progress = progress;
@@ -208,7 +238,7 @@ impl Compare {
             .store
             .as_ref()
             .map_err(ToString::to_string)
-            .and_then(|s| s.clear(&self.progress).map_err(|e| e.to_string()))
+            .and_then(|s| s.clear(&self.repo, &self.progress).map_err(|e| e.to_string()))
         {
             Ok(progress) => {
                 self.progress = progress;

@@ -356,6 +356,30 @@ pub(super) fn optional_oid(root: &Path, guard: &[String], args: &[&str]) -> Opti
     }
 }
 
+/// The reference a symbolic reference such as HEAD points to, or none when it
+/// points straight at a commit, as a detached HEAD does.
+pub(super) fn symbolic_ref(root: &Path, name: &str) -> Option<Option<String>> {
+    let (status, raw) = capture(command(root, &[], &["symbolic-ref", "--quiet", name]), 4096, None).ok()?;
+    if !status.success() {
+        return (status.code() == Some(1) && raw.is_empty()).then_some(None);
+    }
+    // A branch whose name Milo cannot hold as text is taken as its commit.
+    let Ok(reference) = String::from_utf8(raw) else { return Some(None) };
+    let reference = reference.strip_suffix('\n')?.to_owned();
+    (reference.starts_with("refs/") && !reference.contains('\n')).then_some(Some(reference))
+}
+
+/// The answer of a command that says yes or no by exiting with 0 or 1, as
+/// `merge-base --is-ancestor` does. None if it failed.
+pub(super) fn answer(root: &Path, args: &[&str]) -> Option<bool> {
+    let (status, _) = capture(command(root, &[], args), 4096, None).ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
 /// Runs the one kind of Git command that changes a repository, and gives
 /// Git's own reason when it fails. Only `worktrees::add` calls this, when a
 /// person starts a task: the new checkout is theirs to work in, so it is made

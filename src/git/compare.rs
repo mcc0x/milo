@@ -19,7 +19,8 @@ pub struct Named {
     /// As it was typed.
     pub name: String,
     /// The full name of the branch, tag or remote branch it matched, or that a
-    /// suffix such as `~1` started from, if any.
+    /// suffix such as `~1` started from, if any. For `HEAD` it is the branch
+    /// checked out then, and none when HEAD was detached.
     pub reference: Option<String>,
     /// The commit's full object name.
     pub hash: String,
@@ -127,6 +128,22 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// The part of `name` that names a reference: all of it, unless a suffix such as
+/// `~1`, `^2` or `@{u}` walks on from there. No reference name holds these
+/// characters, so the reference a walk starts from is checked before Git walks
+/// from whichever it would take.
+pub(crate) fn stem(name: &str) -> &str {
+    name.find(['~', '^', ':']).into_iter().chain(name.find("@{")).min().map_or(name, |at| &name[..at])
+}
+
+/// `HEAD` or `@`, or an ancestor reached from it with `~` and `^`: a name that
+/// follows whichever branch is checked out. Reflog and upstream walks such as
+/// `HEAD@{1}` are left to Git as typed.
+pub(crate) fn names_checkout(name: &str) -> bool {
+    let stem = stem(name);
+    matches!(stem, "HEAD" | "@") && name[stem.len()..].bytes().all(|b| matches!(b, b'~' | b'^' | b'0'..=b'9'))
+}
+
 /// A name Milo passes to Git as one revision: not an option, a range or a control.
 fn usable(name: &str) -> bool {
     !name.is_empty()
@@ -142,10 +159,10 @@ impl Repo {
         if !usable(name) {
             return Err(Refusal::Unusable(name.to_owned()));
         }
-        // A suffix such as ~1, ^2 or @{u} walks on from a reference, so the
-        // reference it starts from must be one too, checked before Git walks from
-        // whichever it would take. No reference name holds these characters.
-        let stem = name.find(['~', '^', ':']).into_iter().chain(name.find("@{")).min().map_or(name, |at| &name[..at]);
+        if names_checkout(name) {
+            return self.name_checkout(name);
+        }
+        let stem = stem(name);
         let missing = || Refusal::Missing(name.to_owned());
         let reference = if stem.is_empty() {
             None
@@ -155,6 +172,55 @@ impl Repo {
         };
         let hash = self.resolve(&format!("{name}^{{commit}}")).ok_or(Refusal::Git)?.ok_or_else(missing)?;
         Ok(Named { name: name.to_owned(), reference, hash })
+    }
+
+    /// `HEAD`, or an ancestor of it such as `HEAD~1`, by the branch checked out
+    /// now. The branch is read first and the commit through it, so the two agree
+    /// even if another branch is checked out meanwhile.
+    fn name_checkout(&self, name: &str) -> Result<Named, Refusal> {
+        let branch = match self.checked_out()? {
+            Some(branch) => branch,
+            None => {
+                let hash = self.commit_named(name, &format!("{name}^{{commit}}"))?;
+                // A branch checked out meanwhile would leave its commit filed as a detached one.
+                match self.checked_out()? {
+                    None => return Ok(Named { name: name.to_owned(), reference: None, hash }),
+                    Some(branch) => branch,
+                }
+            }
+        };
+        let hash = self.commit_named(name, &format!("{branch}{}^{{commit}}", &name[stem(name).len()..]))?;
+        Ok(Named { name: name.to_owned(), reference: Some(branch), hash })
+    }
+
+    /// The branch HEAD points to, or none when it is detached.
+    fn checked_out(&self) -> Result<Option<String>, Refusal> {
+        self.require(run::symbolic_ref(&self.root, "HEAD")).ok_or(Refusal::Git)
+    }
+
+    fn commit_named(&self, name: &str, revision: &str) -> Result<String, Refusal> {
+        self.resolve(revision).ok_or(Refusal::Git)?.ok_or_else(|| Refusal::Missing(name.to_owned()))
+    }
+
+    /// Whether `ancestor` is in the history of `commit`. None if Git could not say,
+    /// as for a commit this repository does not have.
+    pub(crate) fn is_ancestor(&self, ancestor: &str, commit: &str) -> Option<bool> {
+        run::answer(&self.root, &["merge-base", "--is-ancestor", ancestor, commit])
+    }
+
+    /// The local branches whose history holds `commit`, each none if its name is
+    /// not text; none for a commit this repository does not have. None if Git
+    /// could not say.
+    pub(crate) fn branches_containing(&self, commit: &str) -> Option<Vec<Option<String>>> {
+        if self.resolve(&format!("{commit}^{{commit}}"))?.is_none() {
+            return Some(Vec::new());
+        }
+        let raw = self.git(&["for-each-ref", "--format=%(refname)", "--contains", commit, "refs/heads/"])?;
+        let lines = raw.strip_suffix(b"\n").unwrap_or(&raw);
+        if lines.is_empty() {
+            return Some(Vec::new());
+        }
+        Some(lines.split(|byte| *byte == b'\n').map(|line| String::from_utf8(line.to_vec()).ok()).collect())
     }
 
     /// The one reference `name` means, if it means one. Where it could mean
