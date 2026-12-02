@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -7,7 +8,7 @@ use super::Comparison;
 use crate::git::compare::{Blob, ComparedFile, Named, stem};
 use crate::git::worktrees::hex;
 use crate::git::{CommitId, Repo};
-use crate::{fs_ops, preferences, sys};
+use crate::{preferences, sys};
 
 #[cfg(test)]
 mod tests;
@@ -169,9 +170,15 @@ impl Owner {
     }
 }
 
+/// Saved reviews. Each review's marks are a file of their own, named after its
+/// key, so marking a file reads and writes only that review. Reviews saved
+/// together in one shared file by earlier versions are moved into files of
+/// their own on first use.
 pub(super) struct Store {
-    path: PathBuf,
+    /// The folder of review files, locked while any of them changes.
+    dir: PathBuf,
     key: Key,
+    record: PathBuf,
     root: PathBuf,
     common: Option<PathBuf>,
 }
@@ -181,49 +188,54 @@ impl Store {
         let root = sys::canonicalize(&repo.root)?;
         let common = repo.common_dir().map(sys::canonicalize).transpose()?;
         let state = state.filter(|path| path.is_absolute()).ok_or_else(|| io::Error::other("no Milo state folder"))?;
-        Ok(Self {
-            path: state.join("branch-review").join("marks"),
-            key: Key {
-                worktree: hex(&preferences::worktree_bytes(&root)),
-                base: Identity::of(&comparison.base),
-                tip: Identity::of(&comparison.tip),
-            },
-            root,
-            common,
-        })
+        let dir = state.join("branch-review");
+        let key = Key {
+            worktree: hex(&preferences::worktree_bytes(&root)),
+            base: Identity::of(&comparison.base),
+            tip: Identity::of(&comparison.tip),
+        };
+        Ok(Self { record: dir.join(key.file_name()), dir, key, root, common })
     }
 
-    /// The review's marks. Marks the earlier format saved for `HEAD` with this
+    /// The review's marks. Marks earlier versions saved for `HEAD` with this
     /// checkout and base are first given to the review that owns them, if one does.
     pub(super) fn load(&self, repo: &Repo) -> io::Result<Loaded> {
         self.check_folder()?;
-        let (mut all, earlier_format) = self.all()?;
+        if fs::symlink_metadata(self.shared()).is_ok() {
+            self.locked(|| Ok(()))?;
+        }
         let earlier = self.earlier();
-        let seen_at = all.get(&earlier).and_then(|progress| Some(progress.pins.as_ref()?[3].clone()));
+        // Set-aside marks that cannot be read stay as they are, and are not this review's.
+        let seen_at = read(&self.dir, &earlier).ok().flatten().and_then(|progress| Some(progress.pins?[3].clone()));
         let owner = seen_at.as_deref().and_then(|commit| Owner::of(repo, commit));
-        let set_aside = match &owner {
-            Some(Owner::Several(branches)) => branches.clone(),
+        let set_aside = match (&owner, seen_at) {
+            (Some(Owner::Several(branches)), _) => branches.clone(),
+            (Some(Owner::One(identity)), Some(commit)) => {
+                let owner = Key { tip: identity.clone(), ..earlier.clone() };
+                self.locked(|| self.adopt(&earlier, &commit, &owner))?;
+                Vec::new()
+            }
             _ => Vec::new(),
         };
-        let progress = match (owner, seen_at) {
-            (Some(Owner::One(identity)), Some(commit)) => self.update(|all| {
-                let Some(progress) = all.get(&earlier) else { return Ok(()) };
-                if progress.pins.as_ref().is_some_and(|pins| pins[3] == commit) {
-                    let progress = all.remove(&earlier).expect("present");
-                    let owner = Key { tip: identity, ..earlier.clone() };
-                    all.entry(owner).or_default().absorb(progress);
-                }
-                Ok(())
-            })?,
-            _ if earlier_format => self.update(|_| Ok(()))?,
-            _ => all.remove(&self.key).unwrap_or_default(),
-        };
-        Ok(Loaded { progress, set_aside })
+        Ok(Loaded { progress: read(&self.dir, &self.key)?.unwrap_or_default(), set_aside })
     }
 
-    /// Where the earlier format kept this checkout's marks for `HEAD` against this base.
+    /// Where earlier versions kept this checkout's marks for `HEAD` against this base.
     fn earlier(&self) -> Key {
         Key { tip: Identity::Typed("HEAD".into()), ..self.key.clone() }
+    }
+
+    /// Gives the marks set aside under `earlier` to `owner`, unless they have
+    /// changed since their owner was found from `commit`.
+    fn adopt(&self, earlier: &Key, commit: &str, owner: &Key) -> io::Result<()> {
+        let Some(progress) = read(&self.dir, earlier)? else { return Ok(()) };
+        if progress.pins.as_ref().is_none_or(|pins| pins[3] != commit) {
+            return Ok(());
+        }
+        let mut owned = read(&self.dir, owner)?.unwrap_or_default();
+        owned.absorb(progress);
+        write(&self.dir, owner, &owned)?;
+        remove(&self.dir, earlier)
     }
 
     pub(super) fn review(
@@ -232,63 +244,66 @@ impl Store {
         comparison: &Comparison,
         file: &ComparedFile,
     ) -> io::Result<Progress> {
-        self.update(|all| {
+        self.locked(|| {
+            let mut progress = read(&self.dir, &self.key)?.unwrap_or_default();
             let change = Change { from: file.from.clone(), old: file.old.clone(), new: file.new.clone() };
-            let progress = all.entry(self.key.clone()).or_default();
             let current = progress.marks.get(&file.path);
             if current != Some(&change) && current != expected.marks.get(&file.path) {
                 return Err(conflict());
             }
             progress.marks.insert(file.path.clone(), change);
             progress.pins = Some(pins(comparison));
-            Ok(())
+            write(&self.dir, &self.key, &progress)?;
+            Ok(progress)
         })
     }
 
     pub(super) fn clear(&self, expected: &Progress) -> io::Result<Progress> {
-        self.update(|all| {
-            if let Some(current) = all.get(&self.key) {
-                if current != expected {
-                    return Err(conflict());
-                }
-                all.remove(&self.key);
+        self.locked(|| {
+            if read(&self.dir, &self.key)?.is_some_and(|current| current != *expected) {
+                return Err(conflict());
             }
-            Ok(())
+            remove(&self.dir, &self.key)?;
+            Ok(Progress::default())
         })
     }
 
-    fn update(&self, edit: impl FnOnce(&mut Reviews) -> io::Result<()>) -> io::Result<Progress> {
+    /// Runs `change` with the folder locked, after moving any shared file's
+    /// reviews into files of their own.
+    fn locked<T>(&self, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         self.check_folder()?;
-        preferences::locked(&self.path, |dir| {
-            let (mut all, _) = self.all()?;
-            edit(&mut all)?;
-            let text = encode(&all);
-            if text.len() as u64 > LIMIT {
-                return Err(io::Error::other("review storage is full; clear unused review marks"));
-            }
-            preferences::replace(dir, &self.path, &text)?;
-            Ok(all.remove(&self.key).unwrap_or_default())
+        preferences::locked(&self.record, |_| {
+            self.move_shared()?;
+            change()
         })
     }
 
-    /// Every saved review, and whether they were saved in the earlier format.
-    fn all(&self) -> io::Result<(Reviews, bool)> {
-        let dir = self.path.parent().expect("marks have a state folder");
-        match fs_ops::open_dir(dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Reviews::new(), false)),
+    /// The file earlier versions kept every review in.
+    fn shared(&self) -> PathBuf {
+        self.dir.join("marks")
+    }
+
+    /// Moves each review of the shared file into a file of its own, taking in
+    /// any marks a review's own file already has first, then keeps the shared
+    /// file under another name. A shared file that cannot be read is left as it is.
+    fn move_shared(&self) -> io::Result<()> {
+        let shared = self.shared();
+        let text = match preferences::read(&shared, LIMIT) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(invalid(&shared)),
             other => other?,
         };
-        match preferences::read(&self.path, LIMIT)? {
-            None => Ok((Reviews::new(), false)),
-            Some(text) => {
-                decode(&text).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid review marks"))
-            }
+        let Some(text) = text else { return Ok(()) };
+        let (reviews, _) = decode(&text).ok_or_else(|| invalid(&shared))?;
+        for (key, progress) in reviews {
+            let mut own = read(&self.dir, &key)?.unwrap_or_default();
+            own.absorb(progress);
+            write(&self.dir, &key, &own)?;
         }
+        fs::rename(&shared, self.dir.join("marks.moved"))
     }
 
     fn check_folder(&self) -> io::Result<()> {
-        let dir = self.path.parent().expect("marks have a state folder");
-        let real = prospective(dir)?;
+        let real = prospective(&self.dir)?;
         let real = preferences::worktree_bytes(&real);
         let inside = |root: &Path| {
             let root = preferences::worktree_bytes(root);
@@ -338,9 +353,9 @@ fn object(blob: Option<&Blob>) -> String {
     blob.map_or_else(|| "-".to_owned(), |b| format!("{:o}:{}", b.mode, b.id))
 }
 
-fn encode(all: &Reviews) -> String {
+fn encode<'a>(reviews: impl IntoIterator<Item = (&'a Key, &'a Progress)>) -> String {
     let mut text = format!("{HEADER}\n");
-    for (key, progress) in all {
+    for (key, progress) in reviews {
         let pins = progress.pins.as_ref().expect("saved review has comparison pins");
         writeln!(
             text,
@@ -464,4 +479,55 @@ fn saved_pins(words: [&str; 5]) -> Option<Pins> {
     let valid = [base_ref, tip_ref].iter().all(|word| *word == "-" || unhex(word).is_some())
         && [base_id, tip_id, merge_base].iter().all(|word| object_id(word));
     valid.then(|| words.map(str::to_owned))
+}
+
+impl Key {
+    /// The name of the review's file: a hash of the key, which the file repeats
+    /// in full so that two keys with one hash are told apart.
+    fn file_name(&self) -> String {
+        let text = format!("{} {} {}", self.worktree, self.base.token(), self.tip.token());
+        let hash = text
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+        format!("review-{hash:016x}")
+    }
+}
+
+/// A review's marks from its own file, if it has one. A file holding another
+/// review is refused rather than replaced.
+fn read(dir: &Path, key: &Key) -> io::Result<Option<Progress>> {
+    let path = dir.join(key.file_name());
+    let text = match preferences::read(&path, LIMIT) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(invalid(&path)),
+        other => other?,
+    };
+    let Some(text) = text else { return Ok(None) };
+    let Some((mut reviews, false)) = decode(&text) else { return Err(invalid(&path)) };
+    match (reviews.remove(key), reviews.is_empty()) {
+        (Some(progress), true) => Ok(Some(progress)),
+        (None, true) => Err(invalid(&path)),
+        _ => Err(io::Error::other(format!("{} holds marks of another comparison", path.display()))),
+    }
+}
+
+fn write(dir: &Path, key: &Key, progress: &Progress) -> io::Result<()> {
+    let text = encode([(key, progress)]);
+    if text.len() as u64 > LIMIT {
+        return Err(io::Error::other("too many review marks for this comparison"));
+    }
+    preferences::replace(dir, &dir.join(key.file_name()), &text)
+}
+
+fn remove(dir: &Path, key: &Key) -> io::Result<()> {
+    match fs::remove_file(dir.join(key.file_name())) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn invalid(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("invalid review marks in {}; move it away to start again", path.display()),
+    )
 }

@@ -319,6 +319,18 @@ fn a_detached_head_is_the_review_of_its_commit() {
     assert_eq!(on_branch.progress().mark(file(&files, "a")), Mark::Reviewed);
 }
 
+/// Every review file, in order of name.
+fn saved_reviews(state: &Path) -> String {
+    let mut names: Vec<_> =
+        fs::read_dir(state.join("branch-review")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    names.sort();
+    names
+        .iter()
+        .filter(|path| path.file_name().unwrap().to_str().unwrap().starts_with("review-"))
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect()
+}
+
 /// A review line of the earlier format, which kept each side as typed.
 fn earlier_review(root: &Path, base: &str, tip: &str, comparison: &Comparison) -> String {
     earlier_review_in(&hex(&preferences::worktree_bytes(&sys::canonicalize(root).unwrap())), base, tip, comparison)
@@ -365,12 +377,14 @@ fn earlier_marks_move_to_the_review_that_owns_them_and_others_are_kept() {
 
     let mut pane = Compare::open_in_state(&f.root, "main", "topic-b", None, Some(&state)).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
-    let saved = fs::read_to_string(&marks).unwrap();
-    assert!(saved.starts_with("milo branch reviews 2\n") && saved.contains("2f676f6e65"), "{saved}");
+    assert!(!marks.exists());
+    assert_eq!(fs::read_to_string(marks.with_file_name("marks.moved")).unwrap(), text);
+    let saved = saved_reviews(&state);
+    assert!(saved.contains(&hex(b"/gone")), "{saved}");
     let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && row_says(&text, "Unread", "b"), "{text}");
-    let saved = fs::read_to_string(&marks).unwrap();
+    let saved = saved_reviews(&state);
     let set_aside: Vec<&str> =
         saved.lines().filter(|line| line.contains(&Identity::Typed(CHECKOUT.into()).token())).collect();
     assert!(matches!(&set_aside[..], [only] if only.contains(&hex(b"/gone"))), "{saved}");
@@ -400,7 +414,7 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     pane.key(Key::Char('C'));
     pane.key(Key::Char('y'));
     let set_aside = Identity::Typed(CHECKOUT.into()).token();
-    assert!(fs::read_to_string(&marks).unwrap().contains(&set_aside));
+    assert!(saved_reviews(&state).contains(&set_aside));
     pane.key(Key::Down);
     pane.key(Key::Char('m'));
     drop(pane);
@@ -413,7 +427,7 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     let text = frame(&mut pane, 100);
     assert!(!text.contains("Earlier HEAD marks"), "{text}");
     assert!(row_says(&text, "Changed again", "a") && row_says(&text, "Reviewed", "b"), "{text}");
-    assert!(!fs::read_to_string(&marks).unwrap().contains(&set_aside));
+    assert!(!saved_reviews(&state).contains(&set_aside));
 }
 
 #[test]
@@ -452,6 +466,80 @@ fn invalid_earlier_marks_are_refused_and_left_alone() {
     pane.key(Key::Char('m'));
     assert!(frame(&mut pane, 80).contains("Couldn't mark reviewed"));
     assert_eq!(fs::read_to_string(&marks).unwrap(), broken);
+}
+
+#[test]
+fn marking_reads_and_writes_only_the_reviews_own_file() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (other, comparison_b, files_b) = store(&f.root, &state, "main", "topic-b");
+    other.review(&other.progress(), &comparison_b, file(&files_b, "a")).unwrap();
+    let dir = state.join("branch-review");
+    // Neither file is a review this checkout has; reading either would fail.
+    fs::write(dir.join("review-0000000000000000"), "not a review\n").unwrap();
+    fs::write(dir.join("review-ffffffffffffffff"), "x".repeat(usize::try_from(LIMIT).unwrap() + 1)).unwrap();
+    let untouched = |path: &Path| (fs::read(path).unwrap(), fs::metadata(path).unwrap().modified().unwrap());
+    let before: Vec<_> = ["review-0000000000000000", "review-ffffffffffffffff"]
+        .iter()
+        .map(|name| dir.join(name))
+        .chain([other.record.clone()])
+        .map(|path| untouched(&path))
+        .collect();
+
+    let (active, comparison, files) = store(&f.root, &state, "main", CHECKOUT);
+    let mut progress = active.progress();
+    for path in ["a", "b"] {
+        progress = active.review(&progress, &comparison, file(&files, path)).unwrap();
+    }
+    assert_eq!(active.progress(), progress);
+    assert!(!active.clear(&progress).unwrap().has_marks());
+    assert!(!active.record.exists());
+    let after: Vec<_> = ["review-0000000000000000", "review-ffffffffffffffff"]
+        .iter()
+        .map(|name| dir.join(name))
+        .chain([other.record.clone()])
+        .map(|path| untouched(&path))
+        .collect();
+    assert_eq!(before, after);
+    assert_eq!(other.progress().mark(file(&files_b, "a")), Mark::Reviewed);
+}
+
+#[test]
+fn panes_marking_at_once_keep_every_mark_of_every_review() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let stores: Vec<_> = ["topic-a", "topic-b"].map(|tip| store(&f.root, &state, "main", tip)).into();
+    std::thread::scope(|scope| {
+        for (saved, comparison, files) in &stores {
+            for path in ["a", "b"] {
+                let Some(file) = files.iter().find(|file| file.path == path) else { continue };
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        saved.review(&Progress::default(), comparison, file).unwrap();
+                    }
+                });
+            }
+        }
+    });
+    for (saved, _, files) in &stores {
+        let progress = saved.progress();
+        assert!(files.iter().all(|file| progress.mark(file) == Mark::Reviewed), "{progress:?}");
+    }
+}
+
+#[test]
+fn a_file_holding_another_review_is_refused_and_kept() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (other, comparison_b, files_b) = store(&f.root, &state, "main", "topic-b");
+    other.review(&other.progress(), &comparison_b, file(&files_b, "a")).unwrap();
+    let (active, comparison, files) = store(&f.root, &state, "main", CHECKOUT);
+    fs::copy(&other.record, &active.record).unwrap();
+    let error = active.loaded().err().unwrap().to_string();
+    assert!(error.contains("holds marks of another comparison"), "{error}");
+    assert!(active.review(&Progress::default(), &comparison, file(&files, "b")).is_err());
+    assert!(active.clear(&Progress::default()).is_err());
+    assert_eq!(fs::read(&active.record).unwrap(), fs::read(&other.record).unwrap());
 }
 
 #[test]
@@ -517,16 +605,16 @@ fn invalid_or_full_state_is_not_replaced_and_no_checkout_state_is_written() {
     let (saved, comp, files) = store(&f.root, &state, "main", CHECKOUT);
     let mark = file(&files, "a");
     let progress = saved.review(&saved.progress(), &comp, mark).unwrap();
-    let good = fs::read(&saved.path).unwrap();
+    let good = fs::read(&saved.record).unwrap();
     let mut huge = mark.clone();
     huge.path = "x".repeat(usize::try_from(LIMIT / 2).unwrap());
     assert!(saved.review(&progress, &comp, &huge).is_err());
-    assert_eq!(fs::read(&saved.path).unwrap(), good);
-    fs::write(&saved.path, "unknown review format").unwrap();
+    assert_eq!(fs::read(&saved.record).unwrap(), good);
+    fs::write(&saved.record, "unknown review format").unwrap();
     assert!(saved.loaded().is_err());
     assert!(saved.review(&progress, &comp, mark).is_err());
     assert!(saved.clear(&progress).is_err());
-    assert_eq!(fs::read_to_string(&saved.path).unwrap(), "unknown review format");
+    assert_eq!(fs::read_to_string(&saved.record).unwrap(), "unknown review format");
 
     let checkout = f.root.join("state");
     let (saved, _, _) = store(&f.root, &checkout, "main", CHECKOUT);

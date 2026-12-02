@@ -203,7 +203,7 @@ impl Compare {
                 loaded.set_aside
             }
             Err(e) => {
-                self.queue_error = Some(format!("Can't load review marks: {e}"));
+                self.queue_error = Some(format!("Can't load review marks: {}", plain(&e)));
                 Vec::new()
             }
         }
