@@ -1334,9 +1334,10 @@ fn panning_a_narrow_reader_does_not_skip_text_or_a_wide_character() {
     let f = Fixture::folder();
     f.write("page.txt", "abc界defghijk\n");
     let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
-    assert!(drawn(&mut reader, 10, 3)[1].ends_with("abc"));
+    assert!(drawn(&mut reader, 10, 3)[1].ends_with("abc ›"));
 
-    for (key, expected) in [(Key::Right, "界de"), (Key::Right, "efgh"), (Key::Right, "hijk"), (Key::Left, "efgh")] {
+    for (key, expected) in [(Key::Right, "界de›"), (Key::Right, "efgh›"), (Key::Right, "hijk"), (Key::Left, "efgh›")]
+    {
         assert!(matches!(reader.key(key), After::Stay));
         let rows = drawn(&mut reader, 10, 3);
         assert!(rows[1].ends_with(expected), "{rows:?}");
@@ -1348,7 +1349,7 @@ fn panning_left_after_batched_right_repeats_moves_from_the_right_edge() {
     let f = Fixture::folder();
     f.write("page.txt", "0123456789abcdefghijklmnopqrstuvwxyz");
     let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
-    assert!(drawn(&mut reader, 20, 3)[1].ends_with("0123456789abcd"));
+    assert!(drawn(&mut reader, 20, 3)[1].ends_with("0123456789abcd›"));
     for _ in 0..3 {
         assert!(matches!(reader.key(Key::Right), After::Stay));
     }
@@ -1358,7 +1359,7 @@ fn panning_left_after_batched_right_repeats_moves_from_the_right_edge() {
         assert!(matches!(reader.key(Key::Right), After::Ignored));
     }
     assert!(matches!(reader.key(Key::Left), After::Stay));
-    assert!(drawn(&mut reader, 20, 3)[1].ends_with("efghijklmnopqr"));
+    assert!(drawn(&mut reader, 20, 3)[1].ends_with("efghijklmnopqr›"));
 }
 
 #[cfg(unix)]
@@ -2408,4 +2409,58 @@ fn a_markdown_revision_and_a_handed_patch_do_not_follow_the_working_file() {
         );
         assert!(reader.next_frame().is_none());
     }
+}
+
+#[test]
+fn clipped_source_lines_show_a_cue_until_their_last_column_is_reached() {
+    let f = Fixture::new();
+    let long = format!("{:30}界{:8}\tend-of-long", "wide", "");
+    f.write("page.txt", &format!("short\n{long}\nshort\n"));
+    f.commit("before");
+    let path = f.root.join("page.txt");
+    let mut repo = Repo::open(&f.root).unwrap();
+    repo.read();
+    let history = repo.history(1).unwrap();
+    let old = CommitId::parse(&history[0].hash).unwrap();
+    f.write("page.txt", &format!("short\n{long}\nshort\nchanged\n"));
+    let cue = |rows: &[String], row: usize| rows[row].ends_with('›');
+
+    for (mut reader, name) in
+        [(Reader::open(&path).unwrap(), "working"), (Reader::at_commit(&path, old).unwrap(), "committed")]
+    {
+        let w = 24;
+        let mut seen_end = false;
+        for step in 0..40 {
+            let rows = drawn(&mut reader, w, 8);
+            assert!(!cue(&rows, 1) && !cue(&rows, 3), "{name} {step}: {rows:?}");
+            let more = cue(&rows, 2);
+            assert_eq!(more, reader.pan < reader.pan_limit, "{name} {step}: pan {} {rows:?}", reader.pan);
+            assert_eq!(
+                !more,
+                rows[2].ends_with("end-of-long") || rows[2].contains("end-of-long"),
+                "{name} {step}: {rows:?}"
+            );
+            seen_end |= !more;
+            reader.key(Key::Right);
+        }
+        assert!(seen_end, "{name} reached the end of the line");
+        reader.key(Key::Char('/'));
+        reader.paste(Some("end-of"));
+        reader.key(Key::Enter);
+        let rows = drawn(&mut reader, w, 8);
+        assert!(rows.iter().any(|row| row.contains("end")), "{name}: {rows:?}");
+        reader.key(Key::Esc);
+        assert!(drawn(&mut reader, 400, 8).iter().all(|row| !row.ends_with('›')), "{name} no overflow");
+    }
+}
+
+#[test]
+fn the_overflow_cue_goes_when_a_wide_character_pan_shows_the_last_column() {
+    let f = Fixture::folder();
+    f.write("page.txt", "ab界cdef\n");
+    let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
+    assert!(drawn(&mut reader, 10, 3)[1].ends_with('›'));
+    reader.key(Key::Right);
+    let rows = drawn(&mut reader, 10, 3);
+    assert!(rows[1].ends_with("cdef"), "{rows:?}");
 }
