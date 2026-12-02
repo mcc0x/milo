@@ -6,6 +6,8 @@ milo writes to the project it displays only when you save a file you edited in i
 
 ## Using milo
 
+The guides follow the main branch. The v0.1.10 downloads do not include branch comparison or the newer Reader navigation; check the installed binary’s help before using a main-branch command.
+
 - [Full documentation](https://usemilo.net/llms-full.txt): The guides and agent instructions in one text file.
 - [README](https://github.com/mcc0x/milo/blob/main/README.md): Install milo, open a local pane and see what Rex adds.
 - [v0.1.10 release notes and downloads](https://github.com/mcc0x/milo/releases/tag/v0.1.10): Standalone Linux and Windows packages alongside the macOS release.
@@ -19,7 +21,11 @@ milo writes to the project it displays only when you save a file you edited in i
 - [Keys and marks](https://github.com/mcc0x/milo/blob/main/docs/keys.md): Keyboard shortcuts and what the panes show.
 - [Usage limits](https://github.com/mcc0x/milo/blob/main/docs/usage.md): Provider quotas and activity, plus optional local CPU or memory indicators in the Mac menu bar and its opt-in list of Rex panes that wait for you, with `milo menubar attention`.
 - [Discord presence](https://github.com/mcc0x/milo/blob/main/docs/presence.md): The optional, off-by-default Discord Rich Presence for Rex: what becomes public, the opt-in session and project names, Milo's Discord application or your own, `milo presence`, and its limits.
-- [Using the panes](https://github.com/mcc0x/milo/blob/main/docs/panes.md): Outline search, History, floating Reader tabs, opening a file named in a Rex pane's output at its line, opening a document in its Mac app or revealing it in Finder, media and Markdown viewing, patch review, and editing working files.
+- [Using the panes](https://github.com/mcc0x/milo/blob/main/docs/panes.md): Outline and History, Reader Find and go-to-line, text diagnostics, floating tabs, media, Markdown sections, and editing working text.
+- [Review a branch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch): Compare the merge base to the tip, track reviewed files per branch and worktree, and copy notes anchored to the pinned commits.
+- [Compare exact snapshots](https://github.com/mcc0x/milo/blob/main/docs/panes.md#comparing-two-exact-snapshots): Compare old and new tips directly after a rewrite, without review marks or notes.
+- [Review a handed-over patch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-an-agents-edits): Read the edits an agent recorded, and distinguish current patch-note locations from historical ones.
+- [Troubleshoot setup](https://github.com/mcc0x/milo/blob/main/docs/setup.md#troubleshooting): Recover a Rex sidebar, check managed actions, and resolve Linux receipt verification failures without bypassing the receipt.
 
 ## Developing milo
 

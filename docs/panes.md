@@ -1,5 +1,7 @@
 # Using the panes
 
+This guide follows the main branch. Branch comparison (`milo compare`), Reader Find, go-to-line and Markdown sections are newer than the [v0.1.10 downloads](https://github.com/mcc0x/milo/releases/tag/v0.1.10). Check the installed binary’s `--help` and the pane’s `?` for available commands and keys.
+
 Use a UTF-8, xterm-compatible terminal that supports cursor positioning and an alternate screen, or Windows Terminal on native Windows. Both input and output must be terminals. Hardware VTs and the Linux text console are not supported; a non-`dumb` `TERM` alone does not establish compatibility. With redirected output, `TERM=dumb` or `TERM=linux`, use `milo doctor`, `milo COMMAND --help` or another text command instead. Standalone panes do not need Rex or a particular shell.
 
 Outline and History start in the current directory unless you give them a path. Inside a Git repository they use its root, even when you start in a subfolder. In a plain folder, Outline shows just the files and History says it is not a Git project. To outline a directory named like a command, give its path explicitly: `milo ./history`.
@@ -42,7 +44,7 @@ Press `/` and type part of a filename or path to find it without opening each fo
 
 History counts commits to push against the branch's tracked remote branch. `no branch tracked` means there is no tracked branch, not that all commits have been pushed. Milo can still use the remote's default branch to mark commits for comparison. `no remote` means the project has no remote configured.
 
-Expand a commit to see its seven-character ID beside the file count. Narrow panes keep that space for the subject instead.
+Expand a commit to see its seven-character ID beside the file count. Narrow panes keep that space for the subject instead. Press `c` on a commit or one of its files to copy the full commit ID. If clipboard copying is unavailable, the panel shows the ID to select manually.
 
 History lists the latest 300 commits. If there are older ones, `G` takes you to the oldest displayed commit, with `Older commits not shown.` underneath when there is room. A subject longer than 4,096 bytes is cut there and ends with `…`.
 
@@ -54,11 +56,19 @@ A shallow clone has only part of the project's history. If you expand a commit w
 
 ## Reviewing a branch
 
-`milo compare BASE` reviews the checkout's branch against `BASE`: what the branch has that the base does not, as one change from their merge base. Name any other tip after the base, as in `milo compare main topic`. Both are local names: a branch, a tag, a remote branch such as `origin/main`, or a commit ID. Milo does not fetch, check out or write anything.
+`milo compare BASE` reviews the checked-out tip against `BASE`: it shows the net change from their merge base to `HEAD`, without counting base-only changes since they diverged. Name a different tip after the base to review it without switching branches:
+
+```sh
+milo compare main topic
+milo compare main topic --print
+milo compare main topic --first src/lib.rs
+```
+
+Both endpoints are local names: a branch, a tag, a remote-tracking ref such as `origin/main`, or a commit ID. Milo does not fetch, switch branches or write to the checkout. Review marks are stored separately in Milo’s local state.
 
 The names are resolved once, when the review opens, and the top of the pane names the three commits it is pinned to: the tip, the merge base and the base. Everything after that is read from those commits, so a branch that moves while you read changes nothing on screen. Press `r` to resolve the names again; the hint row says whether the base or the tip moved. If they can no longer be compared, the last comparison stays.
 
-Uncommitted work is never part of the comparison. It is listed apart, under **Not compared: uncommitted in this checkout**, so you can tell exactly what is in the branch. A file you are still editing is read as the tip has it.
+Uncommitted work is never part of the comparison. Staged, unstaged and untracked changes from the current checkout are listed apart, under **Not compared: uncommitted in this checkout**, even if you name another tip. A file you are still editing is read as the tip has it. The separate list does not count outgoing commits or diff against your upstream.
 
 Milo refuses, and says why, rather than compare something you did not ask for:
 
@@ -70,15 +80,35 @@ Milo refuses, and says why, rather than compare something you did not ask for:
 
 A tip that is already part of the base says `Nothing to review`.
 
+### Keep your place in a review
+
+Use these keys in the **file list**. Reading a file does not mark it.
+
+| Key | Action |
+| --- | --- |
+| `m` | Mark the selected file reviewed. |
+| `n` | Open the next unread or changed-again file, wrapping at the end. In the file reader, `n` instead moves between changed blocks. |
+| `C` | Ask to clear this review’s marks. Press `y` to clear or `Esc` to keep them. |
+
+Milo saves marks per worktree and resolved base and tip identities, not per spelling. With `topic` checked out, `milo compare main` and `milo compare main topic` share marks. Switching to another branch gets a different queue even if both branches point to the same commit. A raw commit ID or detached `HEAD` identifies a commit rather than a branch.
+
+Refresh with `r` or reopen the review after the branch moves. A mark remains **Reviewed** if the file’s change is identical (paths, blobs and modes). A previously marked file with a different change is **Changed again**; one with no mark is **Unread**. In a narrow list these appear as `*`, `!` and `.` respectively. Milo brings forward earlier marks stored under `HEAD` when it can identify the branch that owns them. If several branches could own them, it leaves them aside and says so rather than mixing them into your current queue.
+
+### Give feedback on a pinned branch
+
+While reading a file, press `i`, choose a line or press `v` to select a range, then press `Enter` to write. Press `p` from the reader or list to preview and copy notes; the [patch note controls](#notes-on-the-patchs-lines) also apply here. Notes live only in this open review. They are copied, not sent or saved with the queue.
+
+A branch note quotes the original lines and includes the full IDs of the pinned tip, merge base and base. New-side lines name the path and line at the tip; removed lines name the old path and line at the merge base, including the old path of a renamed file. After `r` changes the pinned comparison, the note stays copyable with its original locations and stops marking the new lines. A surviving review mark does not re-anchor a note. Unlike a [patch note’s historical location](#notes-on-the-patchs-lines), a branch note points to committed snapshots, not to a formerly matching line in the working file.
+
 ### Reading from the first change
 
-Enter opens the selected file at the tip, with what changed since the merge base marked, and starts at its first change, as the reader always does. The bar under it says where that change is and in which revision:
+Enter opens the selected file’s comparison and starts at its first changed block. The bar under it says where that change is and in which revision:
 
-- `first change line 42 at the tip` when the change adds or replaces lines;
-- `first change removed at line 17 of the merge base` when it only removes lines, which exist only in the older revision;
+- `first change line 42 at the tip` when that block adds or replaces lines;
+- `first change removed at line 17 of the merge base` when that block only removes lines, which exist only in the older revision;
 - why there is no line, for a file that moved without a changed line, changed only its mode, is not text or is a submodule.
 
-`[` and `]` move to the previous and next file, each from its first change; `q` goes back to the list. `milo compare BASE --open FILE` starts at one file. Opening a file anywhere else in Milo is unchanged.
+`[` and `]` move to the previous and next file, each from its first change; `q` goes back to the list. Add `--open FILE` to either comparison form to start at one file.
 
 ### Without a pane
 
@@ -92,20 +122,48 @@ line    42
 at      src/lib.rs:42
 ```
 
-`side` is `merge base` when lines were only removed, and `commit` names that revision. A file with no such line prints `none` and the reason. Never look the line up in the checkout: its line 42 may be different text.
+`side` is `merge base` when the first changed block only removes lines, and `commit` names that revision. A file with no such line prints `none` and the reason. Never look the line up in the checkout: its line 42 may be different text.
 
-Git 2.40 and later reads attributes such as `-diff` from the tip. Older Git reads them from the checkout, so an uncommitted `.gitattributes` can still decide whether a file of the comparison counts as text.
+In branch review, Git 2.40 and later reads tree attributes such as `-diff` from the tip. Older Git reads them from the checkout, so an uncommitted `.gitattributes` can still affect whether a file counts as text.
+
+## Comparing two exact snapshots
+
+Use `--between` after a rebase or force-push to see what changed between the old and new tips, not what either branch changed since a common ancestor. For example, keep a local name for the old tip and compare it to the updated branch:
+
+```sh
+milo compare --between before-rewrite topic
+milo compare --between before-rewrite topic --print
+milo compare --between before-rewrite topic --first src/lib.rs
+milo compare --between before-rewrite topic --open src/lib.rs
+```
+
+Supply both names in old-to-new order. They must resolve locally and unambiguously, but the commits need not share history. Milo compares the two trees directly, ignoring Git replacement refs. The two commits stay pinned until you press `r` in the list; uncommitted files are listed apart as in branch review. Identical trees produce no changed files even if the commit IDs differ.
+
+The file list and first-change navigation work as in branch review. `--print` shows the full old and new commit IDs instead of three branch-review IDs. For `--first`, read the line from the reported commit and path: `side new` names the new endpoint and `side old` a removed line in the old endpoint. **Exact comparison has no review queue or line notes**: it neither loads nor changes branch marks, and `i` and `p` do not open notes.
 
 ## Reading files
 
 Open a file from the outline or history with `Enter` or a double-click. Inside Rex it opens in a floating reader, and the next file you open from that pane becomes a [tab](#tabs-in-the-floating-reader) of the same reader. Any shell you split beside the reader stays open. Outside Rex the reader takes over the pane; `q` brings you back.
 History catches up with repository changes when you return from a file, keeping that file selected if it is still in the timeline.
 
+### Find text or go to a source line
+
+- Press `/`, type literal, case-sensitive text and press `Enter`. While Find is open, `n` and `N` move between matches and wrap at the end. Press `Enter` again to keep the match in view, `/` to change the query, or `Esc` to cancel. Once Find closes, `n` and `N` go back to navigating changes.
+- Press `:`, type a source line number (starting at 1) and press `Enter`. The Reader moves within the current tab; `Esc` cancels the prompt. A number past the end goes to the last line and reports **Past the end**. From the shell, use `milo view FILE --line LINE`, optionally with `--commit ID` for a committed version.
+
+Both commands use the working file or displayed snapshot’s source lines, not removed diff lines. They aren’t available in a patch handed to `milo review`, in the compact diff (`c` to return to full source), or in the editor or a media preview. Switch rendered Markdown to source with `m` first. In source, a `›` at the right edge means the line continues past the visible columns. Pan right with the arrow key or `l`; the cue disappears when the end fits.
+
+### When Reader cannot show text
+
+If a file cannot be shown as source, Reader reports the reason it can establish. A leading UTF-16 or UTF-32 byte-order mark is identified by byte order; NUL bytes and invalid UTF-8 have separate messages. For an unsupported encoding, open the file in a tool that can read it, or convert a copy to UTF-8. A binary diff may instead report **No text diff available**. Reader does not transcode the file or fall back to the working copy when you asked for a committed version. [Supported working-file media](#reading-pictures-video-and-markdown) have their own preview and diagnostics.
+
 ### File actions
 
 Press **a** in the Outline tree or while reading a working file. In Find, press **Ctrl-T** instead: letters still go into the query. **Ctrl-A** and clicking **Actions** work in all three views. The menu names its target. Choose a row with the arrows and `Enter`, click the choice, or press `Esc` to go back. `Enter` in the tree and Find still opens Milo's Reader. Open and Reveal keep their [Mac shortcuts](#opening-a-file-outside-milo-on-a-mac).
 
 **Preview with tkmp** is an explicit alternative for a working Markdown file. In Rex, it opens a split beside the shell; preview another file in the same tab to replace Milo's preview, not your shell or Reader. Milo does not send a commit, a diff or an editor draft to tkmp. Outside Rex, keep reading in Milo. `milo doctor` reports whether it can find the optional executable without running it. Nothing to enable, install or configure in Milo.
+
+**Copy Relative Path** copies a working file’s path within the project, not its contents. The panel shows the path for manual selection if the terminal does not support clipboard copying.
 
 In Peek Outline, the preview goes beside the shell even when another pane opened Peek. Dismissing Peek still returns focus to the pane that opened it. If an older saved Rex layout does not identify the shell, save the layout again in Milo setup before previewing from Peek.
 
@@ -330,7 +388,7 @@ Keep the overflow behaviour the loop had.
 Say which rounding: half-up.
 ```
 
-A note quotes its lines as the review showed them when you wrote it, at most the first twelve. If the file changes and you press `r`, the note keeps what it quoted and its numbers; it is not moved to wherever those lines are now, and it loses its `•` if the lines are no longer where they were.
+A note quotes its lines as the review showed them when you wrote it, at most the first twelve. If you press `r` and the excerpt no longer matches at its original location, the note loses its `•`, the list labels it **Historical**, and the preview and copied text say `Historical location: no match on the last read.` It keeps its quoted text and line numbers rather than moving to a new location. If a later read restores the match there, the historical label clears.
 
 **Notes are copied, never sent.** A copy asks your terminal to put the text on your clipboard (the OSC 52 sequence), which travels through the terminal and so is meant to reach your own machine when Milo runs on another host. You paste it to the agent yourself. Milo does not type into a pane, press Return for you, or deliver to an agent: `--from`, the focused pane and a session's name do not prove who should receive a note, and typing into a terminal would join whatever is already written at its prompt. [What was checked for each harness](evidence/review-notes/README.md) says why none of them is sent to directly.
 
@@ -503,6 +561,8 @@ Limits on bytes, pixels and output apply before or during decoding. The macOS he
 **Markdown.** Headings, paragraphs, lists, quotes, emphasis and code render in the pane's own text styles. Links show text; embedded images show their labels, not fetched pixels. No HTML, scripts, URLs or file references are executed or loaded. `m` switches back and forth without losing the source diff. `e` opens the ordinary source editor; only an explicit save writes. Large previews stop at a labeled limit (512 KiB of text, 20,000 source lines or 32,000 wrapped rows); the source Reader keeps its own limits.
 
 When another program saves or replaces the working file, the preview refreshes in place. An exclamation mark (`!`) identifies new or edited blocks for three seconds. These marks compare the last two previews, not the file against Git. If text moves above you, Milo keeps the passage you're reading in view when it can. Press `G` to follow the end instead. Scrolling (including the wheel), switching to source, or entering the editor stops following. `End` jumps to the bottom without following. A save on disk never replaces an open draft.
+
+Press `s` in rendered Markdown to open **Jump to section**. Choose a heading with the arrows and press `Enter` to jump there and stop following the end. Press `Esc` to close the list without jumping.
 
 ### Representative open times
 

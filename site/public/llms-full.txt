@@ -35,6 +35,8 @@ The installers verify the binary against a pinned SHA-256 checksum. The same ste
 
 Linux and Windows are released for standalone use. The Rex column below describes what Milo adds in a supported Rex session, not new Rex support on Linux or Windows. The menu bar app and Finder actions are macOS-only. See [Reader media support](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reading-pictures-video-and-markdown) and the [local browser fallback](https://github.com/mcc0x/milo/blob/main/docs/setup.md#browser-editor) for platform differences.
 
+The workflow guides below follow the main branch. The v0.1.10 downloads don’t include branch comparison or the newer Reader navigation keys. Run `milo --help` and press `?` in a pane to see what your installed build supports.
+
 From a shell in your project, run `milo` to pick a local pane, or `milo outline` to go straight to the file tree. Press `Enter` on a file to read it, `e` to edit working text, `Ctrl-S` to save, and `q` while reading to go back. No Rex installation, browser, account or setup is needed. In Rex, use `milo setup` if you want the panes arranged beside your shell.
 
 ## Workspace settings
@@ -99,6 +101,12 @@ Press `e` to edit a working text file where you are reading it. The edit is a dr
 
 To review an agent’s edits without mixing in your own uncommitted work, have it hand you its recorded patch and run `milo review PATCH`. In Rex, `--float` opens that [read-only review](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-an-agents-edits) over the current tab. Milo checks that the patch still fits, not who wrote it. Press `i` to [write notes on its lines](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines) and copy them, one now or all together, to paste back to the agent.
 
+On main, press `/` to find literal text in source, `:` to go to a line in the current tab, or `s` to jump to a section in rendered Markdown. See [Reader navigation](https://github.com/mcc0x/milo/blob/main/docs/panes.md#find-text-or-go-to-a-source-line) and [file diagnostics](https://github.com/mcc0x/milo/blob/main/docs/panes.md#when-reader-cannot-show-text).
+
+## Review a branch
+
+With a build from main, run `milo compare main topic` to [review what a branch changed from its merge base](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch), without mixing in uncommitted work. Open a file at its first change, mark it reviewed, and copy feedback tied to the pinned commits. After a rewrite, use `milo compare --between OLD NEW` to [compare the two tips directly](https://github.com/mcc0x/milo/blob/main/docs/panes.md#comparing-two-exact-snapshots), without a queue or notes.
+
 ## Agent tasks
 
 In Rex, start a coding agent on a task without leaving your pane. `milo task new --branch fix/login --base origin/main --agent claude --prompt "Fix the login redirect"` adds a Git worktree for the branch and opens Claude Code, Codex, oh-my-pi or OpenCode there, in a new Rex session that starts in the background with the agent's full interactive screen. **Milo: New Agent Task…** in the command palette asks the same questions. Milo starts only the agent you name, never switches your checkout, and never pushes, merges or cleans up. See [starting an agent task](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
@@ -110,9 +118,10 @@ In Rex, start a coding agent on a task without leaving your pane. `milo task new
 | `milo` (Home) | Choose Outline, History, Usage or settings. No first-run guide on this path. Quit a pane to return to Home. | The existing settings and maintenance Home, with a first-run guide. |
 | `milo outline [DIR]` or `milo DIR` | Browse and search a plain folder or Git worktree; open a file in place. | Managed sidebar, floating reader tabs, optional shell-following and temporary outline peek. |
 | `milo history [DIR]` | Browse Git commits, expand a commit and read its file at that revision in place. | Managed sidebar and floating reader tabs. |
-| `milo view FILE` / `--edit` / `--line LINE` / `--commit ID` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to either to mark a source line. Edit and save working text files explicitly. | [Open a file named in a pane's output](https://github.com/mcc0x/milo/blob/main/docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
+| `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to mark a source line; using it with `--commit` is newer than v0.1.10. Edit and save working text files explicitly. | [Open a file named in a pane's output](https://github.com/mcc0x/milo/blob/main/docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
 | `milo review PATCH [--from NAME]` | Read a handed-over patch in place. | `--float` can open the review from a non-interactive caller in a Rex pane. |
-| `milo compare BASE [TIP]` / `--print` / `--first FILE` | [Review a branch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) from its merge base with `BASE`, pinned to those commits, with uncommitted work listed apart. Read each file from its first change, or print where it is. | Runs in any Rex pane. |
+| `milo compare BASE [TIP]` (main) | [Review a branch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) from the merge base. Mark reviewed files and copy notes tied to the pinned commits. | Runs in any Rex pane. |
+| `milo compare --between OLD NEW` (main) | [Compare exact commits](https://github.com/mcc0x/milo/blob/main/docs/panes.md#comparing-two-exact-snapshots), without marks or notes. Both forms support `--print`, `--first FILE` and `--open FILE`. | Runs in any Rex pane. |
 | `milo tabs [--last]` | Preview and reopen the tabs the reader last had open in this worktree, or a set of tabs you saved under a name. | **Milo: Reopen Last Reader Tabs…** and **Milo: Open a Reader Tab Set…** open the same lists in a floating pane. |
 | `milo usage` / `usage --menu-stream` | Show available local figures in a pane, or emit a stream for the menu app. No provider sign-in required. | Optional compact Usage rail. |
 | `milo setup` | Terminal settings, including icon, Git mark and usage choices. The explicit command offers a skippable first-run guide. | Try, save, repair or remove managed layouts. |
@@ -146,6 +155,8 @@ Source: https://github.com/mcc0x/milo/blob/main/docs/setup.md
 ## Install
 
 Use the [v0.1.10 release](https://github.com/mcc0x/milo/releases/tag/v0.1.10) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.1.10/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
+
+The platform downloads below are pinned. The [workflow guide on main](https://github.com/mcc0x/milo/blob/main/docs/panes.md) describes source builds and may show commands or keys that the downloads don’t have.
 
 ### macOS
 
@@ -221,6 +232,8 @@ On macOS and Linux, the source installer builds the checkout containing the scri
 From the directory you want to browse, run `milo outline`, `milo history` or `milo usage`. Use `milo view FILE --edit` for a working text file. Or run `milo`, choose a pane with the arrow keys and `Enter`, and return to the picker with `q` after closing the reader. Standalone Home does not record a welcome choice or install anything.
 
 Choose **Terminal settings** for local preferences; you do not need to arrange a layout to save them. To use the browser editor without launching anything externally, run `milo web --no-open` and open its private link yourself. Install Git if you want Git history and change marks; Outline can browse ordinary folders without it. See the [command and feature matrix](https://github.com/mcc0x/milo/blob/main/README.md#what-works-in-each-terminal).
+
+On main, [branch review and exact comparison](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) also run without Rex. Use `milo compare --help` to check whether your installed build includes them.
 
 ## Anonymous usage counts
 
@@ -334,13 +347,15 @@ The agent must be installed: its program is looked for by that name on your shel
 
 The agent runs with the environment of a new shell tab: your login shell's, with its interactive startup files read. An agent that starts and then exits within a moment is reported as a failure, and its session stays open so that you can read why.
 
+**If you interrupt a launch.** On main, Milo reports a worktree it already created without removing it. If interrupted while Git is still adding it, check `git worktree list`. If interrupted while waiting for Rex, check whether the session exists before retrying; Milo may not know whether Rex created it.
+
 **From the command palette.** **Milo: New Agent Task…** asks the same questions in Rex's own prompts and then runs the same `milo task new`. It uses the project of the shell you run it from. It lists the agents installed on that host and skips the question when only one is; it offers the project's worktrees and **New worktree…**, which asks for a branch and where it starts; then it asks for the task. Closing any question ends the action with nothing created. From `rex do` or a key binding, pass any of `agent`, `worktree`, `branch`, `base` and `prompt` to skip that question: `rex do milo_new_agent_task agent=codex branch=fix/typo base=main prompt="Fix the typo in the README"`. The action answers with the worktree and the session ID. Rex starts actions with a short system search path, so here the agents are looked for on the path your login shell sets up, including what `~/.zshrc` or its like adds.
 
 **On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`.
 
 ## Browser editor
 
-Run `milo web` from the project you want to configure, or choose **Open browser settings** from Milo Home. Milo opens the editor through a short-lived private file so it doesn’t pass the session key to the launcher. On Linux, Firefox from Snap can’t read `/tmp`, so Milo puts the file in that snap’s private runtime directory on your user’s tmpfs, `/run/user/UID/snap.firefox`. If another sandboxed browser can’t open the file, open the private link printed in the terminal instead. `milo web --no-open` prints that link without opening a browser. The link is printed at once; a page opened from it waits the moment Milo takes to read your settings. Keep the command running while you edit. The page is served by the Milo executable on this machine, not by usemilo.net. No account, network service, or separate frontend install is needed. Don’t share the link.
+Run `milo web` from the project you want to configure, or choose **Open browser settings** from Milo Home. Milo opens the editor through a short-lived private file so it doesn’t pass the session key to the launcher. On Linux, builds from main use `/run/user/UID/snap.firefox` for that file when they detect Firefox Snap as the default browser, because that browser can’t read the ordinary `/tmp` file. If your browser can’t open the file, open the private link printed in the terminal instead. `milo web --no-open` prints that link without opening a browser. The link is printed at once; a page opened from it waits the moment Milo takes to read your settings. Keep the command running while you edit. The page is served by the Milo executable on this machine, not by usemilo.net. No account, network service, or separate frontend install is needed. Don’t share the link.
 
 ![The local editor’s Integrations page for an example worktree, with Rex automation, Discord presence and alert forwarding all off](https://github.com/mcc0x/milo/blob/main/docs/img/web-settings.webp)
 
@@ -354,7 +369,7 @@ Use **Layout** for pane order and sizes, **Panes** for Outline, History and shar
 
 After saving, the confirmation names the destination: global defaults, the current worktree, or the active Claude profile. If open panes still use the old preferences, the browser keeps **Reopen panes to apply** in the project bar after the confirmation fades. Editing again clears the reminder.
 
-Terminal Settings and the browser editor check for intervening changes before saving preferences or removing a worktree override. If another editor saved first, reopen the settings and review the current values rather than overwriting them. In terminal Settings, save or discard layout and Claude drafts before repairing or removing integrations.
+Terminal Settings and the browser editor check for intervening changes before saving preferences or removing a worktree override. If another editor saved first, review the current values rather than overwriting them. In the browser editor on main, discard the stale draft to reload the saved values; in terminal Settings, reopen Settings. In terminal Settings, save or discard layout and Claude drafts before repairing or removing integrations.
 
 In **Health**, run a check of saved settings and the live layout. If the original Rex tab is no longer available, Health warns unless it finds a more serious issue. Saving settings or changing the live layout clears the old result; run the check again for an updated verdict.
 
@@ -376,12 +391,12 @@ Several Rex apps attached to one server, such as a Mac and a phone, are one host
 
 ```
 Host: studio (Rex host d4744373)
-Rex server: 0.1.0-preview.23, API 19; rex command: the same
-Rex compatibility: checked with API 19. This is the Rex API Milo was checked with.
+Rex server: 0.1.0-preview.23, API 19; rex command: same reported version and API
+Rex compatibility: checked with API 19. Milo’s checked revision is inside the reported API range.
 Rex apps: open on this computer
 ```
 
-Milo’s Rex files are checked against API revision 19, which is Rex Server & CLI 0.1.0-preview.23. A newer server is noted and is no warning, because Rex keeps older calls working. Health warns in two cases: the server is older than that revision, or the `rex` command and the server are different versions. In the second case, restart or update Rex before saving a layout, because Milo validates its Rex files with the command and the server is what reads them.
+Milo’s Rex files are checked against API revision 19 (Rex Server & CLI 0.1.0-preview.23). On main, Doctor and Health report the server’s API range. A newer range that still covers 19 is not a warning. A range that ends below or starts above 19 is a warning; if the server reports too little to tell, Milo says so. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
 
 Milo acts on the pane it was run in, never on whichever pane has focus. It knows that pane from `REX_BLOCK`, which Rex sets in every terminal, and lets Rex find the session that holds it. Rex before preview.23 also set `REX_SESSION`; where a terminal still has it, Milo uses that session as before.
 
@@ -489,11 +504,14 @@ Saving installs these actions in the Rex command palette:
 | Milo: Reset Saved Layout… | `milo_reset_layout` |
 | Milo: Name Session from This Project | `milo_name_session` |
 | Milo: New Agent Task… | `milo_new_agent_task` |
+| Milo: Open Worktree in New Tab… (main) | `milo_open_worktree` |
 | Milo: Open File from Terminal Output… | `milo_open_output` |
 
 Milo does not install key bindings. For an optional shortcut, check Rex's shortcut settings and `rex keymap` first; the latter lists config bindings, not every Mac app shortcut. If the chord is free, put a binding such as `rex.bind("cmd+shift+m", "milo_peek_outline")` in your own Rex `init.lua`. Actions also work directly in the palette without any binding.
 
 Peek opens a floating outline and takes focus. Invoking it again raises the same peek. Dismiss it to return to the originating pane. Adding the docked Outline instead keeps the shell focused. Your existing custom actions remain yours.
+
+**Open Worktree in New Tab…** opens a normal shell in an existing worktree in the same Rex session, without creating a worktree or switching the original shell. Run it from a local shell prompt in that project and pick an offered branch or path. It needs a Rex version with the worktree picker and tab APIs and a connected app to show the picker.
 
 Open File from Terminal Output reads the recent output of the pane you run it in, once, and opens a project file it names in the reader. [Opening a file from a terminal's output](https://github.com/mcc0x/milo/blob/main/docs/panes.md#opening-a-file-from-a-terminals-output) says what it reads and what it refuses. An installation keeps the actions it was saved with, so after updating Milo, save the layout again to get an action added since; until then `milo doctor` reports `Server actions: not current`.
 
@@ -607,6 +625,8 @@ If you set `XDG_STATE_HOME` when installing the integration, use the same value 
 
 Choose **Doctor** in Home or **Read diagnostics** in Settings to check the installation. Press `Esc` to go back without waiting for the checks to finish. For a report to copy from the shell, run `milo doctor`.
 
+**Linux installer receipt verification:** When replacing or uninstalling an existing installation, the Linux installer needs `cmp` (from `diffutils`) on `PATH` to check the receipt. If it is missing, install or restore it and retry the same installer with the same install directory. On main the installer template distinguishes missing `cmp` from a mismatched receipt; the v0.1.10 script can report a missing comparator as a receipt mismatch. If `cmp` is available and the receipt still doesn’t match, leave the binary in place until you can verify its provenance. Don’t delete the receipt or bypass the check.
+
 - **`milo` is not found:** for Homebrew, check that Homebrew is on `PATH`. The Mac and Linux scripts use `~/.local/bin` by default; add that directory to `PATH` or run Milo by its full path. On Windows, open a new terminal after installation to pick up the user PATH change. See [install locations](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) if you set `MILO_BIN_DIR`.
 - **Doctor reports a Rex loader conflict, or setup says Milo's Rex lines were moved, copied or changed:** Milo leaves your Rex settings and listener alone. In the Rex settings file named by Doctor, restore a single copy of Milo's original two lines at the top, just after any interpreter line. Then run Doctor again.
 - **Doctor reports an unreadable saved layout profile:** restore a known-good copy of the named file, or back it up and move it aside. Then reopen Settings to use the fallback layout or save a new one. Integration repair does not replace layout profiles.
@@ -624,6 +644,8 @@ Choose **Doctor** in Home or **Read diagnostics** in Settings to check the insta
 Source: https://github.com/mcc0x/milo/blob/main/docs/panes.md
 
 # Using the panes
+
+This guide follows the main branch. Branch comparison (`milo compare`), Reader Find, go-to-line and Markdown sections are newer than the [v0.1.10 downloads](https://github.com/mcc0x/milo/releases/tag/v0.1.10). Check the installed binary’s `--help` and the pane’s `?` for available commands and keys.
 
 Use a UTF-8, xterm-compatible terminal that supports cursor positioning and an alternate screen, or Windows Terminal on native Windows. Both input and output must be terminals. Hardware VTs and the Linux text console are not supported; a non-`dumb` `TERM` alone does not establish compatibility. With redirected output, `TERM=dumb` or `TERM=linux`, use `milo doctor`, `milo COMMAND --help` or another text command instead. Standalone panes do not need Rex or a particular shell.
 
@@ -667,7 +689,7 @@ Press `/` and type part of a filename or path to find it without opening each fo
 
 History counts commits to push against the branch's tracked remote branch. `no branch tracked` means there is no tracked branch, not that all commits have been pushed. Milo can still use the remote's default branch to mark commits for comparison. `no remote` means the project has no remote configured.
 
-Expand a commit to see its seven-character ID beside the file count. Narrow panes keep that space for the subject instead.
+Expand a commit to see its seven-character ID beside the file count. Narrow panes keep that space for the subject instead. Press `c` on a commit or one of its files to copy the full commit ID. If clipboard copying is unavailable, the panel shows the ID to select manually.
 
 History lists the latest 300 commits. If there are older ones, `G` takes you to the oldest displayed commit, with `Older commits not shown.` underneath when there is room. A subject longer than 4,096 bytes is cut there and ends with `…`.
 
@@ -679,11 +701,19 @@ A shallow clone has only part of the project's history. If you expand a commit w
 
 ## Reviewing a branch
 
-`milo compare BASE` reviews the checkout's branch against `BASE`: what the branch has that the base does not, as one change from their merge base. Name any other tip after the base, as in `milo compare main topic`. Both are local names: a branch, a tag, a remote branch such as `origin/main`, or a commit ID. Milo does not fetch, check out or write anything.
+`milo compare BASE` reviews the checked-out tip against `BASE`: it shows the net change from their merge base to `HEAD`, without counting base-only changes since they diverged. Name a different tip after the base to review it without switching branches:
+
+```sh
+milo compare main topic
+milo compare main topic --print
+milo compare main topic --first src/lib.rs
+```
+
+Both endpoints are local names: a branch, a tag, a remote-tracking ref such as `origin/main`, or a commit ID. Milo does not fetch, switch branches or write to the checkout. Review marks are stored separately in Milo’s local state.
 
 The names are resolved once, when the review opens, and the top of the pane names the three commits it is pinned to: the tip, the merge base and the base. Everything after that is read from those commits, so a branch that moves while you read changes nothing on screen. Press `r` to resolve the names again; the hint row says whether the base or the tip moved. If they can no longer be compared, the last comparison stays.
 
-Uncommitted work is never part of the comparison. It is listed apart, under **Not compared: uncommitted in this checkout**, so you can tell exactly what is in the branch. A file you are still editing is read as the tip has it.
+Uncommitted work is never part of the comparison. Staged, unstaged and untracked changes from the current checkout are listed apart, under **Not compared: uncommitted in this checkout**, even if you name another tip. A file you are still editing is read as the tip has it. The separate list does not count outgoing commits or diff against your upstream.
 
 Milo refuses, and says why, rather than compare something you did not ask for:
 
@@ -695,15 +725,35 @@ Milo refuses, and says why, rather than compare something you did not ask for:
 
 A tip that is already part of the base says `Nothing to review`.
 
+### Keep your place in a review
+
+Use these keys in the **file list**. Reading a file does not mark it.
+
+| Key | Action |
+| --- | --- |
+| `m` | Mark the selected file reviewed. |
+| `n` | Open the next unread or changed-again file, wrapping at the end. In the file reader, `n` instead moves between changed blocks. |
+| `C` | Ask to clear this review’s marks. Press `y` to clear or `Esc` to keep them. |
+
+Milo saves marks per worktree and resolved base and tip identities, not per spelling. With `topic` checked out, `milo compare main` and `milo compare main topic` share marks. Switching to another branch gets a different queue even if both branches point to the same commit. A raw commit ID or detached `HEAD` identifies a commit rather than a branch.
+
+Refresh with `r` or reopen the review after the branch moves. A mark remains **Reviewed** if the file’s change is identical (paths, blobs and modes). A previously marked file with a different change is **Changed again**; one with no mark is **Unread**. In a narrow list these appear as `*`, `!` and `.` respectively. Milo brings forward earlier marks stored under `HEAD` when it can identify the branch that owns them. If several branches could own them, it leaves them aside and says so rather than mixing them into your current queue.
+
+### Give feedback on a pinned branch
+
+While reading a file, press `i`, choose a line or press `v` to select a range, then press `Enter` to write. Press `p` from the reader or list to preview and copy notes; the [patch note controls](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines) also apply here. Notes live only in this open review. They are copied, not sent or saved with the queue.
+
+A branch note quotes the original lines and includes the full IDs of the pinned tip, merge base and base. New-side lines name the path and line at the tip; removed lines name the old path and line at the merge base, including the old path of a renamed file. After `r` changes the pinned comparison, the note stays copyable with its original locations and stops marking the new lines. A surviving review mark does not re-anchor a note. Unlike a [patch note’s historical location](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines), a branch note points to committed snapshots, not to a formerly matching line in the working file.
+
 ### Reading from the first change
 
-Enter opens the selected file at the tip, with what changed since the merge base marked, and starts at its first change, as the reader always does. The bar under it says where that change is and in which revision:
+Enter opens the selected file’s comparison and starts at its first changed block. The bar under it says where that change is and in which revision:
 
-- `first change line 42 at the tip` when the change adds or replaces lines;
-- `first change removed at line 17 of the merge base` when it only removes lines, which exist only in the older revision;
+- `first change line 42 at the tip` when that block adds or replaces lines;
+- `first change removed at line 17 of the merge base` when that block only removes lines, which exist only in the older revision;
 - why there is no line, for a file that moved without a changed line, changed only its mode, is not text or is a submodule.
 
-`[` and `]` move to the previous and next file, each from its first change; `q` goes back to the list. `milo compare BASE --open FILE` starts at one file. Opening a file anywhere else in Milo is unchanged.
+`[` and `]` move to the previous and next file, each from its first change; `q` goes back to the list. Add `--open FILE` to either comparison form to start at one file.
 
 ### Without a pane
 
@@ -717,20 +767,48 @@ line    42
 at      src/lib.rs:42
 ```
 
-`side` is `merge base` when lines were only removed, and `commit` names that revision. A file with no such line prints `none` and the reason. Never look the line up in the checkout: its line 42 may be different text.
+`side` is `merge base` when the first changed block only removes lines, and `commit` names that revision. A file with no such line prints `none` and the reason. Never look the line up in the checkout: its line 42 may be different text.
 
-Git 2.40 and later reads attributes such as `-diff` from the tip. Older Git reads them from the checkout, so an uncommitted `.gitattributes` can still decide whether a file of the comparison counts as text.
+In branch review, Git 2.40 and later reads tree attributes such as `-diff` from the tip. Older Git reads them from the checkout, so an uncommitted `.gitattributes` can still affect whether a file counts as text.
+
+## Comparing two exact snapshots
+
+Use `--between` after a rebase or force-push to see what changed between the old and new tips, not what either branch changed since a common ancestor. For example, keep a local name for the old tip and compare it to the updated branch:
+
+```sh
+milo compare --between before-rewrite topic
+milo compare --between before-rewrite topic --print
+milo compare --between before-rewrite topic --first src/lib.rs
+milo compare --between before-rewrite topic --open src/lib.rs
+```
+
+Supply both names in old-to-new order. They must resolve locally and unambiguously, but the commits need not share history. Milo compares the two trees directly, ignoring Git replacement refs. The two commits stay pinned until you press `r` in the list; uncommitted files are listed apart as in branch review. Identical trees produce no changed files even if the commit IDs differ.
+
+The file list and first-change navigation work as in branch review. `--print` shows the full old and new commit IDs instead of three branch-review IDs. For `--first`, read the line from the reported commit and path: `side new` names the new endpoint and `side old` a removed line in the old endpoint. **Exact comparison has no review queue or line notes**: it neither loads nor changes branch marks, and `i` and `p` do not open notes.
 
 ## Reading files
 
 Open a file from the outline or history with `Enter` or a double-click. Inside Rex it opens in a floating reader, and the next file you open from that pane becomes a [tab](https://github.com/mcc0x/milo/blob/main/docs/panes.md#tabs-in-the-floating-reader) of the same reader. Any shell you split beside the reader stays open. Outside Rex the reader takes over the pane; `q` brings you back.
 History catches up with repository changes when you return from a file, keeping that file selected if it is still in the timeline.
 
+### Find text or go to a source line
+
+- Press `/`, type literal, case-sensitive text and press `Enter`. While Find is open, `n` and `N` move between matches and wrap at the end. Press `Enter` again to keep the match in view, `/` to change the query, or `Esc` to cancel. Once Find closes, `n` and `N` go back to navigating changes.
+- Press `:`, type a source line number (starting at 1) and press `Enter`. The Reader moves within the current tab; `Esc` cancels the prompt. A number past the end goes to the last line and reports **Past the end**. From the shell, use `milo view FILE --line LINE`, optionally with `--commit ID` for a committed version.
+
+Both commands use the working file or displayed snapshot’s source lines, not removed diff lines. They aren’t available in a patch handed to `milo review`, in the compact diff (`c` to return to full source), or in the editor or a media preview. Switch rendered Markdown to source with `m` first. In source, a `›` at the right edge means the line continues past the visible columns. Pan right with the arrow key or `l`; the cue disappears when the end fits.
+
+### When Reader cannot show text
+
+If a file cannot be shown as source, Reader reports the reason it can establish. A leading UTF-16 or UTF-32 byte-order mark is identified by byte order; NUL bytes and invalid UTF-8 have separate messages. For an unsupported encoding, open the file in a tool that can read it, or convert a copy to UTF-8. A binary diff may instead report **No text diff available**. Reader does not transcode the file or fall back to the working copy when you asked for a committed version. [Supported working-file media](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reading-pictures-video-and-markdown) have their own preview and diagnostics.
+
 ### File actions
 
 Press **a** in the Outline tree or while reading a working file. In Find, press **Ctrl-T** instead: letters still go into the query. **Ctrl-A** and clicking **Actions** work in all three views. The menu names its target. Choose a row with the arrows and `Enter`, click the choice, or press `Esc` to go back. `Enter` in the tree and Find still opens Milo's Reader. Open and Reveal keep their [Mac shortcuts](https://github.com/mcc0x/milo/blob/main/docs/panes.md#opening-a-file-outside-milo-on-a-mac).
 
 **Preview with tkmp** is an explicit alternative for a working Markdown file. In Rex, it opens a split beside the shell; preview another file in the same tab to replace Milo's preview, not your shell or Reader. Milo does not send a commit, a diff or an editor draft to tkmp. Outside Rex, keep reading in Milo. `milo doctor` reports whether it can find the optional executable without running it. Nothing to enable, install or configure in Milo.
+
+**Copy Relative Path** copies a working file’s path within the project, not its contents. The panel shows the path for manual selection if the terminal does not support clipboard copying.
 
 In Peek Outline, the preview goes beside the shell even when another pane opened Peek. Dismissing Peek still returns focus to the pane that opened it. If an older saved Rex layout does not identify the shell, save the layout again in Milo setup before previewing from Peek.
 
@@ -955,7 +1033,7 @@ Keep the overflow behaviour the loop had.
 Say which rounding: half-up.
 ```
 
-A note quotes its lines as the review showed them when you wrote it, at most the first twelve. If the file changes and you press `r`, the note keeps what it quoted and its numbers; it is not moved to wherever those lines are now, and it loses its `•` if the lines are no longer where they were.
+A note quotes its lines as the review showed them when you wrote it, at most the first twelve. If you press `r` and the excerpt no longer matches at its original location, the note loses its `•`, the list labels it **Historical**, and the preview and copied text say `Historical location: no match on the last read.` It keeps its quoted text and line numbers rather than moving to a new location. If a later read restores the match there, the historical label clears.
 
 **Notes are copied, never sent.** A copy asks your terminal to put the text on your clipboard (the OSC 52 sequence), which travels through the terminal and so is meant to reach your own machine when Milo runs on another host. You paste it to the agent yourself. Milo does not type into a pane, press Return for you, or deliver to an agent: `--from`, the focused pane and a session's name do not prove who should receive a note, and typing into a terminal would join whatever is already written at its prompt. [What was checked for each harness](https://github.com/mcc0x/milo/blob/main/docs/evidence/review-notes/README.md) says why none of them is sent to directly.
 
@@ -1129,6 +1207,8 @@ Limits on bytes, pixels and output apply before or during decoding. The macOS he
 
 When another program saves or replaces the working file, the preview refreshes in place. An exclamation mark (`!`) identifies new or edited blocks for three seconds. These marks compare the last two previews, not the file against Git. If text moves above you, Milo keeps the passage you're reading in view when it can. Press `G` to follow the end instead. Scrolling (including the wheel), switching to source, or entering the editor stops following. `End` jumps to the bottom without following. A save on disk never replaces an open draft.
 
+Press `s` in rendered Markdown to open **Jump to section**. Choose a heading with the arrows and press `Enter` to jump there and stop following the end. Press `Esc` to close the list without jumping.
+
 ### Representative open times
 
 Median of five release-build starts on an Apple M5 Pro, macOS 27.2.1, FFmpeg 9.0.2. Measured from spawning Milo to the first complete content frame on a 160 × 50 cell terminal. RSS is Milo's resident memory at that frame, not peak memory or the decoder's RSS. Release builds, terminal sizes and decoder builds affect these numbers.
@@ -1201,6 +1281,7 @@ Click a folder to open or close it, click a file to select it, or double-click a
 | `Enter` | Show or hide a commit's files, show the rest of a long file list, or read the selected file |
 | Left or `h` | From a file, return to its commit; from an open commit, close its file list |
 | Right or `l` | Open the selected commit's files. In a narrow focused pane, page through a long subject first. |
+| `c` | Copy the full ID of the selected commit or its selected file’s commit. |
 | `r` | Reload |
 | `q` | Quit |
 
@@ -1213,10 +1294,13 @@ Click a commit to toggle its files, click a file to select it, or double-click t
 | `b` / `Space` | Scroll a page up or down |
 | Left / Right or `h` / `l` | Scroll sideways |
 | `m` in a working Markdown file | Switch between rendered text and the source/diff |
+| `s` in rendered Markdown | Choose a section and press `Enter` to jump, or `Esc` to close the list |
 | `G` in rendered Markdown | Follow the end as the file changes. Any scroll stops following; `End` jumps once. |
 | `Space` in a video | Play or pause (always muted) |
 | Left / Right or `h` / `l` in a video | Seek back or forward five seconds |
 | `n` / `N` | Next or previous block of added or removed lines |
+| `/` in source | Find literal text. While Find is open, `n` / `N` visit matches instead. |
+| `:` in source | Enter a source line number and press `Enter` to jump in the current tab. |
 | `c` | Switch between the full diff and changes with nearby context |
 | `Tab`, then `Enter` | Select and expand a folded stretch of unchanged lines; clicking the fold expands it too |
 | `e` | Edit the file, or say why it is read-only |
@@ -1227,6 +1311,8 @@ Click a commit to toggle its files, click a file to select it, or double-click t
 The last row shows `e edit` when the file can be edited and the row has room. Help lists the reason when it cannot, and the formatter that would run.
 
 A [review of an agent's patch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-an-agents-edits), opened by `milo review PATCH`, adds `]` and `[` for the next or previous file of the patch and `r` to read the files again. `i` writes a [note on a line or a range](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines) and `p` lists the notes to copy. It is always read-only.
+
+These keys follow main; check `?` in your installed pane. In the [branch review list](https://github.com/mcc0x/milo/blob/main/docs/panes.md#keep-your-place-in-a-review), `m` marks a file reviewed, `n` opens the next unread or changed-again file, and `C` asks to clear the queue’s marks. Exact comparison has no marks or notes.
 
 ### Editing in the reader
 
@@ -1693,8 +1779,9 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   `milo_layout`.
 - See [installation and platform limits](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) for v0.1.10.
   The Linux and native Windows releases are for standalone use; use local pane
-  commands, not Rex actions, on these targets. Check the installed binary’s
-  `--help` on an older release. For the reporting default and opt-out, see
+  commands, not Rex actions, on these targets. The commands below follow main:
+  v0.1.10 does not have `milo compare` or the newer Reader navigation. Check the
+  installed binary’s command-specific `--help` and use `?` for pane keys. For the reporting default and opt-out, see
   [anonymous usage counts](https://github.com/mcc0x/milo/blob/main/docs/setup.md#anonymous-usage-counts).
 - Open `milo setup` for interactive configuration. Trying a layout is not
   permission to save it. Distinguish the global default from the override for
@@ -1737,7 +1824,8 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
 | `milo usage` | Shows available local usage figures from Codex, Claude Code, oh-my-pi and OpenCode. See [Usage](https://github.com/mcc0x/milo/blob/main/docs/usage.md) for local and opt-in online sources. |
 | `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Opens the reader. Use `--line` to mark a source line in the working file or in the read-only snapshot selected by `--commit`. Only working text files can be edited, with `--edit` or `e`. |
 | `milo review PATCH [--from NAME] [--float]` | Shows the edits in `PATCH`, a unified diff you wrote of your own edits, and nothing else as changed. |
-| `milo compare BASE [TIP] [--print \| --first FILE \| --open FILE]` | Reviews a branch from its merge base with `BASE`, pinned to the commits it resolved. Uncommitted work is listed apart and never compared. Use `--print` for the files and the three full commit IDs, and `--first FILE` for where a file first changed: a line at the tip, a line of the merge base where lines were only removed, or `none` with the reason. Never look that line up in the working file. It refuses, and says why, when a name is missing or ambiguous or there is no single merge base; do not retry with another base on the user's behalf. |
+| `milo compare BASE [TIP] [--print \| --first FILE \| --open FILE]` | Reviews from the merge base to the tip (`HEAD` by default). The user can mark progress in the file list and copy notes anchored to the pinned commits. |
+| `milo compare --between OLD NEW [--print \| --first FILE \| --open FILE]` | Compares the two named local snapshots directly, even without a common ancestor. It has no review marks or notes. |
 | `milo tabs [--last]` | Lists the reader tabs remembered for this worktree: the last tabs and the user's named sets. The user previews a list and chooses what reopens; in a reader, `Ctrl-T` shows the same lists and saves a set. It needs a terminal, and has no option that reopens or saves anything unattended. |
 | `milo task new --agent AGENT (--branch NAME [--base REF] \| --worktree DIR) [--prompt TEXT]` | Starts `claude`, `codex`, `omp` or `opencode` interactively in a Git worktree and a background Rex session. Prints `worktree DIR` and `session ID`. Pass the prompt as one quoted argument. `--host HOST --project DIR` starts it on another Rex host. |
 | `milo setup` | Opens terminal settings. In Rex it can also manage the sidebar layout. |
@@ -1750,6 +1838,22 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
 | `milo claude-status` | Status-line helper called by Claude Code, not a pane. |
 
 `PATH` defaults to the current directory. Use direct pane commands when launching a pane for the user; they bypass the home menu and onboarding. Use `milo --help` for the CLI guide and `?` for pane keys.
+
+## Compare local commits
+
+Use [branch review](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) for what a branch
+changed since divergence. Use [exact comparison](https://github.com/mcc0x/milo/blob/main/docs/panes.md#comparing-two-exact-snapshots)
+for the net change across a rewrite. In either mode the uncommitted files listed
+apart belong to the current checkout, not the named tip. Use `--print` for
+the pinned IDs and file list; use `--first FILE` for the side, commit, path
+and line, or `none` and the reason. Open that path at the reported commit,
+not in the working copy. If Milo refuses missing or ambiguous refs or a
+branch review without a single merge base, report the refusal. Don’t fetch,
+switch branches, or choose a different base without the user’s instruction.
+
+Leave marks, clearing the queue, and writing or copying review notes to the
+user. Branch notes refer to immutable commits; a [handed-over patch note](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines)
+can instead quote a historical location from the last matching working-file view.
 
 ## Open a file for the user
 
@@ -1768,12 +1872,16 @@ rex run -s "$session" -c "$project_dir" -- milo view "$file" --commit "$id"
 ```
 
 The user can press `n` or `N` to move between changed blocks and `q` or `Esc`
-to close the reader. In Rex, opening a file from the outline or history also
-opens a floating reader.
+to close the reader. On main, in full source, `/` finds literal text and `:`
+jumps to a source line in the same tab. For an encoding or binary refusal,
+report the reason shown rather than treating the file as empty or converting
+it in place. In Rex, opening a file from Outline or History also opens a
+floating reader.
 
 Working images and Markdown open in Reader; see the [platform media
 matrix](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reading-pictures-video-and-markdown) for supported
-formats and terminals. `m` switches Markdown between preview and source/diff.
+formats and terminals. `m` switches Markdown between preview and source/diff;
+`s` opens the heading picker in rendered Markdown on main.
 Supported MP4s on macOS and Linux start paused; `Space` plays or pauses without
 audio, and Left/Right seek five seconds. Committed versions still show
 source/diffs or a binary-file note, never today’s working file.

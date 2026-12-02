@@ -16,8 +16,9 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   `milo_layout`.
 - See [installation and platform limits](../../docs/setup.md#install) for v0.1.10.
   The Linux and native Windows releases are for standalone use; use local pane
-  commands, not Rex actions, on these targets. Check the installed binary’s
-  `--help` on an older release. For the reporting default and opt-out, see
+  commands, not Rex actions, on these targets. The commands below follow main:
+  v0.1.10 does not have `milo compare` or the newer Reader navigation. Check the
+  installed binary’s command-specific `--help` and use `?` for pane keys. For the reporting default and opt-out, see
   [anonymous usage counts](../../docs/setup.md#anonymous-usage-counts).
 - Open `milo setup` for interactive configuration. Trying a layout is not
   permission to save it. Distinguish the global default from the override for
@@ -60,7 +61,8 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
 | `milo usage` | Shows available local usage figures from Codex, Claude Code, oh-my-pi and OpenCode. See [Usage](../../docs/usage.md) for local and opt-in online sources. |
 | `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Opens the reader. Use `--line` to mark a source line in the working file or in the read-only snapshot selected by `--commit`. Only working text files can be edited, with `--edit` or `e`. |
 | `milo review PATCH [--from NAME] [--float]` | Shows the edits in `PATCH`, a unified diff you wrote of your own edits, and nothing else as changed. |
-| `milo compare BASE [TIP] [--print \| --first FILE \| --open FILE]` | Reviews a branch from its merge base with `BASE`, pinned to the commits it resolved. Uncommitted work is listed apart and never compared. Use `--print` for the files and the three full commit IDs, and `--first FILE` for where a file first changed: a line at the tip, a line of the merge base where lines were only removed, or `none` with the reason. Never look that line up in the working file. It refuses, and says why, when a name is missing or ambiguous or there is no single merge base; do not retry with another base on the user's behalf. |
+| `milo compare BASE [TIP] [--print \| --first FILE \| --open FILE]` | Reviews from the merge base to the tip (`HEAD` by default). The user can mark progress in the file list and copy notes anchored to the pinned commits. |
+| `milo compare --between OLD NEW [--print \| --first FILE \| --open FILE]` | Compares the two named local snapshots directly, even without a common ancestor. It has no review marks or notes. |
 | `milo tabs [--last]` | Lists the reader tabs remembered for this worktree: the last tabs and the user's named sets. The user previews a list and chooses what reopens; in a reader, `Ctrl-T` shows the same lists and saves a set. It needs a terminal, and has no option that reopens or saves anything unattended. |
 | `milo task new --agent AGENT (--branch NAME [--base REF] \| --worktree DIR) [--prompt TEXT]` | Starts `claude`, `codex`, `omp` or `opencode` interactively in a Git worktree and a background Rex session. Prints `worktree DIR` and `session ID`. Pass the prompt as one quoted argument. `--host HOST --project DIR` starts it on another Rex host. |
 | `milo setup` | Opens terminal settings. In Rex it can also manage the sidebar layout. |
@@ -73,6 +75,22 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
 | `milo claude-status` | Status-line helper called by Claude Code, not a pane. |
 
 `PATH` defaults to the current directory. Use direct pane commands when launching a pane for the user; they bypass the home menu and onboarding. Use `milo --help` for the CLI guide and `?` for pane keys.
+
+## Compare local commits
+
+Use [branch review](../../docs/panes.md#reviewing-a-branch) for what a branch
+changed since divergence. Use [exact comparison](../../docs/panes.md#comparing-two-exact-snapshots)
+for the net change across a rewrite. In either mode the uncommitted files listed
+apart belong to the current checkout, not the named tip. Use `--print` for
+the pinned IDs and file list; use `--first FILE` for the side, commit, path
+and line, or `none` and the reason. Open that path at the reported commit,
+not in the working copy. If Milo refuses missing or ambiguous refs or a
+branch review without a single merge base, report the refusal. Don’t fetch,
+switch branches, or choose a different base without the user’s instruction.
+
+Leave marks, clearing the queue, and writing or copying review notes to the
+user. Branch notes refer to immutable commits; a [handed-over patch note](../../docs/panes.md#notes-on-the-patchs-lines)
+can instead quote a historical location from the last matching working-file view.
 
 ## Open a file for the user
 
@@ -91,12 +109,16 @@ rex run -s "$session" -c "$project_dir" -- milo view "$file" --commit "$id"
 ```
 
 The user can press `n` or `N` to move between changed blocks and `q` or `Esc`
-to close the reader. In Rex, opening a file from the outline or history also
-opens a floating reader.
+to close the reader. On main, in full source, `/` finds literal text and `:`
+jumps to a source line in the same tab. For an encoding or binary refusal,
+report the reason shown rather than treating the file as empty or converting
+it in place. In Rex, opening a file from Outline or History also opens a
+floating reader.
 
 Working images and Markdown open in Reader; see the [platform media
 matrix](../../docs/panes.md#reading-pictures-video-and-markdown) for supported
-formats and terminals. `m` switches Markdown between preview and source/diff.
+formats and terminals. `m` switches Markdown between preview and source/diff;
+`s` opens the heading picker in rendered Markdown on main.
 Supported MP4s on macOS and Linux start paused; `Space` plays or pauses without
 audio, and Left/Right seek five seconds. Committed versions still show
 source/diffs or a binary-file note, never today’s working file.

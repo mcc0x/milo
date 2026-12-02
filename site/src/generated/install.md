@@ -2,6 +2,8 @@
 
 Use the [v0.1.10 release](https://github.com/mcc0x/milo/releases/tag/v0.1.10) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.1.10/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
 
+The platform downloads below are pinned. The [workflow guide on main](https://github.com/mcc0x/milo/blob/main/docs/panes.md) describes source builds and may show commands or keys that the downloads don’t have.
+
 ### macOS
 
 On Apple Silicon with macOS 13 or later, install from the Homebrew tap:
