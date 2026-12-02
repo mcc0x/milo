@@ -291,8 +291,8 @@ impl Compare {
                 help::draw_hint(s, "", &["r compare again", "q quit"], "? help");
             }
             None => {
-                let open = if s.w >= 48 { "Enter first change" } else { "Enter open" };
-                help::draw_hint(s, open, &["m mark", "n next unread"], "? help");
+                let next = if s.w >= 48 { "n next unread" } else { "n next" };
+                help::draw_hint(s, "Enter first change", &["m mark", next], "? help");
             }
         }
     }
