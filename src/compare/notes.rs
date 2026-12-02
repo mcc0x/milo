@@ -132,7 +132,7 @@ struct Writing {
 }
 
 enum About {
-    Picked { anchor: Anchor, picked: Picked, from: Viewed },
+    Picked { anchor: Box<Anchor>, picked: Picked, from: Viewed },
     Listed { note: usize, list: List },
 }
 
@@ -286,7 +286,7 @@ impl Taking {
                 let Some(picked) = reading.reader.picked() else { return After::Stay };
                 match Anchor::capture(reading.comparison, reading.file, &picked) {
                     Ok(anchor) => {
-                        let about = About::Picked { anchor, picked, from: reading.reader.place() };
+                        let about = About::Picked { anchor: Box::new(anchor), picked, from: reading.reader.place() };
                         let writing = Writing { draft: Draft::new(""), about, width: 0, discarding: false };
                         self.mode = Mode::Write(Box::new(writing));
                     }
@@ -350,7 +350,7 @@ impl Taking {
                 let picked = Picked { lines: std::mem::take(&mut picked.lines), ..*picked };
                 let path = plain(&anchor.file.path);
                 self.notes.push(Note::new(path, picked, text).with_context(anchor.context()));
-                self.anchors.push(anchor.clone());
+                self.anchors.push((**anchor).clone());
                 self.notes.len() - 1
             }
             About::Listed { note, .. } => {

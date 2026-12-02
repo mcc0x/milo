@@ -28,12 +28,12 @@ fn note_lines(pane: &mut Compare, from: &str, to: &str, text: &str) {
     let at = |pane: &mut Compare, words: &str| {
         for _ in 0..80 {
             let rows = screen(pane, 80, 40);
-            if rows.iter().any(|row| row.trim_end().ends_with(words) && row.contains('›')) {
+            if rows.iter().any(|row| row.trim_end_matches(['▐', ' ']).ends_with(words) && row.contains('›')) {
                 return;
             }
             pane.key(Key::Down);
         }
-        panic!("no line {words:?}");
+        panic!("no line {words:?}: {:#?}", screen(pane, 80, 40));
     };
     at(pane, from);
     pane.key(Key::Char('v'));
@@ -77,7 +77,10 @@ fn a_removed_line_is_the_merge_bases_and_an_added_line_the_tips_each_with_its_ow
     assert_eq!(old.blob.as_deref(), Some(&*rev(&f, "main~1:deep.txt")));
     assert_eq!(new.blob.as_deref(), Some(&*rev(&f, "feature:deep.txt")));
     let text = pane.taking().text().unwrap();
-    assert!(text.contains(&format!("old side: deep.txt, removed line 80, at merge base {}", rev(&f, "main~1"))), "{text}");
+    assert!(
+        text.contains(&format!("old side: deep.txt, removed line 80, at merge base {}", rev(&f, "main~1"))),
+        "{text}"
+    );
     assert!(text.contains(&format!("new side: deep.txt, line 80, at tip {}", rev(&f, "feature"))), "{text}");
     assert!(text.contains("-line 80") || text.contains("- line 80"), "{text}");
     assert!(text.contains("+ line 80 on the branch"), "{text}");
@@ -139,9 +142,11 @@ fn a_moved_branch_leaves_the_note_on_the_commits_it_was_written_against() {
     assert_eq!(pane.taking().anchors()[0], before);
     assert_eq!(pane.taking().text().unwrap(), before_text);
     assert!(pane.taking().text().unwrap().contains(&rev(&f, "feature~1")));
+    let deep = pane.files.files.iter().position(|file| file.path == "deep.txt").unwrap();
+    pane.cursor = deep;
     pane.key(Key::Enter);
     let rows = screen(&mut pane, 80, 20);
-    assert!(!rows.iter().any(|row| row.contains('•')), "a detached note marks no line: {rows:#?}");
+    assert!(!rows[1..].iter().any(|row| row.starts_with('•')), "a detached note marks no line: {rows:#?}");
     assert_eq!(pane.taking().anchors()[0], before, "reading again does not move it");
 }
 
@@ -165,7 +170,7 @@ fn a_noted_line_is_marked_while_the_comparison_holds_and_the_note_copies_whole()
     let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
     note(&mut pane, "marked");
     let rows = screen(&mut pane, 80, 20);
-    assert!(rows.iter().any(|row| row.contains('•')), "{rows:#?}");
+    assert!(rows[1..].iter().any(|row| row.starts_with('•')), "{rows:#?}");
     assert!(rows[19].contains("p 1 note"), "{rows:#?}");
     pane.key(Key::Char('p'));
     let rows = screen(&mut pane, 80, 20);

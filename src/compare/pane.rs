@@ -134,7 +134,8 @@ impl Compare {
         self.uncommitted = uncommitted(&mut self.repo);
         self.cursor = self.cursor.min(self.files.files.len().saturating_sub(1));
         let mut said =
-            if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." }.to_owned();
+            if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." }
+                .to_owned();
         let detached = self.taking.detached(&self.comparison, &self.files);
         if detached > 0 {
             let notes = if detached == 1 { "note keeps" } else { "notes keep" };
