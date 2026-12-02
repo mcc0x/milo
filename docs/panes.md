@@ -155,6 +155,8 @@ For a quick look at the tree, use **Milo: Peek Outline** in Rex. It reuses one f
 
 `milo view FILE` reads a working file. `milo view FILE --line LINE` or `--line LINE:COLUMN` opens it with that line in view and its number marked; `e` then starts editing there. `milo view FILE --commit ID` reads the version from a commit. Give the file's path as it was in that commit, relative to your current directory or as an absolute path. For example, from `src`, use `milo view main.rs --commit ID`. Milo ignores `.` components and repeated slashes, but rejects `..`. Use a full or abbreviated hexadecimal commit ID, not a branch name or `HEAD`.
 
+Use `milo view FILE --commit ID --line LINE` to mark a one-based source line in the read-only snapshot, regardless of which lines were deleted in its diff or what is in the working file now. `LINE:COLUMN` also works; the column appears in the location notice but does not start editing. If the line is past the end, the reader shows the last source line without marking a line that doesn't exist.
+
 Committed-file lookup requires a UTF-8 path. A working file with a non-UTF-8 name can still be read directly, without a Git diff.
 
 The reader shows the whole file with changed lines marked, and colours the languages below. Working files and files at a commit are recognised the same way, by file name, in any letter case. It uses a small scanner, not a full parser. Other files show as plain text, as does a script whose `#!` line names a different language from its extension. The working-file reader will not open a file outside the project through a linked folder.
