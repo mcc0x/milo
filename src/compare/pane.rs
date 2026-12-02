@@ -92,7 +92,9 @@ impl Compare {
         let lines = self.comparison.lines(&self.repo, file);
         let first = first_change(file, &lines);
         let reader = self.comparison.reader(&self.repo, file, lines);
+        // The list selects the file read last, and shows it on the way back.
         self.cursor = at;
+        self.scrolled = false;
         self.reading = Some(Reading { at, reader, first });
     }
 

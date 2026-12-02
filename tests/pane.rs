@@ -2967,6 +2967,8 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
     terminal.shows("Enter first change");
     // Going back repaints every row the reader had drawn.
     assert_eq!(settled(&mut terminal), list);
+    // Only the frames drawn at the new size count from here.
+    terminal.bytes.clear();
     let size = libc::winsize { ws_row: 12, ws_col: 44, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: The PTY descriptor and the size record are both live.
     assert_eq!(unsafe { libc::ioctl(terminal.slave.as_raw_fd(), libc::TIOCSWINSZ as _, &raw const size) }, 0);
@@ -2974,6 +2976,8 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
     assert_eq!(unsafe { libc::kill(i32::try_from(terminal.child.id()).unwrap(), libc::SIGWINCH) }, 0);
     terminal.shows("Enter first change");
     let narrow = settled(&mut terminal);
+    assert!(narrow.len() == 12 && narrow[11].contains("Enter first change"), "{narrow:#?}");
+    assert!(narrow.iter().all(|row| row.chars().count() <= 44), "{narrow:#?}");
     terminal.master.write_all(b"\r").unwrap();
     terminal.shows("removed at line 1");
     terminal.master.write_all(b"\x1b").unwrap();
