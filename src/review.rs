@@ -1,11 +1,11 @@
 //! Shows the files of a handed-over patch one at a time, each with only the patch's edits marked,
 //! and takes notes on its lines to copy out.
 
-mod compose;
-mod list;
+pub(crate) mod compose;
+pub(crate) mod list;
 #[cfg(test)]
 mod note_tests;
-mod notes;
+pub(crate) mod notes;
 
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;

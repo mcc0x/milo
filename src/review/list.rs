@@ -169,7 +169,7 @@ fn draw_entry(s: &mut Screen, y: usize, entry: Chosen, notes: &[Note], waits: us
 /// Draws `lead`, a file's name and which of its lines, as `LEADname, lines`. Where
 /// they do not all fit, the name is shortened first: which lines, and whether
 /// their numbers are old ones, is what a name alone cannot say. Returns the columns used.
-pub(super) fn put_place(
+pub(crate) fn put_place(
     s: &mut Screen,
     (x, y): (usize, usize),
     room: usize,
