@@ -6,12 +6,13 @@
 //! commits by object ID, so a branch that moves afterwards changes nothing on
 //! screen until the person asks to compare again. Uncommitted work in the
 //! checkout is never part of a comparison; it is listed apart from it. Nothing is
-//! fetched, checked out or written.
+//! fetched or checked out. Review marks are kept separately in Milo's local state.
 
 #[cfg(test)]
 mod note_tests;
 mod notes;
 mod pane;
+mod queue;
 #[cfg(test)]
 mod tests;
 

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use super::notes::{Reading as Noting, Taking};
+use super::queue::{Mark, Progress, Store};
 use super::{Comparison, Place, first_change, letter, project, short, uncommitted};
 use crate::git::compare::ComparedFiles;
 use crate::git::{PendingFile, Repo};
@@ -14,11 +15,11 @@ use crate::reader::Reader;
 use crate::screen::{Screen, Style, Wash};
 use crate::ui::{self, FAINT, HEADING};
 
-/// Rows above the list: what is compared, the commits it is pinned to, and a gap.
+/// Rows above the list: what is compared, the pins and the queue actions.
 const HEAD_ROWS: usize = 3;
 const NOT_COMPARED: &str = "Not compared: uncommitted in this checkout";
 
-/// A branch review. It reads the repository and changes nothing.
+/// A branch review. It reads the repository and saves marks only in Milo's state.
 pub struct Compare {
     repo: Repo,
     /// The base and tip as the person named them, to compare again with on `r`.
@@ -36,6 +37,10 @@ pub struct Compare {
     said: Option<String>,
     pub(super) reading: Option<Reading>,
     taking: Taking,
+    store: std::io::Result<Store>,
+    progress: Progress,
+    queue_error: Option<String>,
+    clearing: bool,
 }
 
 /// A file of the comparison being read, and where its first change was found.
@@ -69,9 +74,20 @@ impl Compare {
     /// Pins a comparison of `tip` against `base` in the repository holding `dir`,
     /// and opens `path` from its first change when one is named.
     pub fn open(dir: &Path, base: &str, tip: &str, path: Option<&str>) -> Result<Self, String> {
+        Self::open_in_state(dir, base, tip, path, crate::paths::state_dir().as_deref())
+    }
+
+    pub(super) fn open_in_state(
+        dir: &Path,
+        base: &str,
+        tip: &str,
+        path: Option<&str>,
+        state: Option<&Path>,
+    ) -> Result<Self, String> {
         let mut repo = project(dir)?;
         let comparison = Comparison::pin(&repo, base, tip).map_err(|why| why.to_string())?;
         let files = comparison.files(&repo).map_err(|why| why.to_string())?;
+        let store = Store::new(state, &repo, &comparison);
         let uncommitted = uncommitted(&mut repo);
         let asked = [base.to_owned(), tip.to_owned()];
         let mut compare = Self {
@@ -87,7 +103,15 @@ impl Compare {
             said: None,
             reading: None,
             taking: Taking::new(),
+            store,
+            progress: Progress::default(),
+            queue_error: None,
+            clearing: false,
         };
+        compare.reload_marks();
+        if compare.progress.different_pins(&compare.comparison) {
+            compare.said = Some("Comparison differs from saved review. Exact file changes keep their marks.".into());
+        }
         if let Some(path) = path {
             let at = compare
                 .files
@@ -130,11 +154,16 @@ impl Compare {
             }
         };
         let moved = comparison != self.comparison;
+        let selected = self.files.files.get(self.cursor).map(|file| &file.path);
+        self.cursor = selected
+            .and_then(|path| files.files.iter().position(|file| &file.path == path))
+            .unwrap_or_else(|| self.cursor.min(files.files.len().saturating_sub(1)));
         self.reading = None;
         self.comparison = comparison;
         self.files = files;
         self.uncommitted = uncommitted(&mut self.repo);
-        self.cursor = self.cursor.min(self.files.files.len().saturating_sub(1));
+        self.scrolled = false;
+        self.reload_marks();
         let moved = if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." };
         let detached = self.taking.detached(&self.comparison, &self.files);
         let said = match detached {
@@ -143,6 +172,51 @@ impl Compare {
             detached => format!("{detached} notes keep the commits they were written on. {moved}"),
         };
         self.said = Some(said);
+    }
+
+    fn reload_marks(&mut self) {
+        match self.store.as_ref().map_err(ToString::to_string).and_then(|s| s.load().map_err(|e| e.to_string())) {
+            Ok(progress) => {
+                self.progress = progress;
+                self.queue_error = None;
+            }
+            Err(e) => {
+                self.queue_error = Some(format!("Can't load review marks: {e}"));
+            }
+        }
+    }
+
+    fn review(&mut self) {
+        let Some(file) = self.files.files.get(self.cursor) else { return };
+        match self
+            .store
+            .as_ref()
+            .map_err(ToString::to_string)
+            .and_then(|s| s.review(&self.progress, &self.comparison, file).map_err(|e| e.to_string()))
+        {
+            Ok(progress) => {
+                self.progress = progress;
+                self.queue_error = None;
+                self.said = Some("Marked reviewed.".into());
+            }
+            Err(e) => self.said = Some(format!("Couldn't mark reviewed: {e}")),
+        }
+    }
+
+    fn clear_marks(&mut self) {
+        match self
+            .store
+            .as_ref()
+            .map_err(ToString::to_string)
+            .and_then(|s| s.clear(&self.progress).map_err(|e| e.to_string()))
+        {
+            Ok(progress) => {
+                self.progress = progress;
+                self.queue_error = None;
+                self.said = Some("Cleared review marks for this comparison.".into());
+            }
+            Err(e) => self.said = Some(format!("Couldn't clear review marks: {e}")),
+        }
     }
 
     fn rows(&self) -> Vec<Row<'_>> {
@@ -185,6 +259,10 @@ impl Compare {
             );
             s.put_fit(1, 1, room, &pins, FAINT);
         }
+        if s.h > 2 {
+            let text = self.queue_error.as_deref().unwrap_or("r refresh · C clear review marks");
+            s.put_fit(1, 2, room, text, FAINT);
+        }
     }
 
     fn draw_list(&mut self, s: &mut Screen) {
@@ -213,7 +291,8 @@ impl Compare {
                 help::draw_hint(s, "", &["r compare again", "q quit"], "? help");
             }
             None => {
-                help::draw_hint(s, "Enter first change", &["r compare again", "q quit"], "? help");
+                let open = if s.w >= 48 { "Enter first change" } else { "Enter open" };
+                help::draw_hint(s, open, &["m mark", "n next unread"], "? help");
             }
         }
     }
@@ -240,20 +319,34 @@ impl Compare {
             Row::File(i) => {
                 let file = &self.files.files[*i];
                 s.put(1, y, 1, letter(file.kind), ui::kind_colour(file.kind));
+                let mark = self.progress.mark(file);
+                let x = if s.w >= 48 {
+                    s.put_fit(3, y, 13, mark.label(), Style::PLAIN);
+                    17
+                } else {
+                    let symbol = match mark {
+                        Mark::Unread => ".",
+                        Mark::Reviewed => "*",
+                        Mark::ChangedAgain => "!",
+                    };
+                    s.put(3, y, 1, symbol, Style::PLAIN);
+                    5
+                };
                 let mut right = room;
                 if file.binary {
                     right -= s.put_right(right, y, "not text", FAINT);
                 } else {
                     right -= ui::size_right(s, right, y, file.add, file.del);
                 }
-                let room = right.saturating_sub(4);
+                let room = right.saturating_sub(x + 1);
+                let end = x + room;
                 let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
-                let mut x = 3 + s.put_middle(3, y, room, name, ui::kind_style(file.kind));
-                if !dir.is_empty() && x + 2 < 3 + room {
-                    x += 1 + s.put_fit(x + 1, y, 3 + room - x - 1, dir, FAINT);
+                let mut x = x + s.put_middle(x, y, room, name, ui::kind_style(file.kind));
+                if !dir.is_empty() && x + 2 < end {
+                    x += 1 + s.put_fit(x + 1, y, end - x - 1, dir, FAINT);
                 }
-                if let Some(from) = file.from.as_deref().filter(|_| x + 7 < 3 + room) {
-                    s.put_fit(x + 1, y, 3 + room - x - 1, &format!("from {from}"), FAINT);
+                if let Some(from) = file.from.as_deref().filter(|_| x + 7 < end) {
+                    s.put_fit(x + 1, y, end - x - 1, &format!("from {from}"), FAINT);
                 }
                 if *i == self.cursor {
                     s.wash(0, y, s.w, Wash::Bar);
@@ -306,6 +399,15 @@ impl Compare {
     }
 
     fn list_key(&mut self, key: Key) -> After {
+        if self.clearing {
+            self.clearing = false;
+            if key == Key::Char('y') {
+                self.clear_marks();
+            } else {
+                self.said = Some("Kept review marks.".into());
+            }
+            return After::Stay;
+        }
         let files = self.files.files.len();
         if let Some(delta) = ui::selection_delta(key, self.shown) {
             match files.checked_sub(1) {
@@ -328,6 +430,38 @@ impl Compare {
             }
             Key::Char('r') => {
                 self.compare_again();
+                After::Stay
+            }
+            Key::Char('m') if files > 0 => {
+                if self.scrolled && self.cursor < self.top {
+                    self.scrolled = false;
+                    self.said = Some("Back to the selected file. Press m to mark it reviewed.".into());
+                } else {
+                    self.review();
+                }
+                After::Stay
+            }
+            Key::Char('n') if files > 0 => {
+                let next = (self.cursor + 1..files)
+                    .chain(0..=self.cursor)
+                    .find(|&i| self.progress.mark(&self.files.files[i]) != Mark::Reviewed);
+                if let Some(at) = next {
+                    self.read(at);
+                } else {
+                    self.said = Some("No unread files in this comparison.".into());
+                }
+                After::Stay
+            }
+            Key::Char('C') => {
+                self.said = Some(
+                    if self.progress.has_marks() {
+                        self.clearing = true;
+                        "Clear marks? y clear · Esc cancel"
+                    } else {
+                        "No loaded review marks to clear."
+                    }
+                    .into(),
+                );
                 After::Stay
             }
             Key::Char('q') | Key::Esc | Key::Ctrl(b'c') if self.taking.may_leave() => After::Leave,
@@ -423,8 +557,14 @@ impl Pane for Compare {
             key("↑↓   ", "move (k j)"),
             key("Enter", "first change"),
             key("r    ", "compare again"),
+            key("m    ", "mark file reviewed"),
+            key("n    ", "open next unread"),
+            key("C    ", "clear review marks"),
             key("p    ", "the notes"),
             key("q Esc", "quit"),
+            HelpRow::new(),
+            note(". unread  * reviewed"),
+            note("! changed again"),
             HelpRow::new(),
             note("Files changed from the"),
             note("merge base to the tip,"),
