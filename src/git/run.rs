@@ -363,8 +363,21 @@ pub(super) fn symbolic_ref(root: &Path, name: &str) -> Option<Option<String>> {
     if !status.success() {
         return (status.code() == Some(1) && raw.is_empty()).then_some(None);
     }
-    let reference = String::from_utf8(raw).ok()?.strip_suffix('\n')?.to_owned();
+    // A branch whose name Milo cannot hold as text is taken as its commit.
+    let Ok(reference) = String::from_utf8(raw) else { return Some(None) };
+    let reference = reference.strip_suffix('\n')?.to_owned();
     (reference.starts_with("refs/") && !reference.contains('\n')).then_some(Some(reference))
+}
+
+/// The answer of a command that says yes or no by exiting with 0 or 1, as
+/// `merge-base --is-ancestor` does. None if it failed.
+pub(super) fn answer(root: &Path, args: &[&str]) -> Option<bool> {
+    let (status, _) = capture(command(root, &[], args), 4096, None).ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// Runs the one kind of Git command that changes a repository, and gives

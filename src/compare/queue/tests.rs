@@ -319,18 +319,6 @@ fn a_detached_head_is_the_review_of_its_commit() {
     assert_eq!(on_branch.progress().mark(file(&files, "a")), Mark::Reviewed);
 }
 
-/// Every review file, in order of name.
-fn saved_reviews(state: &Path) -> String {
-    let mut names: Vec<_> =
-        fs::read_dir(state.join("branch-review")).unwrap().map(|entry| entry.unwrap().path()).collect();
-    names.sort();
-    names
-        .iter()
-        .filter(|path| path.file_name().unwrap().to_str().unwrap().starts_with("review-"))
-        .map(|path| fs::read_to_string(path).unwrap())
-        .collect()
-}
-
 /// A review line of the earlier format, which kept each side as typed.
 fn earlier_review(root: &Path, base: &str, tip: &str, comparison: &Comparison) -> String {
     earlier_review_in(&hex(&preferences::worktree_bytes(&sys::canonicalize(root).unwrap())), base, tip, comparison)
@@ -380,15 +368,114 @@ fn earlier_marks_move_to_the_review_that_owns_them_and_others_are_kept() {
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
     assert!(!marks.exists());
     assert_eq!(fs::read_to_string(marks.with_file_name("marks.moved")).unwrap(), text);
-    let saved = saved_reviews(&state);
-    assert!(saved.contains(&hex(b"/gone")), "{saved}");
+    // Opening any review in the checkout settles all of its earlier reviews.
+    assert!(!waiting(&state, &f.root).exists());
+    let gone = state.join("branch-review").join(waiting_name(&hex(b"/gone")));
+    assert!(fs::read_to_string(&gone).unwrap().contains(&hex(b"/gone")));
     let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && row_says(&text, "Unread", "b"), "{text}");
-    let saved = saved_reviews(&state);
-    let set_aside: Vec<&str> =
-        saved.lines().filter(|line| line.contains(&Identity::Typed(CHECKOUT.into()).token())).collect();
-    assert!(matches!(&set_aside[..], [only] if only.contains(&hex(b"/gone"))), "{saved}");
+}
+
+/// Where this checkout's reviews in the earlier format wait.
+fn waiting(state: &Path, root: &Path) -> PathBuf {
+    let worktree = hex(&preferences::worktree_bytes(&sys::canonicalize(root).unwrap()));
+    state.join("branch-review").join(waiting_name(&worktree))
+}
+
+#[test]
+fn earlier_head_marks_cleared_under_another_name_stay_cleared() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let text = format!(
+        "milo branch reviews 1\n{}{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files, "a")),
+        earlier_mark(file(&files, "b")),
+    );
+    fs::write(&marks, &text).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "refs/heads/main", "topic-a", None, Some(&state)).unwrap();
+    assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
+    pane.key(Key::Char('C'));
+    pane.key(Key::Char('y'));
+    assert!(frame(&mut pane, 80).contains("Cleared review marks"));
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let text = frame(&mut pane, 80);
+    assert!(row_says(&text, "Unread", "a") && row_says(&text, "Unread", "b"), "{text}");
+}
+
+#[test]
+fn earlier_reviews_under_two_names_keep_the_later_tips_marks() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, older, old_files) = store(&f.root, &state, "main", "topic-a");
+    f.write("a", "a changed again on topic a\n");
+    f.commit("follow-up");
+    let (_, newer, new_files) = store(&f.root, &state, "refs/heads/main", "topic-a");
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let text = format!(
+        "milo branch reviews 1\n{}{}{}{}",
+        earlier_review(&f.root, "main", "topic-a", &older),
+        earlier_mark(file(&old_files, "a")),
+        earlier_review(&f.root, "refs/heads/main", "topic-a", &newer),
+        earlier_mark(file(&new_files, "a")),
+    );
+    fs::write(&marks, &text).unwrap();
+    let (saved, _, files) = store(&f.root, &state, "main", "topic-a");
+    assert_eq!(saved.progress().mark(file(&files, "a")), Mark::Reviewed);
+}
+
+#[cfg(unix)]
+#[test]
+fn earlier_marks_that_cannot_stop_waiting_block_the_checkout_until_they_can() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
+    let path = waiting(&state, &f.root);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = format!(
+        "milo branch reviews 1\n{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files, "a"))
+    );
+    fs::write(&path, &text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state)).unwrap();
+    let shown = frame(&mut pane, 80);
+    assert!(shown.contains("Can't load review marks") && row_says(&shown, "Unread", "a"), "{shown}");
+    pane.key(Key::Char('C'));
+    assert!(frame(&mut pane, 80).contains("No loaded review marks to clear"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state)).unwrap();
+    assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
+    assert!(!path.exists());
+    pane.key(Key::Char('C'));
+    pane.key(Key::Char('y'));
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    assert!(row_says(&frame(&mut pane, 80), "Unread", "a"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_branch_name_that_is_not_text_is_reviewed_by_its_commit() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let f = two_topics();
+    let branch = std::ffi::OsStr::from_bytes(b"refs/heads/caf\xe9");
+    for args in [
+        &[std::ffi::OsStr::new("update-ref"), branch, std::ffi::OsStr::new("topic-a")][..],
+        &[std::ffi::OsStr::new("symbolic-ref"), std::ffi::OsStr::new("HEAD"), branch][..],
+    ] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&f.root).args(args).status().unwrap().success());
+    }
+    let repo = Repo::open(&f.root).unwrap();
+    let comparison = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
+    let topic = Comparison::pin(&repo, "main", "topic-a").unwrap();
+    assert_eq!((comparison.tip.reference, comparison.tip.hash), (None, topic.tip.hash));
 }
 
 #[test]
@@ -414,8 +501,7 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     pane.key(Key::Char('m'));
     pane.key(Key::Char('C'));
     pane.key(Key::Char('y'));
-    let set_aside = Identity::Typed(CHECKOUT.into()).token();
-    assert!(saved_reviews(&state).contains(&set_aside));
+    assert!(waiting(&state, &f.root).exists());
     pane.key(Key::Down);
     pane.key(Key::Char('m'));
     drop(pane);
@@ -428,7 +514,7 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     let text = frame(&mut pane, 100);
     assert!(!text.contains("Earlier HEAD marks"), "{text}");
     assert!(row_says(&text, "Changed again", "a") && row_says(&text, "Reviewed", "b"), "{text}");
-    assert!(!saved_reviews(&state).contains(&set_aside));
+    assert!(!waiting(&state, &f.root).exists());
 }
 
 #[test]

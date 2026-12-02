@@ -202,6 +202,12 @@ impl Repo {
         self.resolve(revision).ok_or(Refusal::Git)?.ok_or_else(|| Refusal::Missing(name.to_owned()))
     }
 
+    /// Whether `ancestor` is in the history of `commit`. None if Git could not say,
+    /// as for a commit this repository does not have.
+    pub(crate) fn is_ancestor(&self, ancestor: &str, commit: &str) -> Option<bool> {
+        run::answer(&self.root, &["merge-base", "--is-ancestor", ancestor, commit])
+    }
+
     /// The local branches whose history holds `commit`; none for a commit this
     /// repository does not have. None if Git could not say.
     pub(crate) fn branches_containing(&self, commit: &str) -> Option<Vec<String>> {

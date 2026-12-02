@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -23,7 +23,6 @@ const FROM_MERGE_BASE: &str = "merge-base";
 const LIMIT: u64 = 4 << 20;
 
 type Pins = [String; 5];
-type Reviews = BTreeMap<Key, Progress>;
 
 /// Which review a set of marks belongs to: a checkout, a base and a tip. Each
 /// side is named by what it is rather than how it was typed, so `HEAD` on a
@@ -43,9 +42,6 @@ enum Identity {
     Reference(String),
     /// A commit no reference led to, such as a detached HEAD or a typed object name.
     Commit(String),
-    /// A name the earlier format kept as typed, such as `HEAD`, which does not
-    /// say what it named then. Marks kept under it are set aside.
-    Typed(String),
 }
 
 impl Identity {
@@ -56,23 +52,10 @@ impl Identity {
         }
     }
 
-    /// A side the earlier format saved: as typed, with the reference it matched
-    /// and its commit when marks were last saved. Only a name that followed the
-    /// checkout, such as `HEAD`, cannot be told.
-    fn earlier(name: String, reference: Option<String>, hash: &str) -> Self {
-        let walk = stem(&name).len();
-        match reference {
-            _ if names_checkout(&name) => Self::Typed(name),
-            Some(reference) => Self::Reference(format!("{reference}{}", &name[walk..])),
-            None => Self::Commit(hash.to_owned()),
-        }
-    }
-
     fn token(&self) -> String {
         match self {
             Self::Reference(name) => format!("ref:{}", hex(name.as_bytes())),
             Self::Commit(id) => format!("commit:{id}"),
-            Self::Typed(name) => format!("typed:{}", hex(name.as_bytes())),
         }
     }
 
@@ -81,10 +64,51 @@ impl Identity {
         match kind {
             "ref" => unhex(value).map(Self::Reference),
             "commit" => object_id(value).then(|| Self::Commit(value.to_owned())),
-            "typed" => unhex(value).map(Self::Typed),
             _ => None,
         }
     }
+}
+
+/// A review as the earlier format saved it: the checkout, and each side as typed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Typed {
+    worktree: String,
+    base: String,
+    tip: String,
+}
+
+impl Typed {
+    /// The review these names mean now, worked out from the references and
+    /// commits saved with the marks. Where a side could belong to several
+    /// branches, those branches. None if Git could not say.
+    fn owner(&self, repo: &Repo, pins: &Pins) -> Option<Result<Key, Vec<String>>> {
+        let base = owning_side(repo, &self.base, &pins[0], &pins[2])?;
+        let tip = owning_side(repo, &self.tip, &pins[1], &pins[3])?;
+        Some(match (base, tip) {
+            (Ok(base), Ok(tip)) => Ok(Key { worktree: self.worktree.clone(), base, tip }),
+            (base, tip) => Err(base.err().into_iter().chain(tip.err()).flatten().collect()),
+        })
+    }
+}
+
+/// A side saved with the reference it matched and the commit it led to. A name
+/// that followed the checkout, such as `HEAD`, belongs to the one local branch
+/// that holds that commit, or to the commit when no branch does. Where several
+/// hold it, none is chosen.
+fn owning_side(repo: &Repo, name: &str, reference: &str, commit: &str) -> Option<Result<Identity, Vec<String>>> {
+    let walk = &name[stem(name).len()..];
+    if !names_checkout(name) {
+        return Some(Ok(match reference {
+            "-" => Identity::Commit(commit.to_owned()),
+            reference => Identity::Reference(format!("{}{walk}", unhex(reference)?)),
+        }));
+    }
+    let mut branches = repo.branches_containing(commit)?;
+    Some(match branches.len() {
+        0 => Ok(Identity::Commit(commit.to_owned())),
+        1 => Ok(Identity::Reference(format!("{}{walk}", branches.remove(0)))),
+        _ => Err(branches),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,7 +135,7 @@ struct Change {
     new: Option<Blob>,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(super) struct Progress {
     pins: Option<Pins>,
     marks: BTreeMap<String, Change>,
@@ -145,54 +169,40 @@ impl Progress {
     }
 }
 
-/// A review's marks, and the branches that set-aside marks for the same names
-/// could belong to when more than one could.
+/// Earlier reviews that are one review now, taken in together. Where they
+/// marked a path differently, the review whose tip came after the others' wins.
+fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
+    let tips: Vec<String> = reviews
+        .iter()
+        .map(|progress| progress.pins.as_ref().map_or_else(String::new, |pins| pins[3].clone()))
+        .collect();
+    let after =
+        |i: usize| tips.iter().filter(|tip| **tip != tips[i] && repo.is_ancestor(tip, &tips[i]) == Some(true)).count();
+    let mut ordered: Vec<(usize, Progress)> =
+        reviews.into_iter().enumerate().map(|(i, progress)| (after(i), progress)).collect();
+    ordered.sort_by_key(|(after, _)| std::cmp::Reverse(*after));
+    let mut combined = Progress::default();
+    for (_, progress) in ordered {
+        combined.absorb(progress);
+    }
+    combined
+}
+
+/// A review's marks, and the branches that set-aside marks for its tip could
+/// belong to when more than one could.
 pub(super) struct Loaded {
     pub(super) progress: Progress,
     pub(super) set_aside: Vec<String>,
 }
 
-/// The review that marks set aside under `earlier` belong to, or the branches
-/// that could own them when more than one could. None if Git could not say.
-fn owner(repo: &Repo, earlier: &Key, pins: &Pins) -> Option<Result<Key, Vec<String>>> {
-    let (Identity::Typed(base), Identity::Typed(tip)) = (&earlier.base, &earlier.tip) else { return None };
-    let base = owning_side(repo, base, &pins[0], &pins[2])?;
-    let tip = owning_side(repo, tip, &pins[1], &pins[3])?;
-    Some(match (base, tip) {
-        (Ok(base), Ok(tip)) => Ok(Key { worktree: earlier.worktree.clone(), base, tip }),
-        (base, tip) => Err(base.err().into_iter().chain(tip.err()).flatten().collect()),
-    })
-}
-
-/// A side of set-aside marks, saved with its reference and the commit it led to.
-/// A name that followed the checkout belongs to the one local branch that holds
-/// that commit, or to the commit when no branch does. Where several hold it,
-/// none is chosen.
-fn owning_side(repo: &Repo, name: &str, reference: &str, commit: &str) -> Option<Result<Identity, Vec<String>>> {
-    if !names_checkout(name) {
-        let reference = if reference == "-" { None } else { Some(unhex(reference)?) };
-        return Some(Ok(Identity::earlier(name.to_owned(), reference, commit)));
-    }
-    let mut branches = repo.branches_containing(commit)?;
-    let walk = &name[stem(name).len()..];
-    Some(match branches.len() {
-        0 => Ok(Identity::Commit(commit.to_owned())),
-        1 => Ok(Identity::Reference(format!("{}{walk}", branches.remove(0)))),
-        _ => Err(branches),
-    })
-}
-
 /// Saved reviews. Each review's marks are a file of their own, named after its
-/// key, so marking a file reads and writes only that review. Reviews saved
-/// together in one shared file by earlier versions are moved into files of
-/// their own on first use.
+/// key, so marking a file reads and writes only that review. Reviews that
+/// earlier versions saved together in one shared file wait, a file for each
+/// checkout, until a review in that checkout is opened and can tell whose they are.
 pub(super) struct Store {
     /// The folder of review files, locked while any of them changes.
     dir: PathBuf,
     key: Key,
-    /// Where marks the earlier format saved for these names as typed are set
-    /// aside, when a name followed the checkout.
-    earlier: Option<Key>,
     record: PathBuf,
     root: PathBuf,
     common: Option<PathBuf>,
@@ -209,52 +219,76 @@ impl Store {
             base: Identity::of(&comparison.base),
             tip: Identity::of(&comparison.tip),
         };
-        let (base, tip) = (&comparison.base.name, &comparison.tip.name);
-        let earlier = (names_checkout(base) || names_checkout(tip)).then(|| Key {
-            worktree: key.worktree.clone(),
-            base: Identity::Typed(base.clone()),
-            tip: Identity::Typed(tip.clone()),
-        });
-        Ok(Self { record: dir.join(key.file_name()), dir, key, earlier, root, common })
+        Ok(Self { record: dir.join(key.file_name()), dir, key, root, common })
     }
 
-    /// The review's marks. Marks the earlier format saved for the same names as
-    /// typed are first given to the review that owns them, if one does.
+    /// The review's marks, after giving reviews saved in the earlier format for
+    /// this checkout to the reviews that own them now.
     pub(super) fn load(&self, repo: &Repo) -> io::Result<Loaded> {
         self.check_folder()?;
         if fs::symlink_metadata(self.shared()).is_ok() {
             self.locked(|| Ok(()))?;
         }
-        let mut set_aside = Vec::new();
-        // Set-aside marks that cannot be read stay as they are, and are not this review's.
-        let pinned = self.earlier.as_ref().and_then(|earlier| Some((earlier, read(&self.dir, earlier).ok()??.pins?)));
-        if let Some((earlier, pins)) = pinned {
-            match owner(repo, earlier, &pins) {
-                Some(Ok(owner)) => {
-                    let adopted = self.locked(|| self.adopt(earlier, &pins, &owner));
-                    // Another review's file that cannot take them leaves them set aside.
-                    if owner == self.key {
-                        adopted?;
-                    }
-                }
-                Some(Err(branches)) => set_aside = branches,
-                None => {}
-            }
-        }
+        let set_aside = self.settle(repo)?;
         Ok(Loaded { progress: read(&self.dir, &self.key)?.unwrap_or_default(), set_aside })
     }
 
-    /// Gives the marks set aside under `earlier` to `owner`, unless they have
-    /// changed since their owner was found from `pins`.
-    fn adopt(&self, earlier: &Key, pins: &Pins, owner: &Key) -> io::Result<()> {
-        let Some(progress) = read(&self.dir, earlier)? else { return Ok(()) };
-        if progress.pins.as_ref() != Some(pins) {
-            return Ok(());
+    /// Gives each waiting review of this checkout to the review that owns it now,
+    /// whatever names this review was opened with, and keeps the rest waiting.
+    /// The waiting file is rewritten only after their owners are saved, so marks
+    /// are never in neither place; a review cleared meanwhile in another pane is
+    /// refused as changed. Gives the branches that could own waiting marks for
+    /// this review's tip.
+    fn settle(&self, repo: &Repo) -> io::Result<Vec<String>> {
+        let path = self.dir.join(waiting_name(&self.key.worktree));
+        let Some(text) = read_text(&path)? else { return Ok(Vec::new()) };
+        let waiting = decode_earlier(&text)
+            .filter(|reviews| reviews.iter().all(|(typed, _)| typed.worktree == self.key.worktree))
+            .ok_or_else(|| invalid(&path))?;
+        let mut owned: BTreeMap<Key, Vec<(Typed, Progress)>> = BTreeMap::new();
+        let mut kept = Vec::new();
+        let mut set_aside = Vec::new();
+        for (typed, progress) in waiting {
+            match progress.pins.as_ref().and_then(|pins| typed.owner(repo, pins)) {
+                Some(Ok(key)) => owned.entry(key).or_default().push((typed, progress)),
+                Some(Err(branches)) => {
+                    if self.could_own(&branches) {
+                        set_aside.extend(branches);
+                    }
+                    kept.push((typed, progress));
+                }
+                None => kept.push((typed, progress)),
+            }
         }
-        let mut owned = read(&self.dir, owner)?.unwrap_or_default();
-        owned.absorb(progress);
-        write(&self.dir, owner, &owned)?;
-        remove(&self.dir, earlier)
+        if owned.is_empty() {
+            return Ok(set_aside);
+        }
+        self.locked(|| {
+            if read_text(&path)?.as_deref() != Some(text.as_str()) {
+                return Ok(());
+            }
+            for (key, reviews) in owned {
+                let Ok(own) = read(&self.dir, &key) else {
+                    kept.extend(reviews);
+                    continue;
+                };
+                let mut own = own.unwrap_or_default();
+                own.absorb(combine(repo, reviews.iter().map(|(_, progress)| progress.clone()).collect()));
+                if write(&self.dir, &key, &own).is_err() {
+                    kept.extend(reviews);
+                }
+            }
+            if kept.is_empty() { remove_path(&path) } else { write_text(&self.dir, &path, &encode_earlier(&kept)) }
+        })?;
+        Ok(set_aside)
+    }
+
+    /// This review's tip is one of `branches`, or a walk from one.
+    fn could_own(&self, branches: &[String]) -> bool {
+        let Identity::Reference(tip) = &self.key.tip else { return false };
+        branches.iter().any(|branch| {
+            tip.strip_prefix(branch.as_str()).is_some_and(|walk| walk.is_empty() || walk.starts_with(['~', '^']))
+        })
     }
 
     pub(super) fn review(
@@ -282,13 +316,13 @@ impl Store {
             if read(&self.dir, &self.key)?.is_some_and(|current| current != *expected) {
                 return Err(conflict());
             }
-            remove(&self.dir, &self.key)?;
+            remove_path(&self.record)?;
             Ok(Progress::default())
         })
     }
 
     /// Runs `change` with the folder locked, after moving any shared file's
-    /// reviews into files of their own.
+    /// reviews into the waiting files of their checkouts.
     fn locked<T>(&self, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         self.check_folder()?;
         preferences::locked(&self.record, |_| {
@@ -302,21 +336,28 @@ impl Store {
         self.dir.join("marks")
     }
 
-    /// Moves each review of the shared file into a file of its own, taking in
-    /// any marks a review's own file already has first, then keeps the shared
-    /// file under another name. A shared file that cannot be read is left as it is.
+    /// Moves the shared file's reviews into a waiting file for each checkout,
+    /// replacing any earlier copy of the same review, then keeps the shared file
+    /// under another name. A shared file that cannot be read is left as it is.
     fn move_shared(&self) -> io::Result<()> {
         let shared = self.shared();
-        let text = match preferences::read(&shared, LIMIT) {
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(invalid(&shared)),
-            other => other?,
-        };
-        let Some(text) = text else { return Ok(()) };
-        let (reviews, _) = decode(&text).ok_or_else(|| invalid(&shared))?;
-        for (key, progress) in reviews {
-            let mut own = read(&self.dir, &key)?.unwrap_or_default();
-            own.absorb(progress);
-            write(&self.dir, &key, &own)?;
+        let Some(text) = read_text(&shared)? else { return Ok(()) };
+        let reviews = decode_earlier(&text).ok_or_else(|| invalid(&shared))?;
+        let mut checkouts: BTreeMap<String, Vec<(Typed, Progress)>> = BTreeMap::new();
+        for (typed, progress) in reviews {
+            checkouts.entry(typed.worktree.clone()).or_default().push((typed, progress));
+        }
+        for (worktree, reviews) in checkouts {
+            let path = self.dir.join(waiting_name(&worktree));
+            let mut waiting = match read_text(&path)? {
+                None => Vec::new(),
+                Some(text) => decode_earlier(&text).ok_or_else(|| invalid(&path))?,
+            };
+            for (typed, progress) in reviews {
+                waiting.retain(|(other, _)| *other != typed);
+                waiting.push((typed, progress));
+            }
+            write_text(&self.dir, &path, &encode_earlier(&waiting))?;
         }
         fs::rename(&shared, self.dir.join("marks.moved"))
     }
@@ -372,30 +413,40 @@ fn object(blob: Option<&Blob>) -> String {
     blob.map_or_else(|| "-".to_owned(), |b| format!("{:o}:{}", b.mode, b.id))
 }
 
-fn encode<'a>(reviews: impl IntoIterator<Item = (&'a Key, &'a Progress)>) -> String {
-    let mut text = format!("{HEADER}\n");
-    for (key, progress) in reviews {
-        let pins = progress.pins.as_ref().expect("saved review has comparison pins");
+fn encode_marks(text: &mut String, progress: &Progress) {
+    for (path, change) in &progress.marks {
         writeln!(
             text,
-            "review {} {FROM_MERGE_BASE} {} {} {}",
-            key.worktree,
-            key.base.token(),
-            key.tip.token(),
-            pins.join(" ")
+            "file {} {} {} {}",
+            hex(path.as_bytes()),
+            optional_text(change.from.as_deref()),
+            object(change.old.as_ref()),
+            object(change.new.as_ref()),
         )
         .expect("writing to a string");
-        for (path, change) in &progress.marks {
-            writeln!(
-                text,
-                "file {} {} {} {}",
-                hex(path.as_bytes()),
-                optional_text(change.from.as_deref()),
-                object(change.old.as_ref()),
-                object(change.new.as_ref()),
-            )
-            .expect("writing to a string");
-        }
+    }
+}
+
+fn encode(key: &Key, progress: &Progress) -> String {
+    let pins = progress.pins.as_ref().expect("saved review has comparison pins");
+    let mut text = format!(
+        "{HEADER}\nreview {} {FROM_MERGE_BASE} {} {} {}\n",
+        key.worktree,
+        key.base.token(),
+        key.tip.token(),
+        pins.join(" ")
+    );
+    encode_marks(&mut text, progress);
+    text
+}
+
+fn encode_earlier(reviews: &[(Typed, Progress)]) -> String {
+    let mut text = format!("{EARLIER_HEADER}\n");
+    for (typed, progress) in reviews {
+        let pins = progress.pins.as_ref().expect("saved review has comparison pins");
+        let (base, tip) = (hex(typed.base.as_bytes()), hex(typed.tip.as_bytes()));
+        writeln!(text, "review {} {base} {tip} {}", typed.worktree, pins.join(" ")).expect("writing to a string");
+        encode_marks(&mut text, progress);
     }
     text
 }
@@ -435,20 +486,15 @@ fn fields<const N: usize>(line: &str) -> Option<[&str; N]> {
     parts.next().is_none().then_some(fields)
 }
 
-/// Reviews in either format, and whether it was the earlier one. Earlier reviews
-/// that name the same review now are taken in together.
-fn decode(text: &str) -> Option<(Reviews, bool)> {
+/// The reviews of a file: its header, then each review line, read by `review`,
+/// followed by the marks of its files.
+fn decode<T>(text: &str, header: &str, review: impl Fn(&str) -> Option<(T, Pins)>) -> Option<Vec<(T, Progress)>> {
     text.ends_with('\n').then_some(())?;
     let mut lines = text.lines().peekable();
-    let earlier = match lines.next()? {
-        HEADER => false,
-        EARLIER_HEADER => true,
-        _ => return None,
-    };
-    let mut all = Reviews::new();
+    (lines.next()? == header).then_some(())?;
+    let mut reviews = Vec::new();
     while let Some(line) = lines.next() {
-        let line = line.strip_prefix("review ")?;
-        let (key, pins) = if earlier { earlier_review(line)? } else { review(line)? };
+        let (saved, pins) = review(line.strip_prefix("review ")?)?;
         let mut marks = BTreeMap::new();
         while let Some(file) = lines.peek().and_then(|line| line.strip_prefix("file ")) {
             lines.next();
@@ -462,14 +508,16 @@ fn decode(text: &str) -> Option<(Reviews, bool)> {
         if marks.is_empty() {
             return None;
         }
-        let progress = Progress { pins: Some(pins), marks };
-        if earlier {
-            all.entry(key).or_default().absorb(progress);
-        } else if all.insert(key, progress).is_some() {
-            return None;
-        }
+        reviews.push((saved, Progress { pins: Some(pins), marks }));
     }
-    Some((all, earlier))
+    Some(reviews)
+}
+
+/// Reviews in the earlier format, each saved once.
+fn decode_earlier(text: &str) -> Option<Vec<(Typed, Progress)>> {
+    let reviews = decode(text, EARLIER_HEADER, earlier_review)?;
+    let mut seen = BTreeSet::new();
+    reviews.iter().all(|(typed, _)| seen.insert(typed)).then_some(reviews)
 }
 
 fn review(line: &str) -> Option<(Key, Pins)> {
@@ -479,26 +527,11 @@ fn review(line: &str) -> Option<(Key, Pins)> {
     Some((key, saved_pins([base_ref, tip_ref, base_id, tip_id, merge_base])?))
 }
 
-/// A review in the earlier format, under the key it has now.
-fn earlier_review(line: &str) -> Option<(Key, Pins)> {
+fn earlier_review(line: &str) -> Option<(Typed, Pins)> {
     let [worktree, base, tip, base_ref, tip_ref, base_id, tip_id, merge_base] = fields(line)?;
     hex_token(worktree).then_some(())?;
-    let pins = saved_pins([base_ref, tip_ref, base_id, tip_id, merge_base])?;
-    let reference = |word: &str| if word == "-" { Some(None) } else { unhex(word).map(Some) };
-    let (base, tip) = (unhex(base)?, unhex(tip)?);
-    let worktree = worktree.to_owned();
-    // A review that named the checkout keeps both names as typed until it is
-    // known whose it is, so that no two such reviews are taken in together.
-    let key = if names_checkout(&base) || names_checkout(&tip) {
-        Key { worktree, base: Identity::Typed(base), tip: Identity::Typed(tip) }
-    } else {
-        Key {
-            worktree,
-            base: Identity::earlier(base, reference(base_ref)?, base_id),
-            tip: Identity::earlier(tip, reference(tip_ref)?, tip_id),
-        }
-    };
-    Some((key, pins))
+    let typed = Typed { worktree: worktree.to_owned(), base: unhex(base)?, tip: unhex(tip)? };
+    Some((typed, saved_pins([base_ref, tip_ref, base_id, tip_id, merge_base])?))
 }
 
 fn saved_pins(words: [&str; 5]) -> Option<Pins> {
@@ -508,54 +541,65 @@ fn saved_pins(words: [&str; 5]) -> Option<Pins> {
     valid.then(|| words.map(str::to_owned))
 }
 
+/// The 64-bit FNV-1a of `text`, for naming files.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 impl Key {
     /// The name of the review's file: a hash of the key, which the file repeats
     /// in full so that two keys with one hash are told apart.
     fn file_name(&self) -> String {
-        let text = format!("{} {} {}", self.worktree, self.base.token(), self.tip.token());
-        let hash = text
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-        format!("review-{hash:016x}")
+        format!("review-{:016x}", fnv(&format!("{} {} {}", self.worktree, self.base.token(), self.tip.token())))
     }
+}
+
+/// The name of the file where a checkout's reviews in the earlier format wait.
+fn waiting_name(worktree: &str) -> String {
+    format!("earlier-{:016x}", fnv(worktree))
 }
 
 /// A review's marks from its own file, if it has one. A file holding another
 /// review is refused rather than replaced.
 fn read(dir: &Path, key: &Key) -> io::Result<Option<Progress>> {
     let path = dir.join(key.file_name());
-    let text = match preferences::read(&path, LIMIT) {
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(invalid(&path)),
-        other => other?,
-    };
-    let Some(text) = text else { return Ok(None) };
-    let Some((mut reviews, false)) = decode(&text) else { return Err(invalid(&path)) };
-    match (reviews.remove(key), reviews.is_empty()) {
-        (Some(progress), true) => Ok(Some(progress)),
-        (None, true) => Err(invalid(&path)),
-        _ => Err(io::Error::other(format!("{} holds marks of another comparison", path.display()))),
+    let Some(text) = read_text(&path)? else { return Ok(None) };
+    let reviews = decode(&text, HEADER, review).ok_or_else(|| invalid(&path))?;
+    match <[_; 1]>::try_from(reviews) {
+        Ok([(saved, progress)]) if saved == *key => Ok(Some(progress)),
+        Ok(_) => Err(io::Error::other(format!("{} holds marks of another comparison", path.display()))),
+        Err(_) => Err(invalid(&path)),
+    }
+}
+
+fn read_text(path: &Path) -> io::Result<Option<String>> {
+    match preferences::read(path, LIMIT) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(invalid(path)),
+        other => other,
     }
 }
 
 fn write(dir: &Path, key: &Key, progress: &Progress) -> io::Result<()> {
-    let text = encode([(key, progress)]);
+    write_text(dir, &dir.join(key.file_name()), &encode(key, progress))
+}
+
+fn write_text(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
     if text.len() as u64 > LIMIT {
         return Err(io::Error::other("too many review marks for this comparison"));
     }
-    preferences::replace(dir, &dir.join(key.file_name()), &text)
+    preferences::replace(dir, path, text)
 }
 
-/// Removes a review's file. Like a change, it is refused when the file is
+/// Removes a saved file. Like a change, it is refused when the file is
 /// read-only, although unlinking needs only a writable folder.
-fn remove(dir: &Path, key: &Key) -> io::Result<()> {
-    let path = dir.join(key.file_name());
-    match fs::symlink_metadata(&path) {
+fn remove_path(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(info) if info.permissions().readonly() => {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is read-only", path.display())))
         }
-        Ok(_) => fs::remove_file(&path),
+        Ok(_) => fs::remove_file(path),
     }
 }
 
