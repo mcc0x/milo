@@ -9,6 +9,7 @@ mod edit;
 #[cfg(test)]
 mod edit_tests;
 mod find;
+mod goto;
 mod handed;
 mod inbox;
 mod markdown;
@@ -150,6 +151,7 @@ pub struct Reader {
     /// The draft, while the file is being edited.
     editor: Option<Box<Editor>>,
     find: Option<find::Find>,
+    goto: Option<goto::Goto>,
     actions: Option<Menu>,
     hints: Hints,
     /// The draft's top line, while the freshly inspected source is still loading.
@@ -600,6 +602,7 @@ impl Reader {
             read_only: None,
             editor: None,
             find: None,
+            goto: None,
             actions: None,
             hints: Hints::default(),
             pending_editor_line: None,
@@ -658,6 +661,7 @@ impl Reader {
             return;
         }
         self.find = None;
+        self.goto = None;
         self.spot = Some(spot);
         if let Some(preview) = &mut self.markdown_preview {
             preview.close_sections();
@@ -817,6 +821,10 @@ impl Pane for Reader {
                 key("n N  ", "next/prev in Find"),
                 key("Esc  ", "cancel Find"),
                 HelpRow::new(),
+                heading("Go to line"),
+                key(":    ", "go to line"),
+                key("Enter", "go (Esc cancels)"),
+                HelpRow::new(),
             ]);
         }
         rows.extend([
@@ -899,7 +907,7 @@ impl Pane for Reader {
     }
 
     fn editing(&self) -> bool {
-        self.editor.is_some() || self.find.is_some()
+        self.editor.is_some() || self.find.is_some() || self.goto.is_some()
     }
 
     fn paste(&mut self, text: Option<&str>) -> After {
@@ -909,6 +917,7 @@ impl Pane for Reader {
                 let step = editor.paste(text, now);
                 self.apply(step, now)
             }
+            None if self.goto.is_some() => self.paste_goto(text),
             None => self.paste_find(text),
         }
     }
@@ -1029,6 +1038,9 @@ impl Reader {
         if self.find.is_some() {
             return self.find_key(key);
         }
+        if self.goto.is_some() {
+            return self.goto_key(key, now);
+        }
         if let Some(menu) = &mut self.actions {
             return match menu.key(key) {
                 actions::Step::Stay => After::Stay,
@@ -1118,6 +1130,10 @@ impl Reader {
         match key {
             Key::Char('/') if self.find_available() => {
                 self.find = Some(find::Find::default());
+                return After::Stay;
+            }
+            Key::Char(':') if self.goto_available() => {
+                self.goto = Some(goto::Goto::default());
                 return After::Stay;
             }
             Key::Char('q') | Key::Esc => return After::Leave,

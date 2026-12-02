@@ -227,7 +227,7 @@ impl Reader {
             return;
         }
         let notice = self.change_notice.map(|(notice, _)| notice);
-        if hint || self.find.is_none() {
+        if hint || self.find.is_none() && self.goto.is_none() {
             let right = match notice {
                 Some(notice) if !hint => draw_change_notice(s, 0, notice).start,
                 _ => self.draw_details(s),
@@ -240,6 +240,10 @@ impl Reader {
         if let Some(find) = &self.find {
             let y = if hint { s.h - 1 } else { 0 };
             find.draw(s, y);
+            return;
+        }
+        if let Some(goto) = &self.goto {
+            goto.draw(s, if hint { s.h - 1 } else { 0 });
             return;
         }
         if hint {
