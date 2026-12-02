@@ -19,7 +19,8 @@ pub struct Named {
     /// As it was typed.
     pub name: String,
     /// The full name of the branch, tag or remote branch it matched, or that a
-    /// suffix such as `~1` started from, if any.
+    /// suffix such as `~1` started from, if any. For `HEAD` it is the branch
+    /// checked out then, and none when HEAD was detached.
     pub reference: Option<String>,
     /// The commit's full object name.
     pub hash: String,
@@ -127,6 +128,14 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// The part of `name` that names a reference: all of it, unless a suffix such as
+/// `~1`, `^2` or `@{u}` walks on from there. No reference name holds these
+/// characters, so the reference a walk starts from is checked before Git walks
+/// from whichever it would take.
+pub(crate) fn stem(name: &str) -> &str {
+    name.find(['~', '^', ':']).into_iter().chain(name.find("@{")).min().map_or(name, |at| &name[..at])
+}
+
 /// A name Milo passes to Git as one revision: not an option, a range or a control.
 fn usable(name: &str) -> bool {
     !name.is_empty()
@@ -142,11 +151,11 @@ impl Repo {
         if !usable(name) {
             return Err(Refusal::Unusable(name.to_owned()));
         }
-        // A suffix such as ~1, ^2 or @{u} walks on from a reference, so the
-        // reference it starts from must be one too, checked before Git walks from
-        // whichever it would take. No reference name holds these characters.
-        let stem = name.find(['~', '^', ':']).into_iter().chain(name.find("@{")).min().map_or(name, |at| &name[..at]);
+        let stem = stem(name);
         let missing = || Refusal::Missing(name.to_owned());
+        if matches!(stem, "HEAD" | "@") {
+            return self.name_checkout(name, stem.len());
+        }
         let reference = if stem.is_empty() {
             None
         } else {
@@ -155,6 +164,32 @@ impl Repo {
         };
         let hash = self.resolve(&format!("{name}^{{commit}}")).ok_or(Refusal::Git)?.ok_or_else(missing)?;
         Ok(Named { name: name.to_owned(), reference, hash })
+    }
+
+    /// `HEAD`, or a walk from it such as `HEAD~1`, by the branch checked out now.
+    /// The branch is read first and the commit through it, so the two agree
+    /// even if another branch is checked out meanwhile.
+    fn name_checkout(&self, name: &str, stem: usize) -> Result<Named, Refusal> {
+        let branch = self.require(run::symbolic_ref(&self.root, "HEAD")).ok_or(Refusal::Git)?;
+        let revision = match &branch {
+            Some(branch) => format!("{branch}{}", &name[stem..]),
+            None => name.to_owned(),
+        };
+        let hash = self
+            .resolve(&format!("{revision}^{{commit}}"))
+            .ok_or(Refusal::Git)?
+            .ok_or_else(|| Refusal::Missing(name.to_owned()))?;
+        Ok(Named { name: name.to_owned(), reference: branch, hash })
+    }
+
+    /// The local branches whose history holds `commit`; none for a commit this
+    /// repository does not have. None if Git could not say.
+    pub(crate) fn branches_containing(&self, commit: &str) -> Option<Vec<String>> {
+        if self.resolve(&format!("{commit}^{{commit}}"))?.is_none() {
+            return Some(Vec::new());
+        }
+        let raw = self.git(&["for-each-ref", "--format=%(refname)", "--contains", commit, "refs/heads/"])?;
+        Some(String::from_utf8(raw).ok()?.lines().map(str::to_owned).collect())
     }
 
     /// The one reference `name` means, if it means one. Where it could mean

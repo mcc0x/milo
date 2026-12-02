@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::Comparison;
-use crate::git::compare::{Blob, ComparedFile};
+use crate::git::compare::{Blob, ComparedFile, Named, stem};
 use crate::git::worktrees::hex;
 use crate::git::{CommitId, Repo};
 use crate::{fs_ops, preferences, sys};
@@ -12,12 +12,77 @@ use crate::{fs_ops, preferences, sys};
 #[cfg(test)]
 mod tests;
 
-const HEADER: &str = "milo branch reviews 1";
+const HEADER: &str = "milo branch reviews 2";
+/// The format that saved each side as it was typed, so that `HEAD` stood for
+/// whichever branch was checked out.
+const EARLIER_HEADER: &str = "milo branch reviews 1";
+/// Every review is counted from the merge base. The word is saved with each
+/// review so that one counted another way is never mistaken for it.
+const FROM_MERGE_BASE: &str = "merge-base";
 const LIMIT: u64 = 4 << 20;
 
-type Scope = [String; 3];
 type Pins = [String; 5];
-type Reviews = BTreeMap<Scope, Progress>;
+type Reviews = BTreeMap<Key, Progress>;
+
+/// Which review a set of marks belongs to: a checkout, a base and a tip. Each
+/// side is named by what it is rather than how it was typed, so `HEAD` on a
+/// branch and that branch's name are one review, and two branches checked out
+/// in turn are two.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    worktree: String,
+    base: Identity,
+    tip: Identity,
+}
+
+/// What a side of a review is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Identity {
+    /// A reference in full, then any walk from it such as `~1`.
+    Reference(String),
+    /// A commit no reference led to, such as a detached HEAD or a typed object name.
+    Commit(String),
+    /// A name the earlier format kept as typed, such as `HEAD`, whose branch it does not say.
+    Typed(String),
+}
+
+impl Identity {
+    fn of(side: &Named) -> Self {
+        match &side.reference {
+            Some(reference) => Self::Reference(format!("{reference}{}", &side.name[stem(&side.name).len()..])),
+            None => Self::Commit(side.hash.clone()),
+        }
+    }
+
+    /// A side the earlier format saved: as typed, with the reference it matched
+    /// and its commit when marks were last saved. Only `HEAD` cannot be told.
+    fn earlier(name: String, reference: Option<String>, hash: &str) -> Self {
+        let walk = stem(&name).len();
+        match reference {
+            _ if matches!(&name[..walk], "HEAD" | "@") => Self::Typed(name),
+            Some(reference) => Self::Reference(format!("{reference}{}", &name[walk..])),
+            None => Self::Commit(hash.to_owned()),
+        }
+    }
+
+    fn token(&self) -> String {
+        match self {
+            Self::Reference(name) => format!("ref:{}", hex(name.as_bytes())),
+            Self::Commit(id) => format!("commit:{id}"),
+            Self::Typed(name) => format!("typed:{}", hex(name.as_bytes())),
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        let (kind, value) = word.split_once(':')?;
+        match kind {
+            "ref" => unhex(value).map(Self::Reference),
+            "commit" => object_id(value).then(|| Self::Commit(value.to_owned())),
+            "typed" => unhex(value).map(Self::Typed),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mark {
@@ -65,11 +130,48 @@ impl Progress {
     pub(super) fn different_pins(&self, comparison: &Comparison) -> bool {
         self.pins.as_ref().is_some_and(|seen| *seen != pins(comparison))
     }
+
+    /// Takes in marks of the same review saved apart, keeping its own where both have one.
+    fn absorb(&mut self, other: Self) {
+        if self.pins.is_none() {
+            self.pins = other.pins;
+        }
+        for (path, change) in other.marks {
+            self.marks.entry(path).or_insert(change);
+        }
+    }
+}
+
+/// A review's marks, and the branches that earlier marks for `HEAD` in this
+/// checkout could belong to when more than one could.
+pub(super) struct Loaded {
+    pub(super) progress: Progress,
+    pub(super) set_aside: Vec<String>,
+}
+
+/// Who earlier marks for `HEAD` belong to.
+enum Owner {
+    One(Identity),
+    Several(Vec<String>),
+}
+
+impl Owner {
+    /// The marks were saved while HEAD was at `commit`. The one local branch that
+    /// holds it owns them; with none, the commit itself does. Where several hold
+    /// it, none is chosen.
+    fn of(repo: &Repo, commit: &str) -> Option<Self> {
+        let mut branches = repo.branches_containing(commit)?;
+        Some(match branches.len() {
+            0 => Self::One(Identity::Commit(commit.to_owned())),
+            1 => Self::One(Identity::Reference(branches.remove(0))),
+            _ => Self::Several(branches),
+        })
+    }
 }
 
 pub(super) struct Store {
     path: PathBuf,
-    scope: Scope,
+    key: Key,
     root: PathBuf,
     common: Option<PathBuf>,
 }
@@ -81,19 +183,47 @@ impl Store {
         let state = state.filter(|path| path.is_absolute()).ok_or_else(|| io::Error::other("no Milo state folder"))?;
         Ok(Self {
             path: state.join("branch-review").join("marks"),
-            scope: [
-                hex(&preferences::worktree_bytes(&root)),
-                hex(comparison.base.name.as_bytes()),
-                hex(comparison.tip.name.as_bytes()),
-            ],
+            key: Key {
+                worktree: hex(&preferences::worktree_bytes(&root)),
+                base: Identity::of(&comparison.base),
+                tip: Identity::of(&comparison.tip),
+            },
             root,
             common,
         })
     }
 
-    pub(super) fn load(&self) -> io::Result<Progress> {
+    /// The review's marks. Marks the earlier format saved for `HEAD` with this
+    /// checkout and base are first given to the review that owns them, if one does.
+    pub(super) fn load(&self, repo: &Repo) -> io::Result<Loaded> {
         self.check_folder()?;
-        Ok(self.all()?.remove(&self.scope).unwrap_or_default())
+        let (mut all, earlier_format) = self.all()?;
+        let earlier = self.earlier();
+        let seen_at = all.get(&earlier).and_then(|progress| Some(progress.pins.as_ref()?[3].clone()));
+        let owner = seen_at.as_deref().and_then(|commit| Owner::of(repo, commit));
+        let set_aside = match &owner {
+            Some(Owner::Several(branches)) => branches.clone(),
+            _ => Vec::new(),
+        };
+        let progress = match (owner, seen_at) {
+            (Some(Owner::One(identity)), Some(commit)) => self.update(|all| {
+                let Some(progress) = all.get(&earlier) else { return Ok(()) };
+                if progress.pins.as_ref().is_some_and(|pins| pins[3] == commit) {
+                    let progress = all.remove(&earlier).expect("present");
+                    let owner = Key { tip: identity, ..earlier.clone() };
+                    all.entry(owner).or_default().absorb(progress);
+                }
+                Ok(())
+            })?,
+            _ if earlier_format => self.update(|_| Ok(()))?,
+            _ => all.remove(&self.key).unwrap_or_default(),
+        };
+        Ok(Loaded { progress, set_aside })
+    }
+
+    /// Where the earlier format kept this checkout's marks for `HEAD` against this base.
+    fn earlier(&self) -> Key {
+        Key { tip: Identity::Typed("HEAD".into()), ..self.key.clone() }
     }
 
     pub(super) fn review(
@@ -104,7 +234,7 @@ impl Store {
     ) -> io::Result<Progress> {
         self.update(|all| {
             let change = Change { from: file.from.clone(), old: file.old.clone(), new: file.new.clone() };
-            let progress = all.entry(self.scope.clone()).or_default();
+            let progress = all.entry(self.key.clone()).or_default();
             let current = progress.marks.get(&file.path);
             if current != Some(&change) && current != expected.marks.get(&file.path) {
                 return Err(conflict());
@@ -117,11 +247,11 @@ impl Store {
 
     pub(super) fn clear(&self, expected: &Progress) -> io::Result<Progress> {
         self.update(|all| {
-            if let Some(current) = all.get(&self.scope) {
+            if let Some(current) = all.get(&self.key) {
                 if current != expected {
                     return Err(conflict());
                 }
-                all.remove(&self.scope);
+                all.remove(&self.key);
             }
             Ok(())
         })
@@ -130,25 +260,26 @@ impl Store {
     fn update(&self, edit: impl FnOnce(&mut Reviews) -> io::Result<()>) -> io::Result<Progress> {
         self.check_folder()?;
         preferences::locked(&self.path, |dir| {
-            let mut all = self.all()?;
+            let (mut all, _) = self.all()?;
             edit(&mut all)?;
             let text = encode(&all);
             if text.len() as u64 > LIMIT {
                 return Err(io::Error::other("review storage is full; clear unused review marks"));
             }
             preferences::replace(dir, &self.path, &text)?;
-            Ok(all.remove(&self.scope).unwrap_or_default())
+            Ok(all.remove(&self.key).unwrap_or_default())
         })
     }
 
-    fn all(&self) -> io::Result<Reviews> {
+    /// Every saved review, and whether they were saved in the earlier format.
+    fn all(&self) -> io::Result<(Reviews, bool)> {
         let dir = self.path.parent().expect("marks have a state folder");
         match fs_ops::open_dir(dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Reviews::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Reviews::new(), false)),
             other => other?,
         };
         match preferences::read(&self.path, LIMIT)? {
-            None => Ok(Reviews::new()),
+            None => Ok((Reviews::new(), false)),
             Some(text) => {
                 decode(&text).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid review marks"))
             }
@@ -209,9 +340,17 @@ fn object(blob: Option<&Blob>) -> String {
 
 fn encode(all: &Reviews) -> String {
     let mut text = format!("{HEADER}\n");
-    for (scope, progress) in all {
+    for (key, progress) in all {
         let pins = progress.pins.as_ref().expect("saved review has comparison pins");
-        writeln!(text, "review {} {}", scope.join(" "), pins.join(" ")).expect("writing to a string");
+        writeln!(
+            text,
+            "review {} {FROM_MERGE_BASE} {} {} {}",
+            key.worktree,
+            key.base.token(),
+            key.tip.token(),
+            pins.join(" ")
+        )
+        .expect("writing to a string");
         for (path, change) in &progress.marks {
             writeln!(
                 text,
@@ -262,20 +401,20 @@ fn fields<const N: usize>(line: &str) -> Option<[&str; N]> {
     parts.next().is_none().then_some(fields)
 }
 
-fn decode(text: &str) -> Option<Reviews> {
+/// Reviews in either format, and whether it was the earlier one. Earlier reviews
+/// that name the same review now are taken in together.
+fn decode(text: &str) -> Option<(Reviews, bool)> {
     text.ends_with('\n').then_some(())?;
     let mut lines = text.lines().peekable();
-    (lines.next()? == HEADER).then_some(())?;
+    let earlier = match lines.next()? {
+        HEADER => false,
+        EARLIER_HEADER => true,
+        _ => return None,
+    };
     let mut all = Reviews::new();
     while let Some(line) = lines.next() {
-        let [root, base, tip, base_ref, tip_ref, base_id, tip_id, merge_base] = fields(line.strip_prefix("review ")?)?;
-        if !hex_token(root)
-            || [base, tip].iter().any(|word| unhex(word).is_none())
-            || [base_ref, tip_ref].iter().any(|word| *word != "-" && unhex(word).is_none())
-            || [base_id, tip_id, merge_base].iter().any(|word| !object_id(word))
-        {
-            return None;
-        }
+        let line = line.strip_prefix("review ")?;
+        let (key, pins) = if earlier { earlier_review(line)? } else { review(line)? };
         let mut marks = BTreeMap::new();
         while let Some(file) = lines.peek().and_then(|line| line.strip_prefix("file ")) {
             lines.next();
@@ -286,10 +425,43 @@ fn decode(text: &str) -> Option<Reviews> {
                 return None;
             }
         }
-        let pins = Some([base_ref, tip_ref, base_id, tip_id, merge_base].map(str::to_owned));
-        if marks.is_empty() || all.insert([root, base, tip].map(str::to_owned), Progress { pins, marks }).is_some() {
+        if marks.is_empty() {
+            return None;
+        }
+        let progress = Progress { pins: Some(pins), marks };
+        if earlier {
+            all.entry(key).or_default().absorb(progress);
+        } else if all.insert(key, progress).is_some() {
             return None;
         }
     }
-    Some(all)
+    Some((all, earlier))
+}
+
+fn review(line: &str) -> Option<(Key, Pins)> {
+    let [worktree, counted, base, tip, base_ref, tip_ref, base_id, tip_id, merge_base] = fields(line)?;
+    (hex_token(worktree) && counted == FROM_MERGE_BASE).then_some(())?;
+    let key = Key { worktree: worktree.to_owned(), base: Identity::parse(base)?, tip: Identity::parse(tip)? };
+    Some((key, saved_pins([base_ref, tip_ref, base_id, tip_id, merge_base])?))
+}
+
+/// A review in the earlier format, under the key it has now.
+fn earlier_review(line: &str) -> Option<(Key, Pins)> {
+    let [worktree, base, tip, base_ref, tip_ref, base_id, tip_id, merge_base] = fields(line)?;
+    hex_token(worktree).then_some(())?;
+    let pins = saved_pins([base_ref, tip_ref, base_id, tip_id, merge_base])?;
+    let reference = |word: &str| if word == "-" { Some(None) } else { unhex(word).map(Some) };
+    let key = Key {
+        worktree: worktree.to_owned(),
+        base: Identity::earlier(unhex(base)?, reference(base_ref)?, base_id),
+        tip: Identity::earlier(unhex(tip)?, reference(tip_ref)?, tip_id),
+    };
+    Some((key, pins))
+}
+
+fn saved_pins(words: [&str; 5]) -> Option<Pins> {
+    let [base_ref, tip_ref, base_id, tip_id, merge_base] = words;
+    let valid = [base_ref, tip_ref].iter().all(|word| *word == "-" || unhex(word).is_some())
+        && [base_id, tip_id, merge_base].iter().all(|word| object_id(word));
+    valid.then(|| words.map(str::to_owned))
 }

@@ -356,6 +356,17 @@ pub(super) fn optional_oid(root: &Path, guard: &[String], args: &[&str]) -> Opti
     }
 }
 
+/// The reference a symbolic reference such as HEAD points to, or none when it
+/// points straight at a commit, as a detached HEAD does.
+pub(super) fn symbolic_ref(root: &Path, name: &str) -> Option<Option<String>> {
+    let (status, raw) = capture(command(root, &[], &["symbolic-ref", "--quiet", name]), 4096, None).ok()?;
+    if !status.success() {
+        return (status.code() == Some(1) && raw.is_empty()).then_some(None);
+    }
+    let reference = String::from_utf8(raw).ok()?.strip_suffix('\n')?.to_owned();
+    (reference.starts_with("refs/") && !reference.contains('\n')).then_some(Some(reference))
+}
+
 /// Runs the one kind of Git command that changes a repository, and gives
 /// Git's own reason when it fails. Only `worktrees::add` calls this, when a
 /// person starts a task: the new checkout is theirs to work in, so it is made
