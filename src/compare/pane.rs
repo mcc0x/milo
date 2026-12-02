@@ -133,14 +133,13 @@ impl Compare {
         self.files = files;
         self.uncommitted = uncommitted(&mut self.repo);
         self.cursor = self.cursor.min(self.files.files.len().saturating_sub(1));
-        let mut said =
-            if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." }
-                .to_owned();
+        let moved = if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." };
         let detached = self.taking.detached(&self.comparison, &self.files);
-        if detached > 0 {
-            let notes = if detached == 1 { "note keeps" } else { "notes keep" };
-            said.push_str(&format!(" {detached} {notes} the commits it was written on."));
-        }
+        let said = match detached {
+            0 => moved.to_owned(),
+            1 => format!("1 note keeps the commits it was written on. {moved}"),
+            detached => format!("{detached} notes keep the commits they were written on. {moved}"),
+        };
         self.said = Some(said);
     }
 
