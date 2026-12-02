@@ -31,6 +31,8 @@ pub struct Compare {
     top: usize,
     /// List rows the last frame had room for.
     shown: usize,
+    /// The list was scrolled past the last file, so the selection need not stay in view.
+    scrolled: bool,
     said: Option<String>,
     pub(super) reading: Option<Reading>,
     taking: Taking,
@@ -81,6 +83,7 @@ impl Compare {
             cursor: 0,
             top: 0,
             shown: 0,
+            scrolled: false,
             said: None,
             reading: None,
             taking: Taking::new(),
@@ -211,15 +214,18 @@ impl Compare {
         }
     }
 
-    /// Keeps the selected file in view, and what follows the last file once it is selected.
+    /// Keeps the selected file in view, and what follows the last file once it is
+    /// selected, unless the list was scrolled on past it.
     fn place(&mut self, total: usize, shown: usize) {
         let last = self.files.files.len().saturating_sub(1);
-        self.top = self.top.min(self.cursor);
-        if self.cursor >= self.top + shown {
-            self.top = (self.cursor + 1).saturating_sub(shown);
-        }
-        if self.cursor == last {
-            self.top = self.top.max(total.saturating_sub(shown)).min(self.cursor);
+        if !self.scrolled {
+            self.top = self.top.min(self.cursor);
+            if self.cursor >= self.top + shown {
+                self.top = (self.cursor + 1).saturating_sub(shown);
+            }
+            if self.cursor == last {
+                self.top = self.top.max(total.saturating_sub(shown)).min(self.cursor);
+            }
         }
         self.top = self.top.min(total.saturating_sub(shown));
     }
@@ -298,10 +304,17 @@ impl Compare {
     fn list_key(&mut self, key: Key) -> After {
         let files = self.files.files.len();
         if let Some(delta) = ui::selection_delta(key, self.shown) {
-            if files == 0 {
-                return After::Ignored;
+            match files.checked_sub(1) {
+                // Below the last file, the keys scroll through what is listed after the files.
+                Some(last) if delta < 0 || self.cursor < last => {
+                    self.cursor = self.cursor.saturating_add_signed(delta).min(last);
+                    self.scrolled = false;
+                }
+                _ => {
+                    self.top = self.top.saturating_add_signed(delta);
+                    self.scrolled = true;
+                }
             }
-            self.cursor = self.cursor.saturating_add_signed(delta).min(files - 1);
             return After::Stay;
         }
         match key {
