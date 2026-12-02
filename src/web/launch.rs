@@ -7,6 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,8 @@ use crate::fs_ops::Temp;
 // The file is deleted as soon as the browser authenticates, so this only bounds an unused one.
 const LIFETIME: Duration = Duration::from_secs(120);
 const CHILD_CHECK: Duration = Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const QUERY_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Launch {
     child: Option<Child>,
@@ -29,6 +33,10 @@ impl Launch {
         #[cfg(not(target_os = "macos"))]
         let program = "xdg-open";
 
+        #[cfg(target_os = "linux")]
+        if let Some((root, command)) = snap_firefox_route() {
+            return Self::spawn(&root, command, url);
+        }
         // Do not put a bearer under an environment-selected TMPDIR. In the system
         // temp directory, only the owner or root should be able to remove our file.
         let root = Path::new("/tmp");
@@ -92,6 +100,132 @@ impl Launch {
         self.handoff = None;
         eprintln!("milo web: could not open the browser ({error}); open the URL above");
     }
+}
+
+/// Firefox from Snap runs with a private /tmp, so it cannot open a handoff there. Snap gives
+/// each confined app its own runtime directory, `/run/user/UID/snap.NAME`, which it can read.
+///
+/// Returns that directory and the opener to use, but only when GIO reports the Firefox snap as
+/// the default for the HTML page and nothing in the way of `gio open` choosing it: the same
+/// `gio` then both selects and launches the handler, so the page is never staged for a browser
+/// it will not reach. A `BROWSER` override, a user copy of the entry, a `file:` scheme
+/// association, an unreadable answer or a missing `gio` keep the ordinary `xdg-open` and `/tmp`
+/// handoff. The directory is a real owner-only one under our own owner-only runtime directory,
+/// on a per-user tmpfs and never in the home.
+#[cfg(target_os = "linux")]
+fn snap_firefox_route() -> Option<(PathBuf, Command)> {
+    let html = gio_default("text/html")?;
+    let file_scheme = gio_default("x-scheme-handler/file")?;
+    let desktop = fs::read_to_string("/var/lib/snapd/desktop/applications/firefox_firefox.desktop").unwrap_or_default();
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+    let shadowed = fs::symlink_metadata(data_home.join("applications/firefox_firefox.desktop")).is_ok();
+    let browser = std::env::var_os("BROWSER");
+    if !is_firefox_snap_default(browser.as_deref(), &html, &file_scheme, &desktop, shadowed) {
+        return None;
+    }
+    // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
+    let user = unsafe { libc::geteuid() };
+    let root = owner_only_dir(Path::new(&format!("/run/user/{user}")), "snap.firefox", user)?;
+    let mut command = Command::new("gio");
+    command.arg("open");
+    Some((root, command))
+}
+
+/// `gio mime TYPE`'s first line, or `None` if it cannot be read within `QUERY_LIMIT`. Home
+/// waits on this, so a stuck helper counts as an unknown answer.
+#[cfg(target_os = "linux")]
+fn gio_default(mime: &str) -> Option<Vec<u8>> {
+    let mut query = Command::new("gio")
+        .args(["mime", mime])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = query.stdout.take()?;
+    // A helper that leaves a background process holding the pipe would block a plain read.
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut answer = Vec::new();
+        let _ = io::Read::read_to_end(&mut io::Read::take(&mut stdout, 4096), &mut answer);
+        let _ = send.send(answer);
+    });
+    let answer = receive.recv_timeout(QUERY_LIMIT).ok();
+    // The output can arrive a moment before the exit status does.
+    let grace = Instant::now() + Duration::from_millis(200);
+    let exited = loop {
+        match query.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < grace => std::thread::sleep(Duration::from_millis(10)),
+            _ => break false,
+        }
+    };
+    if !exited {
+        let _ = query.kill();
+        let _ = query.wait();
+    }
+    answer.filter(|_| exited)
+}
+
+/// The desktop id in a `gio mime` answer: `Some(Some(id))` for a default, `Some(None)` for
+/// none, and `None` for anything unrecognised.
+#[cfg(target_os = "linux")]
+fn parse_gio_default(answer: &[u8]) -> Option<Option<&str>> {
+    let first = std::str::from_utf8(answer).ok()?.lines().next()?;
+    if first.starts_with("No default applications") {
+        return Some(None);
+    }
+    first
+        .starts_with("Default application for")
+        .then(|| first.rsplit_once(": ").map(|(_, id)| id.trim()))
+        .flatten()
+        .map(Some)
+}
+
+/// True only when nothing overrides the desktop's HTML handler, GIO's default for HTML is the
+/// Snap store's `firefox_firefox.desktop` (not shadowed by a user copy), no `file:` scheme
+/// handler could take the page first, and the entry launches `/snap/bin/firefox`, optionally
+/// behind `env NAME=value` as Ubuntu's own entry does.
+#[cfg(target_os = "linux")]
+fn is_firefox_snap_default(
+    browser_override: Option<&std::ffi::OsStr>,
+    html_default: &[u8],
+    file_scheme_default: &[u8],
+    desktop_entry: &str,
+    shadowed_by_user: bool,
+) -> bool {
+    let launches_snap = |line: &str| {
+        let Some(command) = line.trim().strip_prefix("Exec=") else { return false };
+        let mut words = command.split_whitespace().skip_while(|word| *word == "env" || word.contains('='));
+        words.next() == Some("/snap/bin/firefox")
+    };
+    browser_override.is_none()
+        && !shadowed_by_user
+        && parse_gio_default(html_default) == Some(Some("firefox_firefox.desktop"))
+        && parse_gio_default(file_scheme_default) == Some(None)
+        && desktop_entry.lines().any(launches_snap)
+}
+
+/// `parent/name` as a real directory we own that nobody else can enter, made when missing.
+/// Snap creates its runtime directory when the app first starts, so a cold launch must make it.
+#[cfg(target_os = "linux")]
+fn owner_only_dir(parent: &Path, name: &str, user: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let owned = |path: &Path| {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && meta.uid() == user && meta.mode() & 0o077 == 0)
+    };
+    let dir = parent.join(name);
+    if !owned(parent) {
+        return None;
+    }
+    if fs::symlink_metadata(&dir).is_err() && fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
+        return None;
+    }
+    owned(&dir).then_some(dir)
 }
 
 fn file_url(path: &Path) -> String {
@@ -160,10 +294,81 @@ mod tests {
         assert!(launch.child.as_mut().unwrap().wait().unwrap().success());
         assert!(fs::read_to_string(folder.root.join("page")).unwrap().contains(PRIVATE_URL));
 
-        assert_eq!(launch.poll(started + Duration::from_secs(60)), Some(*launch.handoff.as_ref().map(|(_, e)| e).unwrap()));
+        assert_eq!(
+            launch.poll(started + Duration::from_secs(60)),
+            Some(*launch.handoff.as_ref().map(|(_, e)| e).unwrap())
+        );
         assert!(path.exists());
         launch.connected();
         assert!(!path.exists(), "authentication removes the file at once");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn app_runtime_directory_is_made_owner_only_and_never_trusted_loosely() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let folder = Fixture::folder();
+        let user = fs::metadata(&folder.root).unwrap().uid();
+        let parent = folder.root.join("run");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let made = owner_only_dir(&parent, "snap.firefox", user).unwrap();
+        assert_eq!(fs::metadata(&made).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(owner_only_dir(&parent, "snap.firefox", user), Some(made));
+        assert_eq!(owner_only_dir(&parent, "snap.firefox", user + 1), None, "another owner's directory is not ours");
+
+        fs::create_dir(parent.join("open")).unwrap();
+        fs::set_permissions(parent.join("open"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(owner_only_dir(&parent, "open", user), None);
+
+        symlink(&folder.root, parent.join("link")).unwrap();
+        assert_eq!(owner_only_dir(&parent, "link", user), None);
+
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(owner_only_dir(&parent, "later", user), None, "a shared parent is refused");
+        assert!(!parent.join("later").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_confirmed_firefox_snap_default_gets_the_snap_directory() {
+        let entry = "[Desktop Entry]\nExec=/snap/bin/firefox %u\n";
+        let snap = &[
+            b"Default application for \"text/html\": firefox_firefox.desktop\n".as_slice(),
+            b"Registered applications:\n",
+        ]
+        .concat();
+        let none = b"No default applications for \"x-scheme-handler/file\"\n";
+        let decide = |browser: Option<&str>, html: &[u8], file: &[u8], entry: &str, shadowed: bool| {
+            is_firefox_snap_default(browser.map(std::ffi::OsStr::new), html, file, entry, shadowed)
+        };
+        assert!(decide(None, snap, none, entry, false));
+        assert!(decide(None, snap, none, "Exec=env BAMF_DESKTOP_FILE_HINT=/x/y.desktop /snap/bin/firefox %u", false));
+        assert!(!decide(Some("firefox"), snap, none, entry, false), "an explicit BROWSER wins");
+        assert!(!decide(None, snap, none, entry, true), "a user copy of the entry may launch anything");
+        assert!(
+            !decide(None, snap, b"Default application for \"x-scheme-handler/file\": thunar.desktop\n", entry, false),
+            "a file: handler may take the page first"
+        );
+        assert!(
+            !decide(None, b"Default application for \"text/html\": firefox.desktop\n", none, entry, false),
+            "a deb or portable Firefox"
+        );
+        assert!(!decide(
+            None,
+            b"Default application for \"text/html\": debian-sensible-browser.desktop\n",
+            none,
+            entry,
+            false
+        ));
+        assert!(!decide(None, b"", none, entry, false), "no answer");
+        assert!(!decide(None, b"No default applications for \"text/html\"\n", none, entry, false));
+        assert!(!decide(None, snap, b"", entry, false), "no answer about file:");
+        assert!(!decide(None, snap, none, "", false), "no Snap entry installed");
+        assert!(!decide(None, snap, none, "Exec=/opt/firefox/firefox %u\n", false));
+        assert!(!decide(None, snap, none, "Exec=env /opt/x /snap/bin/firefox %u\n", false));
     }
 
     #[test]
@@ -172,7 +377,10 @@ mod tests {
         let command = shell(&folder, "ps -o pgid= -p $$ > pgid");
         let mut launch = Launch::spawn(&folder.root, command, PRIVATE_URL).unwrap();
         assert!(launch.child.as_mut().unwrap().wait().unwrap().success());
-        let own = String::from_utf8(Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap().stdout).unwrap();
+        let own = String::from_utf8(
+            Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap().stdout,
+        )
+        .unwrap();
         let opener = fs::read_to_string(folder.root.join("pgid")).unwrap();
         assert_ne!(opener.trim(), own.trim(), "Ctrl-C would also stop the browser");
     }
