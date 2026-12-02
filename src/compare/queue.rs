@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::Comparison;
-use crate::git::compare::{Blob, ComparedFile, Named, names_checkout, stem};
+use crate::git::compare::{Blob, ComparedFile, Named, Objects, Trees, names_checkout, stem};
 use crate::git::worktrees::hex;
 use crate::git::{CommitId, Repo};
 use crate::{preferences, sys};
@@ -230,7 +230,13 @@ fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
                     let files = latest_files.get_or_insert_with(|| {
                         latest
                             .as_ref()
-                            .and_then(|pins| repo.compared_files(&pins[4], &pins[3]))
+                            .and_then(|pins| {
+                                repo.compared_files(Trees {
+                                    old: &pins[4],
+                                    new: &pins[3],
+                                    objects: Objects::WithReplacements,
+                                })
+                            })
                             .map(|files| files.files)
                     });
                     let now = files.iter().flatten().find(|file| file.path == path);
@@ -277,6 +283,9 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn new(state: Option<&Path>, repo: &Repo, comparison: &Comparison) -> io::Result<Self> {
+        if comparison.mode != super::Mode::Branch {
+            return Err(io::Error::other("review marks are only available in branch review"));
+        }
         let root = sys::canonicalize(&repo.root)?;
         let common = repo.common_dir().map(sys::canonicalize).transpose()?;
         let state = state.filter(|path| path.is_absolute()).ok_or_else(|| io::Error::other("no Milo state folder"))?;
@@ -530,7 +539,7 @@ fn pins(compared: &Comparison) -> Pins {
         optional_text(compared.tip.reference.as_deref()),
         compared.base.hash.clone(),
         compared.tip.hash.clone(),
-        compared.merge_base.clone(),
+        compared.old.clone(),
     ]
 }
 

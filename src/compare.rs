@@ -1,9 +1,7 @@
-//! Reviews a branch against a base the person names: everything the tip has that
-//! the base does not, shown as one change from their merge base.
+//! Compares committed trees, from a branch's merge base or between exact endpoints.
 //!
-//! A *comparison* is pinned to three commits when it is made: the base and the
-//! tip the two names led to, and their merge base. Files are read at those
-//! commits by object ID, so a branch that moves afterwards changes nothing on
+//! A *comparison* pins both named commits, and for branch review their merge
+//! base. Files are read by object ID, so a branch that moves afterwards changes nothing on
 //! screen until the person asks to compare again. Uncommitted work in the
 //! checkout is never part of a comparison; it is listed apart from it. Nothing is
 //! fetched or checked out. Review marks are kept separately in Milo's local state.
@@ -20,8 +18,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::diff::{Line, LineKind};
-use crate::git::compare::{ComparedFile, ComparedFiles, Named, Refusal};
-use crate::git::{CommitId, CommitVersion, Kind, Repo};
+use crate::git::compare::{ComparedFile, ComparedFiles, Named, Objects, Refusal, Trees};
+use crate::git::{Kind, Repo};
 use crate::reader::{Reader, compared_lines};
 
 pub use pane::Compare;
@@ -29,12 +27,47 @@ pub use pane::Compare;
 /// The tip a comparison reviews when the person names none.
 pub const CHECKOUT: &str = "HEAD";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Branch,
+    Exact,
+}
+
+impl Mode {
+    fn objects(self) -> Objects {
+        match self {
+            Self::Branch => Objects::WithReplacements,
+            Self::Exact => Objects::Original,
+        }
+    }
+
+    fn label(self, side: Side) -> &'static str {
+        match (self, side) {
+            (Self::Branch, Side::Old) => "merge base",
+            (Self::Branch, Side::New) => "tip",
+            (Self::Exact, Side::Old) => "old",
+            (Self::Exact, Side::New) => "new",
+        }
+    }
+
+    fn range(self) -> &'static str {
+        match self {
+            Self::Branch => "the merge base and the tip",
+            Self::Exact => "the old and new commits",
+        }
+    }
+
+    fn unchanged_path(self, path: &str) -> String {
+        format!("{} did not change between {}", plain(path), self.range())
+    }
+}
+
 /// One side of a comparison. A removed line has a number only on the old side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
-    /// The file at the merge base.
+    /// The file at the comparison's starting commit.
     Old,
-    /// The file at the tip: the revision under review.
+    /// The file at the comparison's ending commit.
     New,
 }
 
@@ -45,67 +78,80 @@ pub struct Place {
     pub line: u32,
 }
 
-/// The three commits a branch review is pinned to.
+/// The named commits and the actual starting point of their comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
     pub base: Named,
     pub tip: Named,
-    /// The one best common ancestor of base and tip. Changes are counted from here.
-    pub merge_base: String,
+    pub mode: Mode,
+    old: String,
 }
 
 impl Comparison {
     /// Resolves both names now, and refuses rather than choose when a name or the
     /// merge base is missing or could be more than one.
-    pub fn pin(repo: &Repo, base: &str, tip: &str) -> Result<Self, Refusal> {
-        let base = repo.name_commit(base)?;
-        let tip = repo.name_commit(tip)?;
-        let merge_base = repo.only_merge_base(&base.hash, &tip.hash)?;
-        Ok(Self { base, tip, merge_base })
+    pub fn pin(repo: &Repo, base: &str, tip: &str, mode: Mode) -> Result<Self, Refusal> {
+        let base = repo.name_commit(base, mode.objects())?;
+        let tip = repo.name_commit(tip, mode.objects())?;
+        let old = match mode {
+            Mode::Branch => repo.only_merge_base(&base.hash, &tip.hash)?,
+            Mode::Exact => base.hash.clone(),
+        };
+        Ok(Self { base, tip, mode, old })
     }
 
     /// The commit a side of this comparison is read at.
     pub fn revision(&self, side: Side) -> &str {
         match side {
-            Side::Old => &self.merge_base,
+            Side::Old => &self.old,
             Side::New => &self.tip.hash,
         }
     }
 
-    /// The tip is already part of the base, so the branch adds nothing.
-    pub fn merged(&self) -> bool {
-        self.merge_base == self.tip.hash
+    fn empty_message(&self) -> String {
+        match self.mode {
+            Mode::Exact => "The old and new trees are identical.".into(),
+            Mode::Branch if self.old == self.tip.hash => {
+                "Nothing to review: the tip is already part of the base.".into()
+            }
+            Mode::Branch => "No file differs between the merge base and the tip.".into(),
+        }
     }
 
     pub fn files(&self, repo: &Repo) -> Result<ComparedFiles, Refusal> {
-        repo.compared_files(&self.merge_base, &self.tip.hash).ok_or(Refusal::Git)
+        repo.compared_files(self.trees()).ok_or(Refusal::Git)
     }
 
     /// The file as lines with its changes marked, or why it cannot be shown as text.
     pub fn lines(&self, repo: &Repo, file: &ComparedFile) -> Result<Vec<Line>, &'static str> {
-        compared_lines(repo, &self.merge_base, &self.tip.hash, file)
+        compared_lines(repo, self.trees(), file)
     }
 
-    /// A reader over the file at the tip, from the merge base. Ordinary reader
+    fn trees(&self) -> Trees<'_> {
+        Trees { old: &self.old, new: &self.tip.hash, objects: self.mode.objects() }
+    }
+
+    /// A reader over the file at the new endpoint, with changes marked. Ordinary reader
     /// behaviour then shows its first change; `first_change` says where that is.
     pub fn reader(&self, repo: &Repo, file: &ComparedFile, lines: Result<Vec<Line>, &'static str>) -> Reader {
-        let tip = CommitId::parse(&self.tip.hash).and_then(|id| repo.resolve_commit(id));
-        let tip = tip.unwrap_or_else(|| CommitVersion { hash: self.tip.hash.clone(), time: 0 });
-        Reader::compared(repo, file.path.clone(), tip, &self.merge_base, lines)
+        Reader::compared(repo, file.path.clone(), &self.tip.hash, &self.old, lines)
     }
 
     /// Says where `place` is, naming the revision it is in.
     pub fn describe(&self, place: Place) -> String {
-        match place.side {
-            Side::New => format!("line {} at the tip {}", place.line, short(&self.tip.hash)),
-            Side::Old => format!("removed at line {} of the merge base {}", place.line, short(&self.merge_base)),
+        let hash = short(self.revision(place.side));
+        let label = self.mode.label(place.side);
+        match (self.mode, place.side) {
+            (Mode::Exact, _) => format!("{label} {hash}:{}", place.line),
+            (Mode::Branch, Side::New) => format!("line {} at the {label} {hash}", place.line),
+            (Mode::Branch, Side::Old) => format!("removed at line {} of the {label} {hash}", place.line),
         }
     }
 }
 
 /// Where a file's first change is, or why it has no line to go to. A change that
 /// replaces lines is placed at its first new line; one that only removes lines,
-/// at the first removed line in the merge base, never at a line of the tip or of
+/// at the first removed line in the old commit, never at a line of the tip or of
 /// the checkout that happens to have the same number.
 pub fn first_change(file: &ComparedFile, lines: &Result<Vec<Line>, &'static str>) -> Result<Place, &'static str> {
     if file.binary {
@@ -161,25 +207,30 @@ fn project(dir: &Path) -> Result<Repo, String> {
 }
 
 /// The comparison and its files as text, for `milo compare --print`.
-pub fn print(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
+pub fn print(dir: &Path, base: &str, tip: &str, mode: Mode) -> Result<String, String> {
     let mut repo = project(dir)?;
-    let comparison = Comparison::pin(&repo, base, tip).map_err(|why| why.to_string())?;
+    let comparison = Comparison::pin(&repo, base, tip, mode).map_err(|why| why.to_string())?;
     let files = comparison.files(&repo).map_err(|why| why.to_string())?;
     let mut out = String::new();
     let width = comparison.base.name.chars().count().max(comparison.tip.name.chars().count());
-    for (label, named) in [("base", &comparison.base), ("tip", &comparison.tip)] {
+    let old_label = if mode == Mode::Branch { "base" } else { "old" };
+    for (label, named) in [(old_label, &comparison.base), (mode.label(Side::New), &comparison.tip)] {
         let _ = writeln!(out, "{label:<10}  {:<width$}  {}", plain(&named.name), named.hash);
     }
-    let _ = writeln!(out, "{:<10}  {:<width$}  {}", "merge base", "", comparison.merge_base);
+    if mode == Mode::Branch {
+        let _ = writeln!(out, "{:<10}  {:<width$}  {}", "merge base", "", comparison.old);
+    }
     out.push('\n');
-    if comparison.merged() {
-        out.push_str("Nothing to review: the tip is already part of the base.\n");
-    } else if files.files.is_empty() {
-        out.push_str("No file differs between the merge base and the tip.\n");
-    } else {
+    if files.files.is_empty() && files.unrepresented == 0 {
+        let _ = writeln!(out, "{}", comparison.empty_message());
+    } else if !files.files.is_empty() {
         let count = files.files.len();
-        let _ =
-            writeln!(out, "{count} file{} changed from the merge base to the tip:", if count == 1 { "" } else { "s" });
+        let suffix = if count == 1 { "" } else { "s" };
+        let range = match mode {
+            Mode::Branch => "the merge base to the tip",
+            Mode::Exact => "old to new",
+        };
+        let _ = writeln!(out, "{count} file{suffix} changed from {range}:");
         for file in &files.files {
             let _ = write!(out, "{}  {}", letter(file.kind), plain(&file.path));
             if let Some(from) = &file.from {
@@ -211,20 +262,20 @@ pub fn print(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
 
 /// Where one file's first change is, for `milo compare --first`: the side, the
 /// commit and the line, or why there is no line.
-pub fn print_first(dir: &Path, base: &str, tip: &str, path: &str) -> Result<String, String> {
+pub fn print_first(dir: &Path, base: &str, tip: &str, mode: Mode, path: &str) -> Result<String, String> {
     let repo = project(dir)?;
-    let comparison = Comparison::pin(&repo, base, tip).map_err(|why| why.to_string())?;
+    let comparison = Comparison::pin(&repo, base, tip, mode).map_err(|why| why.to_string())?;
     let files = comparison.files(&repo).map_err(|why| why.to_string())?;
     let file = files
         .files
         .iter()
         .find(|file| file.path == path || file.from.as_deref() == Some(path))
-        .ok_or_else(|| format!("{} did not change between the merge base and the tip", plain(path)))?;
+        .ok_or_else(|| mode.unchanged_path(path))?;
     let lines = comparison.lines(&repo, file);
     let mut out = format!("file    {}\n", plain(&file.path));
     match first_change(file, &lines) {
         Ok(place) => {
-            let side = if place.side == Side::New { "tip" } else { "merge base" };
+            let side = mode.label(place.side);
             let path = if place.side == Side::Old { file.from.as_deref().unwrap_or(&file.path) } else { &file.path };
             let _ = write!(
                 out,
@@ -236,7 +287,8 @@ pub fn print_first(dir: &Path, base: &str, tip: &str, path: &str) -> Result<Stri
             );
         }
         Err(why) => {
-            let _ = write!(out, "commit  {}\nnone    {why}", comparison.tip.hash);
+            let side = if mode == Mode::Exact && file.kind == Kind::Deleted { Side::Old } else { Side::New };
+            let _ = write!(out, "commit  {}\nnone    {why}", comparison.revision(side));
         }
     }
     Ok(out)

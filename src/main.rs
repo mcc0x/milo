@@ -89,6 +89,7 @@ Usage: milo
        milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]
        milo review PATCH [--from NAME] [--float]
        milo compare BASE [TIP] [--print | --first FILE | --open FILE]
+       milo compare --between OLD NEW [--print | --first FILE | --open FILE]
        milo tabs [--last]
        milo task new --agent AGENT --branch NAME [--base REF] [--prompt TEXT]
        milo task new --agent AGENT --worktree DIR [--prompt TEXT]
@@ -217,6 +218,7 @@ their merge base to the tip, read at those commits, with uncommitted work
 listed apart and never compared. TIP defaults to the checkout's HEAD. Enter
 reads a file from its first change; [ and ] move between files. --print lists
 the comparison and --first FILE says where that file's first change is.
+milo compare --between OLD NEW compares the two named commits directly.
 milo tabs lists the tabs the reader last had open in this worktree and the
 sets you saved under a name, previews one and reopens the tabs you choose.
 --last starts at the last tabs. In a reader, Ctrl-T shows the same lists.
@@ -275,13 +277,15 @@ fn command_help(name: &str) -> Option<&'static str> {
 }
 
 const COMPARE_HELP: &str = "Usage: milo compare BASE [TIP] [--print | --first FILE | --open FILE]
+       milo compare --between OLD NEW [--print | --first FILE | --open FILE]
 
-Review a branch against BASE without fetching, checking out or writing to the checkout. BASE and TIP name a local branch, tag, remote branch or commit; TIP defaults to HEAD. Milo resolves both once and shows what changed from their merge base to the tip, read from those commits. Uncommitted work in this checkout is listed apart and is never part of the comparison. Press r to resolve the names again.
-Milo refuses, and says why, when a name is missing or could mean references that lead to different commits, or when the two share no merge base or more than one.
-Enter reads a file at the tip from its first change; [ and ] move between files.
-In the file list, m marks a file reviewed, n opens the next unread or changed-again file, and C asks to clear the marks. Marks stay in Milo's local state for this worktree and the base and tip names you used. A mark only applies to the same paths, blobs and modes.
---print lists the comparison: the three commits in full and each changed file.
---first FILE says where FILE first changed: a line at the tip, a line of the merge base where lines were only removed, or why there is no line.
+Review a branch against BASE without fetching, checking out or writing to the checkout. BASE and TIP name a local branch, tag, remote branch or commit; TIP defaults to HEAD. Milo resolves both once and shows what changed from their merge base to the tip, read from those commits. Uncommitted work in this checkout is listed apart and is never part of the comparison. Press r in the file list to resolve the names again.
+Use --between OLD NEW to see the net difference between two exact local commits, without using their merge base. Both names are required. This mode ignores Git replacement refs and has no review marks or notes.
+Either mode refuses missing or ambiguous names. Branch review also refuses two commits with no merge base or more than one.
+Enter reads a file from its first change; [ and ] move between files.
+In branch review, m marks a file reviewed, n opens the next unread or changed-again file, and C asks to clear the marks. Marks stay in Milo's local state for this worktree and the resolved base and tip identities. A mark only applies to the same paths, blobs and modes.
+--print lists the pinned commits in full and each changed file.
+--first FILE says where FILE first changed: a line at the new endpoint, a line at the old endpoint where lines were only removed, or why there is no line.
 --open FILE starts reading FILE from its first change.";
 
 /// Every word `command_help` knows, in the order `--help` lists them.
@@ -384,7 +388,7 @@ enum Command<'a> {
     PeekOutline { origin: &'a OsStr, shell: Option<&'a OsStr> },
     View { file: &'a OsStr, commit: Option<CommitId<'a>>, spot: Option<Spot> },
     Review { patch: &'a OsStr, from: Option<&'a str>, float: bool },
-    Compare { base: &'a str, tip: &'a str, then: CompareThen<'a> },
+    Compare { base: &'a str, tip: &'a str, mode: compare::Mode, then: CompareThen<'a> },
     Edit(&'a OsStr),
     Tabs { last: bool },
     Path(&'a OsStr),
@@ -419,14 +423,24 @@ enum CompareThen<'a> {
     Open(&'a str),
 }
 
-/// Reads `milo compare`'s words after BASE: an optional TIP, then at most one option.
-fn compare_command<'a>(base: &'a OsStr, rest: &'a [OsString]) -> Result<Command<'a>, String> {
-    const EXPECTED: &str = "expected milo compare BASE [TIP] [--print | --first FILE | --open FILE]";
+/// Reads either compare form followed by at most one output option.
+fn compare_command<'a>(first: &'a OsStr, rest: &'a [OsString]) -> Result<Command<'a>, String> {
+    const EXPECTED: &str = "expected milo compare BASE [TIP] or milo compare --between OLD NEW, with [--print | --first FILE | --open FILE]";
     let text = |word: &'a OsStr| word.to_str().ok_or("names must be UTF-8 text");
-    let base = text(base)?;
-    let (tip, rest) = match rest {
-        [tip, rest @ ..] if !tip.as_encoded_bytes().starts_with(b"--") => (text(tip)?, rest),
-        _ => (compare::CHECKOUT, rest),
+    let is_option = |word: &OsStr| word.as_encoded_bytes().starts_with(b"--");
+    let (base, tip, mode, rest) = if first == "--between" {
+        match rest {
+            [old, new, rest @ ..] if !is_option(old) && !is_option(new) => {
+                (text(old)?, text(new)?, compare::Mode::Exact, rest)
+            }
+            _ => return Err(EXPECTED.to_string()),
+        }
+    } else {
+        let (tip, rest) = match rest {
+            [tip, rest @ ..] if !is_option(tip) => (text(tip)?, rest),
+            _ => (compare::CHECKOUT, rest),
+        };
+        (text(first)?, tip, compare::Mode::Branch, rest)
     };
     let then = match rest {
         [] => CompareThen::Pane,
@@ -435,7 +449,7 @@ fn compare_command<'a>(base: &'a OsStr, rest: &'a [OsString]) -> Result<Command<
         [flag, file] if flag == "--open" => CompareThen::Open(text(file)?),
         _ => return Err(EXPECTED.to_string()),
     };
-    Ok(Command::Compare { base, tip, then })
+    Ok(Command::Compare { base, tip, mode, then })
 }
 
 /// Commands that take more words than a command and an option.
@@ -549,7 +563,7 @@ fn command<'a>(
         }
         (Some("compare"), Some(base)) => compare_command(base, rest)?,
         (Some("compare"), None) => {
-            return Err("missing base; use milo compare BASE [TIP] [--print | --first FILE | --open FILE]".to_string());
+            return Err("missing base; use milo compare BASE [TIP] or milo compare --between OLD NEW".to_string());
         }
         (Some("tabs"), None) => Command::Tabs { last: false },
         (Some("tabs"), Some(flag)) if flag == "--last" => Command::Tabs { last: true },
@@ -721,18 +735,18 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
         Command::Review { patch, from, float: false } => run(Start::Reading(Path::new(".")), &|| {
             Ok(Box::new(review::Review::open(Path::new("."), Path::new(patch), from)?))
         }),
-        Command::Compare { base, tip, then: CompareThen::Print } => {
-            print_report(compare::print(Path::new("."), base, tip))
+        Command::Compare { base, tip, mode, then: CompareThen::Print } => {
+            print_report(compare::print(Path::new("."), base, tip, mode))
         }
-        Command::Compare { base, tip, then: CompareThen::First(file) } => {
-            print_report(compare::print_first(Path::new("."), base, tip, file))
+        Command::Compare { base, tip, mode, then: CompareThen::First(file) } => {
+            print_report(compare::print_first(Path::new("."), base, tip, mode, file))
         }
-        Command::Compare { base, tip, then } => run(Start::Reading(Path::new(".")), &|| {
+        Command::Compare { base, tip, mode, then } => run(Start::Reading(Path::new(".")), &|| {
             let open = match then {
                 CompareThen::Open(file) => Some(file),
                 _ => None,
             };
-            Ok(Box::new(compare::Compare::open(Path::new("."), base, tip, open)?))
+            Ok(Box::new(compare::Compare::open(Path::new("."), base, tip, mode, open)?))
         }),
         Command::View { file, commit, spot } => run(Start::Reading(file_dir(Path::new(file))), &|| {
             let path = Path::new(file);
@@ -1015,7 +1029,8 @@ mod tests {
             command(Some(OsStr::new("compare")), Some(OsStr::new(words[0])), &rest)
                 .map(|command| format!("{command:?}"))
         };
-        let expect = |base, tip, then| Ok(format!("{:?}", Command::Compare { base, tip, then }));
+        let expect =
+            |base, tip, then| Ok(format!("{:?}", Command::Compare { base, tip, mode: compare::Mode::Branch, then }));
         assert_eq!(compare(&["main"]), expect("main", "HEAD", CompareThen::Pane));
         assert_eq!(compare(&["main", "feature"]), expect("main", "feature", CompareThen::Pane));
         assert_eq!(compare(&["main", "--print"]), expect("main", "HEAD", CompareThen::Print));
@@ -1027,6 +1042,28 @@ mod tests {
             assert!(compare(bad).is_err(), "{bad:?}");
         }
         assert!(command(Some(OsStr::new("compare")), None, &[]).is_err_and(|why| why.starts_with("missing base")));
+    }
+
+    #[test]
+    fn compare_between_requires_two_names_before_its_output_option() {
+        for (tail, expected) in [
+            (&[][..], CompareThen::Pane),
+            (&["--print"][..], CompareThen::Print),
+            (&["--first", "a.rs"][..], CompareThen::First("a.rs")),
+            (&["--open", "a.rs"][..], CompareThen::Open("a.rs")),
+        ] {
+            let mut words = vec!["before", "after"];
+            words.extend_from_slice(tail);
+            let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+            assert!(matches!(
+                compare_command(OsStr::new("--between"), &args),
+                Ok(Command::Compare { base: "before", tip: "after", mode: compare::Mode::Exact, then }) if then == expected
+            ));
+        }
+        for words in [&[][..], &["a"], &["a", "--print"], &["--first", "b"], &["a", "b", "--between"]] {
+            let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+            assert!(compare_command(OsStr::new("--between"), &args).unwrap_err().contains("--between OLD NEW"));
+        }
     }
 
     #[test]

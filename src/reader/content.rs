@@ -529,19 +529,18 @@ impl Reader {
         reader
     }
 
-    /// A file of a branch comparison: as it is at the tip, with what changed since
-    /// `since`, the merge base, marked. `lines` come from `compared_lines`.
+    /// A committed file with its changes from `since` marked by `compared_lines`.
     pub(crate) fn compared(
         repo: &Repo,
         path: String,
-        tip: CommitVersion,
+        tip: &str,
         since: &str,
         lines: Result<Vec<Line>, &'static str>,
     ) -> Self {
         let (icons, note) = Self::appearance_for(repo);
         let body = Body::from_lines(lines, syntax::for_file(&path));
         let since = Some(since.to_owned());
-        let source = Source::Committed { project: repo.root.clone(), hash: tip.hash, time: tip.time, since };
+        let source = Source::Committed { project: repo.root.clone(), hash: tip.to_owned(), time: 0, since };
         let mut reader = Self::new(path, source, icons, note);
         reader.body = body;
         reader.read_only = reader.edit_refusal();
@@ -915,18 +914,17 @@ fn file_diff(repo: &mut Repo, path: &str) -> Option<FileDiff> {
     repo.ok().then_some(diff)
 }
 
-/// A file of a branch comparison as lines: the whole-file patch from `from` to
-/// `to` where there are edits, and otherwise the file stored at `to`.
+/// A file of a comparison as lines: the whole-file patch where there are edits,
+/// and otherwise the file stored at the new endpoint.
 pub(crate) fn compared_lines(
     repo: &Repo,
-    from: &str,
-    to: &str,
+    trees: crate::git::compare::Trees<'_>,
     file: &ComparedFile,
 ) -> Result<Vec<Line>, &'static str> {
     if file.submodule() {
         return Err("A submodule: only the commit it points to changed.");
     }
-    let raw = repo.compared_patch(from, to, file).map_err(|err| match err {
+    let raw = repo.compared_patch(trees, file).map_err(|err| match err {
         OutputError::TooLarge => "Too large to show.",
         OutputError::Unavailable => GIT_UNAVAILABLE,
         OutputError::Failed => "Git did not answer for this file.",
@@ -941,10 +939,10 @@ pub(crate) fn compared_lines(
     if file.kind == Kind::Deleted {
         return Err(EMPTY);
     }
-    let raw = repo.blob_at(to, &file.path).map_err(|err| match err {
+    let raw = repo.compared_blob(trees, &file.path).map_err(|err| match err {
         OutputError::TooLarge => "Too large to show.",
         OutputError::Unavailable => GIT_UNAVAILABLE,
-        OutputError::Failed => "There is no file here at the tip.",
+        OutputError::Failed => "There is no file here at the new commit.",
     })?;
     byte_lines(&raw, LineKind::Same)
 }

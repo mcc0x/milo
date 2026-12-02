@@ -53,6 +53,9 @@ pub struct Anchor {
 impl Anchor {
     /// Anchors a pick in file, or says why the lines have nothing to anchor to.
     pub fn capture(comparison: &Comparison, file: &ComparedFile, picked: &Picked) -> Result<Self, &'static str> {
+        if comparison.mode != super::Mode::Branch {
+            return Err("Notes are only in branch review.");
+        }
         let span = |side: Side, lines: Option<(u32, u32)>| {
             let (first, last) = lines?;
             let (path, blob) = match side {
@@ -78,15 +81,16 @@ impl Anchor {
 
     /// Whether the comparison and file on screen are the ones this note was written against.
     pub fn attached(&self, comparison: &Comparison, file: &ComparedFile) -> bool {
-        self.comparison.base.hash == comparison.base.hash
+        self.comparison.mode == comparison.mode
+            && self.comparison.base.hash == comparison.base.hash
             && self.comparison.tip.hash == comparison.tip.hash
-            && self.comparison.merge_base == comparison.merge_base
+            && self.comparison.old == comparison.old
             && self.file == *file
     }
 
     /// What a reader of the copied note is told about where it points, in full object names.
     pub fn context(&self) -> Vec<String> {
-        let Comparison { base, tip, merge_base } = &self.comparison;
+        let Comparison { base, tip, old: merge_base, .. } = &self.comparison;
         let mut out = vec![
             format!("Branch review: {} against {}", plain(&tip.name), plain(&base.name)),
             format!("Pinned: tip {}, merge base {}, base {}", tip.hash, merge_base, base.hash),

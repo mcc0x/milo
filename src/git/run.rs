@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use super::compare::{Objects, Trees};
 use super::{DIFF_LIMIT, Kind, PendingFile};
 use crate::term;
 
@@ -296,22 +297,22 @@ pub(super) enum TreeDiff<'a> {
     File { path: &'a str, moved_from: Option<&'a str>, kind: Kind },
 }
 
-/// Compares the trees of two commits, never the index or the work tree. Where Git can,
-/// attributes come from `to`, so the checkout's own `.gitattributes` does not decide
-/// what counts as text in a commit; older Git ignores the request and reads the checkout's.
-pub(super) fn tree_diff(root: &Path, from: &str, to: &str, diff: TreeDiff<'_>) -> Result<Vec<u8>, OutputError> {
-    let from = super::CommitId::parse(from).ok_or(OutputError::Failed)?.0;
-    let to = super::CommitId::parse(to).ok_or(OutputError::Failed)?.0;
+/// Compares committed trees. Exact reads start in the Git directory so older Git,
+/// which does not understand GIT_ATTR_SOURCE, cannot use the checkout's attributes.
+pub(super) fn tree_diff(dir: &Path, trees: Trees<'_>, diff: TreeDiff<'_>) -> Result<Vec<u8>, OutputError> {
+    let from = super::CommitId::parse(trees.old).ok_or(OutputError::Failed)?.0;
+    let to = super::CommitId::parse(trees.new).ok_or(OutputError::Failed)?.0;
+    let command = |args: &[&str]| command_at(dir, &[], args, matches!(trees.objects, Objects::Original));
     let (mut cmd, limit) = match diff {
         TreeDiff::Files => {
             let args =
                 ["diff-tree", "-r", "-M", "--raw", "--numstat", "-z", "--no-abbrev", "--end-of-options", from, to];
-            let mut cmd = command(root, &[], &args);
+            let mut cmd = command(&args);
             cmd.arg("--");
             (cmd, OUTPUT_LIMIT)
         }
         TreeDiff::File { path, moved_from: Some(old), .. } => {
-            let mut cmd = command(root, &[], &["diff"]);
+            let mut cmd = command(&["diff"]);
             cmd.args(WHOLE_FILE).args(["--end-of-options", &format!("{from}:{old}"), &format!("{to}:{path}"), "--"]);
             (cmd, DIFF_LIMIT)
         }
@@ -321,13 +322,26 @@ pub(super) fn tree_diff(root: &Path, from: &str, to: &str, diff: TreeDiff<'_>) -
                 Kind::Deleted => "--diff-filter=D",
                 _ => "--diff-filter=MT",
             };
-            let mut cmd = command(root, &[], &["diff-tree", "-r"]);
+            let mut cmd = command(&["diff-tree", "-r"]);
             cmd.args(WHOLE_FILE).args(["--no-renames", filter, "--end-of-options", from, to, "--", path]);
             (cmd, DIFF_LIMIT)
         }
     };
     cmd.env("GIT_ATTR_SOURCE", to);
-    checked_output(cmd, limit, None)
+    checked_output(with_objects(cmd, trees.objects), limit, None)
+}
+
+pub(super) fn blob_at(root: &Path, hash: &str, path: &str, objects: Objects) -> Result<Vec<u8>, OutputError> {
+    let hash = super::CommitId::parse(hash).ok_or(OutputError::Failed)?.0;
+    let cmd = command(root, &[], &["cat-file", "blob", "--end-of-options", &format!("{hash}:{path}")]);
+    checked_output(with_objects(cmd, objects), DIFF_LIMIT, None)
+}
+
+fn with_objects(mut cmd: Command, objects: Objects) -> Command {
+    if let Objects::Original = objects {
+        cmd.env("GIT_NO_REPLACE_OBJECTS", "1");
+    }
+    cmd
 }
 
 /// Object names, one a line, from a command that exits with code 1 and says
@@ -345,7 +359,16 @@ pub(super) fn oids(root: &Path, args: &[&str]) -> Option<Vec<String>> {
 
 /// A missing ref or unrelated histories can give no object and exit with code 1.
 pub(super) fn optional_oid(root: &Path, guard: &[String], args: &[&str]) -> Option<Option<String>> {
-    let (status, raw) = capture(command(root, guard, args), 128, None).ok()?;
+    oid_answer(command(root, guard, args))
+}
+
+pub(super) fn resolve(root: &Path, revision: &str, objects: Objects) -> Option<Option<String>> {
+    let cmd = command(root, &[], &["rev-parse", "--verify", "--quiet", "--end-of-options", revision]);
+    oid_answer(with_objects(cmd, objects))
+}
+
+fn oid_answer(cmd: Command) -> Option<Option<String>> {
+    let (status, raw) = capture(cmd, 128, None).ok()?;
     if status.success() {
         let mut oid = String::from_utf8(raw).ok()?;
         let len = oid.strip_suffix('\n')?.len();
@@ -489,7 +512,14 @@ fn isolated(mut c: Command) -> Command {
 
 /// Disable the repository's own programs and avoid writing to its index.
 fn command(root: &Path, guard: &[String], args: &[&str]) -> Command {
+    command_at(root, guard, args, false)
+}
+
+fn command_at(root: &Path, guard: &[String], args: &[&str], bare: bool) -> Command {
     let mut c = isolated(Command::new(&*GIT));
+    if bare {
+        c.arg("--bare").env("GIT_DIR", root).env("GIT_INDEX_FILE", "");
+    }
     c.args(["--no-pager", "--no-optional-locks"])
         .arg("-C")
         .arg(root)

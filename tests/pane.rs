@@ -3066,3 +3066,117 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
         "milo: no branch, tag or commit is named nowhere here; Milo does not fetch\n"
     );
 }
+
+#[test]
+fn exact_compare_keeps_both_endpoints_and_leaves_branch_review_marks_alone() {
+    let project = Project::new();
+    let dir = project.0.join("project");
+    project.git(&["init", "-q", "-b", "main"]);
+    let config = dir.join("config.txt");
+    fs::write(&config, "mode=default\n").unwrap();
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "start"]);
+    project.git(&["switch", "-qc", "first-review"]);
+    fs::write(&config, "mode=experimental\n").unwrap();
+    fs::write(dir.join("before.txt"), (1..=40).map(|n| format!("old line {n}\n")).collect::<String>()).unwrap();
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "first review"]);
+    let old = project.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    project.git(&["switch", "-qc", "revised", "main"]);
+    fs::write(dir.join("checks.txt"), "new checks\n").unwrap();
+    fs::write(
+        dir.join("renamed.txt"),
+        (1..=40).filter(|&n| n != 20).map(|n| format!("old line {n}\n")).collect::<String>(),
+    )
+    .unwrap();
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "revised"]);
+    let new = project.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    fs::write(&config, "mode=dirty\n").unwrap();
+    fs::write(dir.join("untracked.txt"), "not part of either commit\n").unwrap();
+    let index = fs::read(dir.join(".git/index")).unwrap();
+    let head = fs::read(dir.join(".git/HEAD")).unwrap();
+
+    let exact = ["compare", "--between", "first-review", "revised"];
+    let branch = ["compare", "first-review", "revised"];
+    let print = |args: &[&str]| {
+        let result = project.standalone().args(args).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let out = print(&[&exact[..], &["--print"]].concat());
+    let (files, dirt) = out.split_once("Not compared").unwrap();
+    assert!(files.contains(&old) && files.contains(&new) && !files.contains("merge base"), "{out}");
+    assert!(files.contains("M  config.txt") && files.contains("R  renamed.txt  from before.txt"), "{out}");
+    assert!(dirt.contains("M  config.txt") && dirt.contains("A  untracked.txt"), "{out}");
+    let out = print(&[&branch[..], &["--print"]].concat());
+    assert!(!out.split_once("Not compared").unwrap().0.contains("config.txt"), "{out}");
+    let first = format!("side    old\ncommit  {old}\nline    20\nat      before.txt:20\n");
+    for path in ["before.txt", "renamed.txt"] {
+        let out = print(&[&exact[..], &["--first", path]].concat());
+        assert!(out.ends_with(&first), "{out}");
+    }
+
+    let mut terminal = Terminal::sized(project.standalone().args(branch), 80, 14);
+    terminal.shows("Unread");
+    terminal.master.write_all(b"m").unwrap();
+    terminal.shows("Marked reviewed.");
+    terminal.master.write_all(b"q").unwrap();
+    assert!(terminal.wait_for_exit().success());
+    let state = project.0.join("state/milo/branch-review");
+    let records = || {
+        fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("review-"))
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let marks = records();
+    assert_eq!(marks.len(), 1);
+
+    let mut terminal = Terminal::sized(project.standalone().args(exact), 44, 15);
+    terminal.shows(&format!("Old {} · first-review", &old[..7]));
+    terminal.shows(&format!("New {} · revised", &new[..7]));
+    terminal.shows("no marks or notes");
+    terminal.shows("untracked.txt");
+    assert!(!terminal.screen().iter().any(|row| row.contains("Reviewed") || row.contains("Unread")));
+    terminal.master.write_all(b"m").unwrap();
+    terminal.shows("Review marks are only in branch review.");
+    terminal.master.write_all(b"Cp").unwrap();
+    terminal.shows("Notes are only in branch review.");
+
+    project.git(&["update-ref", "refs/heads/first-review", "main"]);
+    terminal.master.write_all(b"j\r").unwrap();
+    terminal.shows("mode=experimental");
+    terminal.shows("mode=default");
+    assert!(!terminal.screen().iter().any(|row| row.contains("mode=dirty")));
+    terminal.master.write_all(b"]").unwrap();
+    terminal.shows("old line 20");
+    terminal.shows(&format!("old {}:20 · before.txt", &old[..7]));
+    terminal.master.write_all(b"i").unwrap();
+    terminal.shows("Notes are only in branch review.");
+    terminal.master.write_all(b"q").unwrap();
+    terminal.shows(&format!("Old {} · first-review", &old[..7]));
+    terminal.master.write_all(b"r").unwrap();
+    terminal.shows("Compared again: an endpoint moved.");
+    let main = project.git(&["rev-parse", "main"]);
+    terminal.shows(&format!("Old {} · first-review", &main[..7]));
+    terminal.master.write_all(b"q").unwrap();
+    assert!(terminal.wait_for_exit().success() && terminal.restored());
+    assert_eq!(records(), marks);
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(dir.join(".git/HEAD")).unwrap(), head);
+    assert_eq!(fs::read_to_string(&config).unwrap(), "mode=dirty\n");
+
+    project.git(&["update-ref", "refs/heads/first-review", &old]);
+    let mut terminal = Terminal::sized(project.standalone().args(branch), 80, 14);
+    terminal.shows("A Reviewed");
+    terminal.master.write_all(b"q").unwrap();
+    assert!(terminal.wait_for_exit().success());
+    let mut terminal = Terminal::sized(project.standalone().args(exact).args(["--open", "before.txt"]), 80, 14);
+    terminal.shows(&format!("old {}:20 · before.txt", &old[..7]));
+    terminal.shows("old line 20");
+    terminal.master.write_all(b"qq").unwrap();
+    assert!(terminal.wait_for_exit().success());
+}

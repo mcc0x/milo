@@ -589,7 +589,7 @@ impl Reader {
     fn draw_details(&self, s: &mut Screen) -> usize {
         let mut right = s.w - 1;
         if let Source::Committed { hash, since: Some(since), .. } = &self.source {
-            // The range the marks span, as Git writes it: from the merge base to the tip.
+            // The range the marks span, from the old endpoint to the new one.
             let (since, tip) = (super::short_commit_id(since), super::short_commit_id(hash));
             let room = right.saturating_sub(NAME_ROOM);
             if since.len() + 2 + tip.len() <= room {
