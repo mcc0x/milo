@@ -3,6 +3,7 @@
 //! Pending work has not been pushed. It is uncommitted if it has not been
 //! committed, and unpushed if it has been committed but not pushed.
 
+pub(crate) mod compare;
 mod parse;
 mod pending;
 pub(crate) mod run;

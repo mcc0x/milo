@@ -6,6 +6,7 @@
 
 mod actions;
 mod alerts;
+mod compare;
 mod diff;
 #[cfg(test)]
 mod fixture;
@@ -87,6 +88,7 @@ Usage: milo
        milo presence details DETAILS | application ID
        milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]
        milo review PATCH [--from NAME] [--float]
+       milo compare BASE [TIP] [--print | --first FILE | --open FILE]
        milo tabs [--last]
        milo task new --agent AGENT --branch NAME [--base REF] [--prompt TEXT]
        milo task new --agent AGENT --worktree DIR [--prompt TEXT]
@@ -210,6 +212,11 @@ move between the patch's files and r reads them again. Milo checks that a
 file still holds the patch's lines, not who wrote them, and shows no diff
 for a file that no longer does. --from NAME says whose patch it is; --float
 opens the review in a floating Rex pane from a program with no terminal.
+milo compare BASE reviews this branch against BASE: the files changed from
+their merge base to the tip, read at those commits, with uncommitted work
+listed apart and never compared. TIP defaults to the checkout's HEAD. Enter
+reads a file from its first change; [ and ] move between files. --print lists
+the comparison and --first FILE says where that file's first change is.
 milo tabs lists the tabs the reader last had open in this worktree and the
 sets you saved under a name, previews one and reopens the tabs you choose.
 --last starts at the last tabs. In a reader, Ctrl-T shows the same lists.
@@ -241,6 +248,7 @@ fn command_help(name: &str) -> Option<&'static str> {
         "review" => {
             "Usage: milo review PATCH [--from NAME] [--float]\n\nRead the edits in PATCH, a unified diff that a coding agent wrote of its own edits. Each file is shown as it is now with only those edits marked; other uncommitted work reads as unchanged. Milo checks that the file still holds the patch's lines, not who wrote them. A file that no longer holds them shows no diff.\n--from NAME shows whose patch it is said to be.\n--float opens the review in a floating Rex pane and prints what it shows, for a program with no terminal of its own."
         }
+        "compare" => COMPARE_HELP,
         "tabs" => {
             "Usage: milo tabs [--last]\n\nReopen reader tabs in this worktree: the tabs the reader last had open, or a set saved under a name. A list is previewed first, with each working file and each file at a commit named as such, and only the tabs you select are reopened. A missing file or a commit the repository no longer has is marked and stays closed. --last starts at the preview of the last tabs.\nIn a reader, Ctrl-T shows the same lists over the open tabs, and saves, renames, replaces or deletes a named set."
         }
@@ -266,10 +274,19 @@ fn command_help(name: &str) -> Option<&'static str> {
     })
 }
 
+const COMPARE_HELP: &str = "Usage: milo compare BASE [TIP] [--print | --first FILE | --open FILE]
+
+Review a branch against BASE without fetching, checking out or writing anything. BASE and TIP name a local branch, tag, remote branch or commit; TIP defaults to HEAD. Milo resolves both once and shows what changed from their merge base to the tip, read from those commits. Uncommitted work in this checkout is listed apart and is never part of the comparison. Press r to resolve the names again.
+Milo refuses, and says why, when a name is missing or could mean references that lead to different commits, or when the two share no merge base or more than one.
+Enter reads a file at the tip from its first change; [ and ] move between files.
+--print lists the comparison: the three commits in full and each changed file.
+--first FILE says where FILE first changed: a line at the tip, a line of the merge base where lines were only removed, or why there is no line.
+--open FILE starts reading FILE from its first change.";
+
 /// Every word `command_help` knows, in the order `--help` lists them.
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 18] = [
     "outline", "history", "usage", "menubar", "setup", "web", "settings", "doctor", "presence", "view", "review",
-    "tabs", "task", "ssh", "listen", "alerts", "claude-status",
+    "compare", "tabs", "task", "ssh", "listen", "alerts", "claude-status",
 ];
 const OPTIONS: [&str; 3] = ["--help", "--version", "--skip-onboarding"];
 
@@ -366,6 +383,7 @@ enum Command<'a> {
     PeekOutline { origin: &'a OsStr, shell: Option<&'a OsStr> },
     View { file: &'a OsStr, commit: Option<CommitId<'a>>, spot: Option<Spot> },
     Review { patch: &'a OsStr, from: Option<&'a str>, float: bool },
+    Compare { base: &'a str, tip: &'a str, then: CompareThen<'a> },
     Edit(&'a OsStr),
     Tabs { last: bool },
     Path(&'a OsStr),
@@ -391,9 +409,37 @@ enum Command<'a> {
     Version,
 }
 
+/// What `milo compare` does with the comparison once it is made.
+#[derive(Debug, PartialEq, Eq)]
+enum CompareThen<'a> {
+    Pane,
+    Print,
+    First(&'a str),
+    Open(&'a str),
+}
+
+/// Reads `milo compare`'s words after BASE: an optional TIP, then at most one option.
+fn compare_command<'a>(base: &'a OsStr, rest: &'a [OsString]) -> Result<Command<'a>, String> {
+    const EXPECTED: &str = "expected milo compare BASE [TIP] [--print | --first FILE | --open FILE]";
+    let text = |word: &'a OsStr| word.to_str().ok_or("names must be UTF-8 text");
+    let base = text(base)?;
+    let (tip, rest) = match rest {
+        [tip, rest @ ..] if !tip.as_encoded_bytes().starts_with(b"--") => (text(tip)?, rest),
+        _ => (compare::CHECKOUT, rest),
+    };
+    let then = match rest {
+        [] => CompareThen::Pane,
+        [flag] if flag == "--print" => CompareThen::Print,
+        [flag, file] if flag == "--first" => CompareThen::First(text(file)?),
+        [flag, file] if flag == "--open" => CompareThen::Open(text(file)?),
+        _ => return Err(EXPECTED.to_string()),
+    };
+    Ok(Command::Compare { base, tip, then })
+}
+
 /// Commands that take more words than a command and an option.
-const TAKES_WORDS: [&str; 10] =
-    ["view", "review", "web", "alerts", "presence", "settings", "menubar", "task", "ssh", "ssh-helper"];
+const TAKES_WORDS: [&str; 11] =
+    ["view", "review", "compare", "web", "alerts", "presence", "settings", "menubar", "task", "ssh", "ssh-helper"];
 
 /// Only known command words are text; a path can hold arbitrary bytes.
 fn command<'a>(
@@ -499,6 +545,10 @@ fn command<'a>(
         }
         (Some("review"), None) => {
             return Err("missing patch; use milo review PATCH [--from NAME] [--float]".to_string());
+        }
+        (Some("compare"), Some(base)) => compare_command(base, rest)?,
+        (Some("compare"), None) => {
+            return Err("missing base; use milo compare BASE [TIP] [--print | --first FILE | --open FILE]".to_string());
         }
         (Some("tabs"), None) => Command::Tabs { last: false },
         (Some("tabs"), Some(flag)) if flag == "--last" => Command::Tabs { last: true },
@@ -669,6 +719,19 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
         }
         Command::Review { patch, from, float: false } => run(Start::Reading(Path::new(".")), &|| {
             Ok(Box::new(review::Review::open(Path::new("."), Path::new(patch), from)?))
+        }),
+        Command::Compare { base, tip, then: CompareThen::Print } => {
+            print_report(compare::print(Path::new("."), base, tip))
+        }
+        Command::Compare { base, tip, then: CompareThen::First(file) } => {
+            print_report(compare::print_first(Path::new("."), base, tip, file))
+        }
+        Command::Compare { base, tip, then } => run(Start::Reading(Path::new(".")), &|| {
+            let open = match then {
+                CompareThen::Open(file) => Some(file),
+                _ => None,
+            };
+            Ok(Box::new(compare::Compare::open(Path::new("."), base, tip, open)?))
         }),
         Command::View { file, commit, spot } => run(Start::Reading(file_dir(Path::new(file))), &|| {
             let path = Path::new(file);
@@ -942,6 +1005,27 @@ mod tests {
             let command = command(Some(OsStr::new("view")), Some(OsStr::new("-notes")), &args);
             assert_eq!(command, Err("commit ID must be 4 to 64 hex digits".to_string()));
         }
+    }
+
+    #[test]
+    fn the_compare_command_takes_a_base_an_optional_tip_and_one_way_to_show_it() {
+        let compare = |words: &[&str]| {
+            let rest: Vec<OsString> = words[1..].iter().map(OsString::from).collect();
+            command(Some(OsStr::new("compare")), Some(OsStr::new(words[0])), &rest)
+                .map(|command| format!("{command:?}"))
+        };
+        let expect = |base, tip, then| Ok(format!("{:?}", Command::Compare { base, tip, then }));
+        assert_eq!(compare(&["main"]), expect("main", "HEAD", CompareThen::Pane));
+        assert_eq!(compare(&["main", "feature"]), expect("main", "feature", CompareThen::Pane));
+        assert_eq!(compare(&["main", "--print"]), expect("main", "HEAD", CompareThen::Print));
+        assert_eq!(compare(&["main", "topic", "--first", "a.rs"]), expect("main", "topic", CompareThen::First("a.rs")));
+        assert_eq!(compare(&["main", "--open", "a.rs"]), expect("main", "HEAD", CompareThen::Open("a.rs")));
+        for bad in
+            [&["main", "--first"][..], &["main", "--print", "--open", "a.rs"], &["main", "a", "b"], &["main", "--edit"]]
+        {
+            assert!(compare(bad).is_err(), "{bad:?}");
+        }
+        assert!(command(Some(OsStr::new("compare")), None, &[]).is_err_and(|why| why.starts_with("missing base")));
     }
 
     #[test]

@@ -119,7 +119,9 @@ impl Reader {
     fn listed(&self, root: &Path) -> Option<Entry> {
         let (path, commit) = match &self.source {
             Source::Working(work) if work.repo.root == root => (work.relative.to_str()?.to_owned(), None),
-            Source::Committed { project, hash, .. } if project == root => (self.path.clone(), Some(hash.clone())),
+            Source::Committed { project, hash, since: None, .. } if project == root => {
+                (self.path.clone(), Some(hash.clone()))
+            }
             _ => return None,
         };
         let line = self.editor.as_ref().map_or_else(|| self.top_line(), |editor| editor.top());

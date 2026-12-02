@@ -1209,7 +1209,7 @@ fn jumping_wraps_even_when_two_changes_share_the_last_page_top() {
     kinds[10] = LineKind::Add;
     kinds[94] = LineKind::Add;
     kinds[96] = LineKind::Del;
-    let source = Source::Committed { project: PathBuf::new(), hash: "123abcd".into(), time: 0 };
+    let source = Source::Committed { project: PathBuf::new(), hash: "123abcd".into(), time: 0, since: None };
     let mut reader = Reader::new("page.txt".into(), source, Preferences::default().icons, None);
     reader.body =
         Body::Text(Text::new((1..).zip(kinds).map(|(number, kind)| Line::new(kind, number, "")).collect(), None));

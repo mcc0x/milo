@@ -43,6 +43,7 @@ use crate::syntax::{self, Lang, Span, State};
 use crate::ui::{ADD, DEL};
 use crate::watch::{Ignored, Scope};
 use changes::{Folds, Review};
+pub(crate) use content::compared_lines;
 use disk::{ReadOnly, SaveError};
 use draw::{Hint, Hints};
 use edit::{Editor, Place, Step};
@@ -190,6 +191,9 @@ enum Source {
         project: PathBuf,
         hash: String,
         time: i64,
+        /// The commit the changes are counted from when it is not the commit's
+        /// first parent: the merge base of a branch comparison.
+        since: Option<String>,
     },
     /// The working file as it was when read, marked with a handed-over patch's edits.
     Handed(Handed),
@@ -847,7 +851,13 @@ impl Pane for Reader {
         }
         match &self.source {
             Source::Working(_) => {}
-            Source::Committed { .. } => rows.insert(1, note("As of a commit")),
+            Source::Committed { since: None, .. } => rows.insert(1, note("As of a commit")),
+            Source::Committed { since: Some(_), .. } => {
+                rows.splice(
+                    1..1,
+                    [note("At a branch tip, with"), note("changes since its"), note("merge base marked")],
+                );
+            }
             Source::Handed(handed) => {
                 let files = (handed.total > 1).then(|| key("[ ]  ", "prev/next file"));
                 let about = [

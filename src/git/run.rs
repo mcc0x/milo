@@ -288,6 +288,61 @@ pub(super) fn commit_diff(root: &Path, hash: &str, diff: CommitDiff<'_>) -> Resu
     checked_output(cmd, limit, cancel)
 }
 
+/// What a branch comparison reads of the change from one commit to another.
+pub(super) enum TreeDiff<'a> {
+    /// Every changed file, with the blob and mode on each side and its line counts.
+    Files,
+    /// One file's whole-file patch. `moved_from` is where a moved file was.
+    File { path: &'a str, moved_from: Option<&'a str>, kind: Kind },
+}
+
+/// Compares the trees of two commits, never the index or the work tree. Where Git can,
+/// attributes come from `to`, so the checkout's own `.gitattributes` does not decide
+/// what counts as text in a commit; older Git ignores the request and reads the checkout's.
+pub(super) fn tree_diff(root: &Path, from: &str, to: &str, diff: TreeDiff<'_>) -> Result<Vec<u8>, OutputError> {
+    let from = super::CommitId::parse(from).ok_or(OutputError::Failed)?.0;
+    let to = super::CommitId::parse(to).ok_or(OutputError::Failed)?.0;
+    let (mut cmd, limit) = match diff {
+        TreeDiff::Files => {
+            let args =
+                ["diff-tree", "-r", "-M", "--raw", "--numstat", "-z", "--no-abbrev", "--end-of-options", from, to];
+            let mut cmd = command(root, &[], &args);
+            cmd.arg("--");
+            (cmd, OUTPUT_LIMIT)
+        }
+        TreeDiff::File { path, moved_from: Some(old), .. } => {
+            let mut cmd = command(root, &[], &["diff"]);
+            cmd.args(WHOLE_FILE).args(["--end-of-options", &format!("{from}:{old}"), &format!("{to}:{path}"), "--"]);
+            (cmd, DIFF_LIMIT)
+        }
+        TreeDiff::File { path, moved_from: None, kind } => {
+            let filter = match kind {
+                Kind::Added => "--diff-filter=A",
+                Kind::Deleted => "--diff-filter=D",
+                _ => "--diff-filter=MT",
+            };
+            let mut cmd = command(root, &[], &["diff-tree", "-r"]);
+            cmd.args(WHOLE_FILE).args(["--no-renames", filter, "--end-of-options", from, to, "--", path]);
+            (cmd, DIFF_LIMIT)
+        }
+    };
+    cmd.env("GIT_ATTR_SOURCE", to);
+    checked_output(cmd, limit, None)
+}
+
+/// Object names, one a line, from a command that exits with code 1 and says
+/// nothing when there are none, as `merge-base --all` does for unrelated histories.
+pub(super) fn oids(root: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let (status, raw) = capture(command(root, &[], args), 64 << 10, None).ok()?;
+    if !status.success() {
+        return (status.code() == Some(1) && raw.is_empty()).then(Vec::new);
+    }
+    let text = String::from_utf8(raw).ok()?;
+    text.lines()
+        .map(|oid| (matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())).then(|| oid.to_owned()))
+        .collect()
+}
+
 /// A missing ref or unrelated histories can give no object and exit with code 1.
 pub(super) fn optional_oid(root: &Path, guard: &[String], args: &[&str]) -> Option<Option<String>> {
     let (status, raw) = capture(command(root, guard, args), 128, None).ok()?;

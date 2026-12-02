@@ -116,7 +116,7 @@ pub(super) fn parse_status(raw: Vec<u8>) -> Status {
     st
 }
 
-fn diff_kind(code: u8) -> Kind {
+pub(super) fn diff_kind(code: u8) -> Kind {
     match code {
         b'A' | b'C' => Kind::Added,
         b'D' => Kind::Deleted,

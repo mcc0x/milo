@@ -52,6 +52,50 @@ Expanding a commit that touched thousands of files shows `Reading files…` unde
 
 A shallow clone has only part of the project's history. If you expand a commit whose parent is beyond the shallow boundary, History says `Shallow history: parent unavailable.` It does not show every file as new. After fetching more history, press `r` to reload. A genuine first commit still shows its added files.
 
+## Reviewing a branch
+
+`milo compare BASE` reviews the checkout's branch against `BASE`: what the branch has that the base does not, as one change from their merge base. Name any other tip after the base, as in `milo compare main topic`. Both are local names: a branch, a tag, a remote branch such as `origin/main`, or a commit ID. Milo does not fetch, check out or write anything.
+
+The names are resolved once, when the review opens, and the top of the pane names the three commits it is pinned to: the tip, the merge base and the base. Everything after that is read from those commits, so a branch that moves while you read changes nothing on screen. Press `r` to resolve the names again; the hint row says whether the base or the tip moved. If they can no longer be compared, the last comparison stays.
+
+Uncommitted work is never part of the comparison. It is listed apart, under **Not compared: uncommitted in this checkout**, so you can tell exactly what is in the branch. A file you are still editing is read as the tip has it.
+
+Milo refuses, and says why, rather than compare something you did not ask for:
+
+- a name nothing in the repository has, such as a remote branch that was never fetched;
+- a name that could be a tag and a branch, or two other references, that lead to different commits, also when a suffix such as `~1` walks on from it (name one in full, such as `refs/heads/main`);
+- a range or an option where a name should be;
+- two commits with no history in common, or none this shallow clone holds;
+- criss-cross history, where the two have more than one merge base. The message lists them; name one as the base to compare from it.
+
+A tip that is already part of the base says `Nothing to review`.
+
+### Reading from the first change
+
+Enter opens the selected file at the tip, with what changed since the merge base marked, and starts at its first change, as the reader always does. The bar under it says where that change is and in which revision:
+
+- `first change line 42 at the tip` when the change adds or replaces lines;
+- `first change removed at line 17 of the merge base` when it only removes lines, which exist only in the older revision;
+- why there is no line, for a file that moved without a changed line, changed only its mode, is not text or is a submodule.
+
+`[` and `]` move to the previous and next file, each from its first change; `q` goes back to the list. `milo compare BASE --open FILE` starts at one file. Opening a file anywhere else in Milo is unchanged.
+
+### Without a pane
+
+`milo compare BASE [TIP] --print` prints the three commits in full, each changed file with its line counts, and the uncommitted files apart. `milo compare BASE [TIP] --first FILE` prints where one file's first change is, for an editor or a script:
+
+```text
+file    src/lib.rs
+side    tip
+commit  9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c
+line    42
+at      src/lib.rs:42
+```
+
+`side` is `merge base` when lines were only removed, and `commit` names that revision. A file with no such line prints `none` and the reason. Never look the line up in the checkout: its line 42 may be different text.
+
+Git 2.40 and later reads attributes such as `-diff` from the tip. Older Git reads them from the checkout, so an uncommitted `.gitattributes` can still decide whether a file of the comparison counts as text.
+
 ## Reading files
 
 Open a file from the outline or history with `Enter` or a double-click. Inside Rex it opens in a floating reader, and the next file you open from that pane becomes a [tab](#tabs-in-the-floating-reader) of the same reader. Any shell you split beside the reader stays open. Outside Rex the reader takes over the pane; `q` brings you back.

@@ -292,6 +292,20 @@ Notes leave only as a copy. A note on the patch's lines (`src/review/`) is kept 
 
 `cargo test --bin milo handoff::` and `cargo test --bin milo review::` run the unit tests and the pane tests, which mix a person's, the agent's and another agent's uncommitted edits in one file. `cargo test --test pane a_review_note` writes and copies a note through a real terminal. With Rex installed, `cargo test --test rex_lab -- --ignored a_floating_review` opens the floating review on a disposable Rex server, and `cargo test --test rex_lab -- --ignored review_notes` checks there that copied notes reach the review's clipboard and that panes holding a draft are left as they were.
 
+### Changing the branch review
+
+`milo compare` reviews a branch against a base the person names. [Reviewing a branch](docs/panes.md#reviewing-a-branch) says what a person sees. Keep three things true.
+
+It chooses nothing. The names are resolved once in `src/git/compare.rs`, and a name that is missing, a range, or could be references leading to different commits is refused, as is a pair with no merge base or more than one. Do not fall back to another base, the upstream, a fetch, or one of several merge bases.
+
+It is pinned. After the names are resolved every read is by object ID, through `tree_diff` in `src/git/run.rs`, which compares two trees and never the index or the work tree. Uncommitted work is listed apart and never mixed into a file of the comparison. The reader shows a compared file through `Reader::compared`, whose source names the merge base, so it is never recorded or reopened as a plain file at a commit.
+
+A place names its revision. `first_change` gives a line of the tip, or of the merge base when lines were only removed, or a reason. Never turn it into a line of the checkout.
+
+Later work builds on these types. A file of the comparison is identified by its path, its old path and the blob on each side (`ComparedFile`), not by its path alone; a place in it is a `Side` and a line (`Place`), read at `Comparison::revision`.
+
+`cargo test --bin milo compare` runs the unit tests on real throwaway histories, and `cargo test --test pane a_branch_review` runs the pane in a terminal.
+
 ### Changing the task launcher
 
 [Starting an agent task](docs/setup.md#start-an-agent-task) says what a person sees. `milo task new` and the Rex action **Milo: New Agent Task…** both end in `launch` in `src/task.rs`. Keep it that way: the action in `src/setup/actions.lua` only asks for what was not passed, through `rex.ui`, and runs `milo task new` with each answer as an argument of its own. Do not give the launcher a pane, a Home entry or a page in the browser editor.
@@ -436,6 +450,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/format.rs` | Finds an installed formatter for a kind of file and runs it over a draft, within limits. |
 | `src/fs_ops.rs` | Opens files without following final links, stages atomic replacements, and starts programs one at a time so that none inherits another's pipe. |
 | `src/git.rs` | Finds repositories and keeps their status, file lists, and history. |
+| `src/git/compare.rs` | Resolves the names of a branch comparison and its one merge base, and reads its files and patches from those commits by object ID. |
 | `src/git/parse.rs` | Reads Git status, diff, and log output. |
 | `src/git/pending.rs` | Counts lines in pending changes and reuses tracked-file counts across unrelated edits. |
 | `src/git/run.rs` | Runs bounded, read-only Git commands with unsafe settings overridden, and the one command that adds a worktree. |
@@ -496,6 +511,9 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/reader/tests.rs` | Checks reader text, diffs, paths, pictures, and keys. |
 | `src/reader/working_path.rs` | Finds a file from the held project folder without following a final link. |
 | `src/host.rs` | Names the computer Milo runs on and says whether its Rex server and command are ones Milo was checked with. |
+| `src/compare.rs` | Runs `milo compare`: a branch comparison pinned to its base, merge base and tip, where each file first changed, and its printed forms. |
+| `src/compare/pane.rs` | Lists a comparison's files apart from uncommitted work and reads each from its first change. |
+| `src/compare/tests.rs` | Compares diverged, empty, unrelated and criss-cross histories with renames, removals, binary files and uncommitted work. |
 | `src/review.rs` | Runs `milo review`: a read-only reader over each file of a handed-over patch, its notes, and its floating form for a program with no terminal. |
 | `src/review/compose.rs` | Holds the text of a note while it is written: wrapping, the cursor and its keys. |
 | `src/review/list.rs` | Lists a review's notes with the text each is copied as. |

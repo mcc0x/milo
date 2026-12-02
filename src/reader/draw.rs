@@ -584,7 +584,18 @@ impl Reader {
 
     fn draw_details(&self, s: &mut Screen) -> usize {
         let mut right = s.w - 1;
-        if let Source::Committed { hash, time, .. } = &self.source {
+        if let Source::Committed { hash, since: Some(since), .. } = &self.source {
+            // The range the marks span, as Git writes it: from the merge base to the tip.
+            let (since, tip) = (super::short_commit_id(since), super::short_commit_id(hash));
+            let room = right.saturating_sub(NAME_ROOM);
+            if since.len() + 2 + tip.len() <= room {
+                right -= s.put_right(right, 0, tip, FAINT);
+                right -= s.put_right(right, 0, "..", FAINT);
+                right -= s.put_right(right, 0, since, FAINT);
+            } else if tip.len() <= room {
+                right -= s.put_right(right, 0, tip, FAINT);
+            }
+        } else if let Source::Committed { hash, time, .. } = &self.source {
             let short_id = super::short_commit_id(hash);
             let age = when::short_age(when::now().saturating_sub(*time));
             let ago = if age.count.is_some() { " ago" } else { "" };
