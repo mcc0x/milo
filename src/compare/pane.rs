@@ -53,13 +53,17 @@ pub(super) struct Reading {
 }
 
 /// Says that marks saved for HEAD before reviews were kept by branch are not
-/// shown, because more than one branch could own them.
-fn set_aside_note(branches: &[String]) -> String {
-    let names: Vec<String> =
-        branches.iter().map(|branch| plain(branch.strip_prefix("refs/heads/").unwrap_or(branch))).collect();
-    match &names[..] {
-        [one, two] => format!("Earlier HEAD marks could belong to {one} or {two}, so they are not shown."),
-        _ => format!("Earlier HEAD marks could belong to {} branches, so they are not shown.", names.len()),
+/// shown, because more than one branch could own them. Branches are named only
+/// when every one has a name that is text.
+fn set_aside_note(branches: &[Option<String>]) -> String {
+    let names: Option<Vec<String>> = branches
+        .iter()
+        .map(|branch| branch.as_deref().map(|branch| plain(branch.strip_prefix("refs/heads/").unwrap_or(branch))))
+        .collect();
+    match names.as_deref() {
+        Some([one, two]) => format!("Earlier HEAD marks could belong to {one} or {two}, so they are not shown."),
+        Some(names) => format!("Earlier HEAD marks could belong to {} branches, so they are not shown.", names.len()),
+        None => "Earlier HEAD marks could belong to more than one branch, so they are not shown.".into(),
     }
 }
 
@@ -193,8 +197,9 @@ impl Compare {
     }
 
     /// Loads this review's marks, and gives the branches that earlier marks for
-    /// HEAD could belong to when they could not be given to one.
-    fn reload_marks(&mut self) -> Vec<String> {
+    /// HEAD could belong to when they could not be given to one, each none if
+    /// its name is not text.
+    fn reload_marks(&mut self) -> Vec<Option<String>> {
         let store = self.store.as_ref().map_err(ToString::to_string);
         match store.and_then(|s| s.load(&self.repo).map_err(|e| e.to_string())) {
             Ok(loaded) => {

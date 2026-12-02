@@ -533,18 +533,47 @@ fn earlier_marks_that_cannot_stop_waiting_block_the_checkout_until_they_can() {
     assert!(row_says(&frame(&mut pane, 80), "Unread", "a"));
 }
 
+/// Packs the branch `refs/heads/caf\xe9` at `at`, or drops it for none, and
+/// gives its name. It is written into packed-refs because a file system that
+/// keeps only text names, as macOS does, cannot hold it as a loose reference,
+/// and Git would make one to change it.
+#[cfg(unix)]
+fn pack_unnamed_branch(f: &Fixture, at: Option<&str>) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt as _;
+    const NAME: &[u8] = b"refs/heads/caf\xe9";
+    let entry_end = [NAME, b"\n"].concat();
+    f.git(&["pack-refs", "--all"]);
+    let path = f.root.join(".git").join("packed-refs");
+    let mut packed: Vec<u8> = fs::read(&path)
+        .unwrap()
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| !line.starts_with(b"#") && !line.ends_with(&entry_end))
+        .flatten()
+        .copied()
+        .collect();
+    if let Some(at) = at {
+        let commit = format!("{at}^{{commit}}");
+        let out =
+            std::process::Command::new("git").arg("-C").arg(&f.root).args(["rev-parse", "--verify", &commit]).output();
+        let hash = String::from_utf8(out.unwrap().stdout).unwrap();
+        packed.extend_from_slice(format!("{} ", hash.trim()).as_bytes());
+        packed.extend_from_slice(&entry_end);
+    }
+    fs::write(&path, packed).unwrap();
+    std::ffi::OsString::from_vec(NAME.to_vec())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_branch_name_that_is_not_text_is_reviewed_by_its_commit() {
-    use std::os::unix::ffi::OsStrExt as _;
     let f = two_topics();
-    let branch = std::ffi::OsStr::from_bytes(b"refs/heads/caf\xe9");
-    for args in [
-        &[std::ffi::OsStr::new("update-ref"), branch, std::ffi::OsStr::new("topic-a")][..],
-        &[std::ffi::OsStr::new("symbolic-ref"), std::ffi::OsStr::new("HEAD"), branch][..],
-    ] {
-        assert!(std::process::Command::new("git").arg("-C").arg(&f.root).args(args).status().unwrap().success());
-    }
+    let branch = pack_unnamed_branch(&f, Some("topic-a"));
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&f.root)
+        .args(["symbolic-ref".as_ref(), "HEAD".as_ref(), branch.as_os_str()])
+        .status();
+    assert!(head.unwrap().success());
     let repo = Repo::open(&f.root).unwrap();
     let comparison = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
     let topic = Comparison::pin(&repo, "main", "topic-a").unwrap();
@@ -618,7 +647,6 @@ fn earlier_head_marks_no_branch_holds_belong_to_their_commit() {
 #[cfg(unix)]
 #[test]
 fn earlier_head_marks_only_a_branch_without_a_text_name_holds_belong_to_its_commit() {
-    use std::os::unix::ffi::OsStrExt as _;
     let f = two_topics();
     let state = f.root.with_file_name("state");
     let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
@@ -630,17 +658,46 @@ fn earlier_head_marks_only_a_branch_without_a_text_name_holds_belong_to_its_comm
         earlier_mark(file(&files, "a"))
     );
     fs::write(&marks, &earlier).unwrap();
-    let branch = std::ffi::OsStr::from_bytes(b"refs/heads/caf\xe9");
-    for args in [
-        &[std::ffi::OsStr::new("update-ref"), branch, std::ffi::OsStr::new("topic-a")][..],
-        &[std::ffi::OsStr::new("symbolic-ref"), std::ffi::OsStr::new("HEAD"), branch][..],
-        &[std::ffi::OsStr::new("branch"), std::ffi::OsStr::new("-D"), std::ffi::OsStr::new("topic-a")][..],
-    ] {
-        assert!(std::process::Command::new("git").arg("-C").arg(&f.root).args(args).status().unwrap().success());
-    }
+    let branch = pack_unnamed_branch(&f, Some("topic-a"));
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&f.root)
+        .args(["symbolic-ref".as_ref(), "HEAD".as_ref(), branch.as_os_str()])
+        .status();
+    assert!(head.unwrap().success());
+    f.git(&["branch", "-D", "topic-a"]);
     let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && !text.contains("Earlier HEAD marks"), "{text}");
+    assert!(!waiting(&state, &f.root).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn earlier_head_marks_a_named_and_an_unnamed_branch_could_own_are_set_aside_without_a_count() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let earlier = format!(
+        "milo branch reviews 1\n{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files, "a"))
+    );
+    fs::write(&marks, &earlier).unwrap();
+    pack_unnamed_branch(&f, Some("topic-a"));
+
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let text = frame(&mut pane, 100);
+    assert!(text.contains("Earlier HEAD marks could belong to more than one branch, so they are not shown."), "{text}");
+    assert!(!text.contains("1 branches") && row_says(&text, "Unread", "a"), "{text}");
+    assert!(waiting(&state, &f.root).exists());
+
+    pack_unnamed_branch(&f, None);
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let text = frame(&mut pane, 100);
+    assert!(!text.contains("Earlier HEAD marks") && row_says(&text, "Reviewed", "a"), "{text}");
     assert!(!waiting(&state, &f.root).exists());
 }
 
@@ -787,7 +844,8 @@ fn earlier_marks_for_other_names_of_the_checkout_are_kept_for_the_same_names() {
     let (shared_base, _, _) = store(&f.root, &state, "HEAD~2", CHECKOUT);
     let loaded = shared_base.loaded().unwrap();
     assert!(!loaded.progress.has_marks());
-    assert_eq!(loaded.set_aside, ["refs/heads/main~2", "refs/heads/topic-a~2", "refs/heads/topic-b~2"]);
+    let set_aside: Vec<_> = loaded.set_aside.iter().map(Option::as_deref).collect();
+    assert_eq!(set_aside, [Some("refs/heads/main~2"), Some("refs/heads/topic-a~2"), Some("refs/heads/topic-b~2")]);
 }
 
 #[test]

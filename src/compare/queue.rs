@@ -247,18 +247,19 @@ fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
 }
 
 /// What settling a checkout's waiting reviews left: the branches that waiting
-/// marks which could be this review's could belong to, and the waiting file's text.
+/// marks which could be this review's could belong to, each none if its name is
+/// not text, and the waiting file's text.
 #[derive(Default)]
 struct Settled {
-    set_aside: Vec<String>,
+    set_aside: Vec<Option<String>>,
     waiting: Option<String>,
 }
 
 /// A review's marks, and the branches that set-aside marks which could be this
-/// review's could belong to.
+/// review's could belong to, each none if its name is not text.
 pub(super) struct Loaded {
     pub(super) progress: Progress,
-    pub(super) set_aside: Vec<String>,
+    pub(super) set_aside: Vec<Option<String>>,
 }
 
 /// Saved reviews. Each review's marks are a file of their own, named after its
@@ -334,7 +335,7 @@ impl Store {
                 Some(sides) => {
                     if self.could_be(&sides) {
                         let candidates = sides.into_iter().filter_map(Result::err).flatten();
-                        set_aside.extend(candidates.filter_map(|candidate| match candidate {
+                        set_aside.extend(candidates.map(|candidate| match candidate {
                             Identity::Reference(name) => Some(name),
                             Identity::Commit(_) => None,
                         }));
