@@ -163,6 +163,8 @@ impl Compare {
     }
 
     fn draw_list(&mut self, s: &mut Screen) {
+        // The reader may have drawn every row last time; nothing of it may stay.
+        s.clear();
         self.draw_heading(s);
         let top = HEAD_ROWS.min(s.h);
         let hint = usize::from(s.h > HEAD_ROWS + 1);

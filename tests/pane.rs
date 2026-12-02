@@ -2949,6 +2949,15 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
     terminal.shows("vs main");
     terminal.shows("Not compared: uncommitted in this checkout");
     terminal.hides("main.txt");
+    let settled = |terminal: &mut Terminal| {
+        while terminal.read(Instant::now() + Duration::from_millis(300)) {}
+        let mut rows: Vec<String> = terminal.screen().iter().map(|row| row.trim_end().to_owned()).collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        rows
+    };
+    let list = settled(&mut terminal);
     terminal.master.write_all(b"\r").unwrap();
     terminal.shows("first change line 70 at the tip");
     terminal.shows("changed on topic");
@@ -2956,6 +2965,20 @@ fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves
     terminal.shows("2 of 2 · first change removed at line 1 of the merge base");
     terminal.master.write_all(b"q").unwrap();
     terminal.shows("Enter first change");
+    // Going back repaints every row the reader had drawn.
+    assert_eq!(settled(&mut terminal), list);
+    let size = libc::winsize { ws_row: 12, ws_col: 44, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: The PTY descriptor and the size record are both live.
+    assert_eq!(unsafe { libc::ioctl(terminal.slave.as_raw_fd(), libc::TIOCSWINSZ as _, &raw const size) }, 0);
+    // SAFETY: The PTY is not the child's controlling terminal; signal only this child.
+    assert_eq!(unsafe { libc::kill(i32::try_from(terminal.child.id()).unwrap(), libc::SIGWINCH) }, 0);
+    terminal.shows("Enter first change");
+    let narrow = settled(&mut terminal);
+    terminal.master.write_all(b"\r").unwrap();
+    terminal.shows("removed at line 1");
+    terminal.master.write_all(b"\x1b").unwrap();
+    terminal.shows("Enter first change");
+    assert_eq!(settled(&mut terminal), narrow);
     terminal.master.write_all(b"q").unwrap();
     assert!(terminal.wait_for_exit().success());
     assert!(terminal.restored());
