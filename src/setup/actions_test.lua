@@ -37,6 +37,7 @@ local running = { child = { path = "/test/bin/milo", pid = 80 } }
 local processes = { [outline.block_id] = running, [history.block_id] = running, [usage.block_id] = running }
 local pick_answer, on_close, ps_reply
 local args_reply, uid_reply = {}, { ok = true, stdout = "501\n" }
+local link_reply, file_reply = { ok = false, stdout = "" }, { ok = true, stdout = "" }
 local input_answer, options_reply, task_reply
 -- What the stand-in terminal holds and what Milo answers about it, for the output action.
 local output = { runs = {}, reads = {} }
@@ -48,6 +49,8 @@ rex = {
       if argv[4] == "args=" then return args_reply[argv[6]] or { ok = false, stdout = "" } end
       return ps_reply
     end
+    if argv[1] == "/usr/bin/readlink" then return link_reply end
+    if argv[1] == "/bin/test" then return file_reply end
     if argv[2] == "output-files" then
       output.runs[#output.runs + 1] = { argv = argv, stdin = options.stdin }
       return argv[3] == "list" and output.listed or output.opened
@@ -705,6 +708,50 @@ refused(function()
   for i = 1, 4 do table.insert(chain, 1, { pid = 900 + i, name = "bash", user_id = 501 }) end
 end)
 refused(function() processes[outline.block_id].ancestors[1].name = "milo" end)
+resume_all()
+
+-- Homebrew's launcher is a link: Rex reports the installed file as the path and
+-- keeps the launcher as the invoked path and argv0. That file counts only while
+-- the saved launcher points to it now.
+local cellar = "/test/Cellar/milo/2/bin/milo"
+link_reply = { ok = true, stdout = cellar .. "\n" }
+local function resume_linked(path)
+  resume_all()
+  for _, block in ipairs{ outline, history, usage } do processes[block.block_id].foreground.path = path or cellar end
+end
+resume_linked()
+assert(observe():match("^ok "))
+processes[usage.block_id].foreground.cwd = "/another worktree"
+assert(table.concat(assert(resize_dirs()), ",") == "/another worktree,/my project")
+local function link_refused(change)
+  resume_linked()
+  change()
+  assert(observe() == "unverified")
+  assert(not resize_dirs())
+  link_reply, file_reply = { ok = true, stdout = cellar .. "\n" }, { ok = true, stdout = "" }
+end
+link_refused(function() link_reply = { ok = false, stdout = "" } end)
+link_refused(function() link_reply = { ok = true, stdout = "" } end)
+link_refused(function() link_reply = { ok = true, stdout = "relative/milo\n" } end)
+link_refused(function() link_reply = { ok = true, stdout = cellar .. "\n/other\n" } end)
+link_refused(function() link_reply = { ok = true, stdout = "/test/Cellar/milo/3/bin/milo\n" } end)
+link_refused(function() file_reply = { ok = false, stdout = "" } end)
+link_refused(function() for _, block in ipairs{ outline, history, usage } do processes[block.block_id].foreground.path = "/test/Cellar/milo/1/bin/milo" end end)
+link_refused(function() processes[history.block_id].foreground.path = "/test/Cellar/milo/1/bin/milo" end)
+link_refused(function() processes[outline.block_id].foreground.path = "/elsewhere/milo" end)
+link_refused(function() processes[outline.block_id].foreground.invoked_path = "/test/opt/milo/bin/milo" end)
+link_refused(function() processes[outline.block_id].foreground.invoked_path = "milo" end)
+link_refused(function() processes[outline.block_id].foreground.argv0 = "milo" end)
+link_refused(function() processes[outline.block_id].foreground.path = nil end)
+link_refused(function()
+  for _, block in ipairs{ outline, history, usage } do processes[block.block_id].foreground.path = nil end
+  link_reply = { ok = false, stdout = "" }
+end)
+link_refused(function()
+  for _, block in ipairs{ outline, history, usage } do processes[block.block_id].foreground.path = nil end
+  file_reply = { ok = false, stdout = "" }
+end)
+link_reply = { ok = false, stdout = "" }
 resume_all()
 for i, original in ipairs{ outline, history, usage } do processes[original.block_id] = saved_processes[i] end
 args_reply = {}
