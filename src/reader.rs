@@ -641,6 +641,11 @@ impl Reader {
             editor.go_to(spot);
             return;
         }
+        if matches!(self.source, Source::Committed { .. })
+            && !self.body.lines().iter().any(|line| line.kind != LineKind::Del)
+        {
+            return;
+        }
         self.find = None;
         self.spot = Some(spot);
         self.placing = true;
@@ -658,7 +663,13 @@ impl Reader {
             }
             return;
         }
-        let row = self.source_row(line);
+        let mut row = self.source_row(line);
+        if row == text.lines.len()
+            && matches!(self.source, Source::Committed { .. })
+            && let Some(last_source) = text.lines.iter().rposition(|line| line.kind != LineKind::Del)
+        {
+            row = last_source;
+        }
         if self.folds().hides(row) {
             // A line folded away among unchanged ones is shown in the full file.
             self.review.show_whole();
