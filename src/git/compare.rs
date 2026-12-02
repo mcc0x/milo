@@ -208,14 +208,19 @@ impl Repo {
         run::answer(&self.root, &["merge-base", "--is-ancestor", ancestor, commit])
     }
 
-    /// The local branches whose history holds `commit`; none for a commit this
-    /// repository does not have. None if Git could not say.
-    pub(crate) fn branches_containing(&self, commit: &str) -> Option<Vec<String>> {
+    /// The local branches whose history holds `commit`, each none if its name is
+    /// not text; none for a commit this repository does not have. None if Git
+    /// could not say.
+    pub(crate) fn branches_containing(&self, commit: &str) -> Option<Vec<Option<String>>> {
         if self.resolve(&format!("{commit}^{{commit}}"))?.is_none() {
             return Some(Vec::new());
         }
         let raw = self.git(&["for-each-ref", "--format=%(refname)", "--contains", commit, "refs/heads/"])?;
-        Some(String::from_utf8(raw).ok()?.lines().map(str::to_owned).collect())
+        let lines = raw.strip_suffix(b"\n").unwrap_or(&raw);
+        if lines.is_empty() {
+            return Some(Vec::new());
+        }
+        Some(lines.split(|byte| *byte == b'\n').map(|line| String::from_utf8(line.to_vec()).ok()).collect())
     }
 
     /// The one reference `name` means, if it means one. Where it could mean

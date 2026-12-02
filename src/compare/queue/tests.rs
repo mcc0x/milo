@@ -615,6 +615,35 @@ fn earlier_head_marks_no_branch_holds_belong_to_their_commit() {
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
 }
 
+#[cfg(unix)]
+#[test]
+fn earlier_head_marks_only_a_branch_without_a_text_name_holds_belong_to_its_commit() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let earlier = format!(
+        "milo branch reviews 1\n{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files, "a"))
+    );
+    fs::write(&marks, &earlier).unwrap();
+    let branch = std::ffi::OsStr::from_bytes(b"refs/heads/caf\xe9");
+    for args in [
+        &[std::ffi::OsStr::new("update-ref"), branch, std::ffi::OsStr::new("topic-a")][..],
+        &[std::ffi::OsStr::new("symbolic-ref"), std::ffi::OsStr::new("HEAD"), branch][..],
+        &[std::ffi::OsStr::new("branch"), std::ffi::OsStr::new("-D"), std::ffi::OsStr::new("topic-a")][..],
+    ] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&f.root).args(args).status().unwrap().success());
+    }
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let text = frame(&mut pane, 80);
+    assert!(row_says(&text, "Reviewed", "a") && !text.contains("Earlier HEAD marks"), "{text}");
+    assert!(!waiting(&state, &f.root).exists());
+}
+
 #[test]
 fn invalid_earlier_marks_are_refused_and_left_alone() {
     let f = two_topics();
@@ -907,6 +936,37 @@ fn marks_that_arrive_to_wait_while_a_pane_is_open_refuse_its_changes() {
     pane.key(Key::Char('r'));
     let shown = frame(&mut pane, 80);
     assert!(row_says(&shown, "Reviewed", "a") && row_says(&shown, "Reviewed", "b"), "{shown}");
+}
+
+#[test]
+fn waiting_marks_replaced_while_they_settle_are_settled_as_they_are_now() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
+    f.git(&["branch", "topic-a-copy"]);
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let review = earlier_review(&f.root, "main", CHECKOUT, &on_a);
+    fs::write(&marks, format!("milo branch reviews 1\n{review}{}", earlier_mark(file(&files, "a")))).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    pane.key(Key::Char('m'));
+    assert!(waiting(&state, &f.root).exists());
+
+    f.git(&["branch", "-D", "topic-a-copy"]);
+    let both = format!("{}{}", earlier_mark(file(&files, "a")), earlier_mark(file(&files, "b")));
+    fs::write(&marks, format!("milo branch reviews 1\n{review}{both}")).unwrap();
+    pane.key(Key::Char('C'));
+    pane.key(Key::Char('y'));
+    assert!(frame(&mut pane, 80).contains("marks changed in another pane"));
+    pane.key(Key::Char('r'));
+    let shown = frame(&mut pane, 80);
+    assert!(row_says(&shown, "Reviewed", "a") && row_says(&shown, "Reviewed", "b"), "{shown}");
+    assert!(!waiting(&state, &f.root).exists());
+    pane.key(Key::Char('C'));
+    pane.key(Key::Char('y'));
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let shown = frame(&mut pane, 80);
+    assert!(row_says(&shown, "Unread", "a") && row_says(&shown, "Unread", "b"), "{shown}");
 }
 
 #[test]

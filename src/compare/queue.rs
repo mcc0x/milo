@@ -95,8 +95,9 @@ type Side = Result<Identity, Vec<Identity>>;
 
 /// A side saved with the reference it matched and the commit it led to. A name
 /// that followed the checkout, such as `HEAD`, belongs to the one local branch
-/// that holds that commit, or to the commit when no branch does. Where several
-/// hold it, none is chosen.
+/// that holds that commit, or to the commit when no branch does or the branch's
+/// name is not text, as a review of that branch is. Where several hold it, none
+/// is chosen.
 fn owning_side(holders: &mut Holders<'_>, name: &str, reference: &str, commit: &str) -> Option<Side> {
     let walk = &name[stem(name).len()..];
     if !names_checkout(name) {
@@ -105,23 +106,31 @@ fn owning_side(holders: &mut Holders<'_>, name: &str, reference: &str, commit: &
             reference => Identity::Reference(format!("{}{walk}", unhex(reference)?)),
         }));
     }
-    let branches = holders.of(commit)?;
-    let mut walks = branches.into_iter().map(|branch| Identity::Reference(format!("{branch}{walk}")));
-    Some(match walks.len() {
+    let mut owners: Vec<Identity> = holders
+        .of(commit)?
+        .into_iter()
+        .map(|branch| match branch {
+            Some(branch) => Identity::Reference(format!("{branch}{walk}")),
+            None => Identity::Commit(commit.to_owned()),
+        })
+        .collect();
+    owners.sort();
+    owners.dedup();
+    Some(match owners.len() {
         0 => Ok(Identity::Commit(commit.to_owned())),
-        1 => Ok(walks.next().expect("one branch")),
-        _ => Err(walks.collect()),
+        1 => Ok(owners.pop().expect("one owner")),
+        _ => Err(owners),
     })
 }
 
 /// The local branches that hold each commit asked about, asked of Git once a commit.
 struct Holders<'a> {
     repo: &'a Repo,
-    known: BTreeMap<String, Option<Vec<String>>>,
+    known: BTreeMap<String, Option<Vec<Option<String>>>>,
 }
 
 impl Holders<'_> {
-    fn of(&mut self, commit: &str) -> Option<Vec<String>> {
+    fn of(&mut self, commit: &str) -> Option<Vec<Option<String>>> {
         let repo = self.repo;
         self.known.entry(commit.to_owned()).or_insert_with(|| repo.branches_containing(commit)).clone()
     }
@@ -294,10 +303,21 @@ impl Store {
     /// whatever names this review was opened with, and keeps the rest waiting.
     /// The waiting file is rewritten only after their owners are saved, so marks
     /// are never in neither place; a review cleared meanwhile in another pane is
-    /// refused as changed. Fails if this review could not take its marks.
+    /// refused as changed. Fails if this review could not take its marks, or if
+    /// the waiting file keeps changing while it is settled.
     fn settle(&self, repo: &Repo) -> io::Result<Settled> {
+        for _ in 0..3 {
+            if let Some(settled) = self.settle_once(repo)? {
+                return Ok(settled);
+            }
+        }
+        Err(conflict())
+    }
+
+    /// One attempt at `settle`; none if the waiting file changed before it was locked.
+    fn settle_once(&self, repo: &Repo) -> io::Result<Option<Settled>> {
         let path = self.waiting();
-        let Some(text) = read_text(&path)? else { return Ok(Settled::default()) };
+        let Some(text) = read_text(&path)? else { return Ok(Some(Settled::default())) };
         let waiting = decode_earlier(&text)
             .filter(|reviews| reviews.iter().all(|(typed, _)| typed.worktree == self.key.worktree))
             .ok_or_else(|| invalid(&path))?;
@@ -327,13 +347,13 @@ impl Store {
         set_aside.sort();
         set_aside.dedup();
         if owned.is_empty() {
-            return Ok(Settled { set_aside, waiting: Some(text) });
+            return Ok(Some(Settled { set_aside, waiting: Some(text) }));
         }
         let mut own_failed = None;
         let waiting = self.locked(|| {
             let now = read_text(&path)?;
             if now.as_deref() != Some(text.as_str()) {
-                return Ok(now);
+                return Ok(None);
             }
             for (key, reviews) in owned {
                 let saved = read(&self.dir, &key).and_then(|own| {
@@ -350,15 +370,16 @@ impl Store {
             }
             if kept.is_empty() {
                 remove_path(&path)?;
-                return Ok(None);
+                return Ok(Some(None));
             }
             let text = encode_earlier(&kept);
             write_text(&self.dir, &path, &text)?;
-            Ok(Some(text))
+            Ok(Some(Some(text)))
         })?;
+        let Some(waiting) = waiting else { return Ok(None) };
         match own_failed {
             Some(e) => Err(e),
-            None => Ok(Settled { set_aside, waiting }),
+            None => Ok(Some(Settled { set_aside, waiting })),
         }
     }
 
