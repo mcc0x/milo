@@ -38,9 +38,18 @@ for file in "$binary" "$receipt"; do
         fail "Not changing $file: it is not a regular file."
 done
 if [ -e "$binary" ] || [ -e "$receipt" ]; then
-    [ -f "$binary" ] && [ -f "$receipt" ] && previous=$(digest "$binary") &&
-        printf '%s\n%s\n' "$previous" "$binary" | cmp -s - "$receipt" ||
+    [ -f "$binary" ] && [ -f "$receipt" ] ||
         fail "Not changing $binary: no matching installer receipt."
+    command -v cmp >/dev/null 2>&1 ||
+        fail "Not changing $binary: receipt verification needs cmp. Install or restore cmp (from diffutils) on PATH, then retry."
+    previous=$(digest "$binary") ||
+        fail "Not changing $binary: could not read the installed binary to verify its receipt."
+    printf '%s\n%s\n' "$previous" "$binary" | cmp -s - "$receipt" || {
+        case $? in
+            1) fail "Not changing $binary: no matching installer receipt." ;;
+            *) fail "Not changing $binary: could not compare the installer receipt." ;;
+        esac
+    }
 fi
 
 if [ "${1-}" = --uninstall ]; then

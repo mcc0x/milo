@@ -29,14 +29,46 @@ refuses() {
 
 first=$lab/first/install-linux.sh
 second=$lab/second/install-linux.sh
-sh "$first"
+mkdir "$lab/tools"
+for tool in uname getconf awk mkdir sha256sum mktemp rm cp chmod mv; do
+    ln -s "$(command -v "$tool")" "$lab/tools/$tool"
+done
+isolated() {
+    env -i HOME="$HOME" PATH="$lab/tools" LC_ALL=C MILO_TELEMETRY=0 /bin/sh "$@"
+}
+installed_hashes() {
+    sha256sum "$binary" "$receipt"
+}
+
+isolated "$first"
 cmp "$binary" "$lab/first/$asset"
 [ "$(stat -c %a "$binary")" = 755 ]
 [ "$(stat -c %a "$receipt")" = 600 ]
 printf 'kept\n' > "$HOME/.config/milo/fixture"
 printf 'neighbor\n' > "$destination/neighbor"
-sh "$second"
+before=$(installed_hashes)
+refuses 'Install or restore cmp (from diffutils) on PATH, then retry.' isolated "$second"
+[ "$(installed_hashes)" = "$before" ]
+refuses 'Install or restore cmp (from diffutils) on PATH, then retry.' isolated "$first"
+[ "$(installed_hashes)" = "$before" ]
+refuses 'Install or restore cmp (from diffutils) on PATH, then retry.' isolated "$first" --uninstall
+[ "$(installed_hashes)" = "$before" ]
+
+mv "$receipt" "$lab/missing-receipt"
+before=$(sha256sum "$binary")
+refuses 'no matching installer receipt' isolated "$second"
+refuses 'no matching installer receipt' isolated "$first" --uninstall
+[ "$(sha256sum "$binary")" = "$before" ]
+[ ! -e "$receipt" ]
+mv "$lab/missing-receipt" "$receipt"
+[ -z "$(find "$destination" -name '.milo.*' -print)" ]
+
+ln -s "$(command -v cmp)" "$lab/tools/cmp"
+isolated "$second"
 cmp "$binary" "$lab/second/$asset"
+before=$(installed_hashes)
+isolated "$second"
+[ "$(installed_hashes)" = "$before" ]
 cp "$receipt" "$lab/good-receipt"
 printf 'damaged\n' > "$lab/first/$asset"
 refuses 'SHA-256 mismatch' sh "$first"
@@ -47,9 +79,10 @@ cmp "$lab/good-receipt" "$receipt"
 [ -z "$(find "$destination" -name '.milo.*' -print)" ]
 
 printf 'unmanaged\n' > "$binary"
-refuses 'no matching installer receipt' sh "$second"
-refuses 'no matching installer receipt' sh "$second" --uninstall
-[ "$(cat "$binary")" = unmanaged ]
+before=$(installed_hashes)
+refuses 'no matching installer receipt' isolated "$second"
+refuses 'no matching installer receipt' isolated "$second" --uninstall
+[ "$(installed_hashes)" = "$before" ]
 rm "$binary"
 ln -s "$destination/neighbor" "$binary"
 refuses 'not a regular file' sh "$second"
@@ -62,11 +95,13 @@ refuses 'not a regular file' sh "$second"
 refuses 'not a regular file' sh "$second" --uninstall
 rm "$receipt"
 mv "$lab/real-receipt" "$receipt"
-sh "$second" --uninstall
+isolated "$second" --uninstall
 [ ! -e "$binary" ]
 [ ! -e "$receipt" ]
 [ "$(cat "$HOME/.config/milo/fixture")" = kept ]
 [ "$(cat "$destination/neighbor")" = neighbor ]
+rm "$lab/tools/cmp"
+isolated "$second" --uninstall
 
 # Only these command-scoped probes see the stand-ins. No user PATH or files change.
 mkdir "$lab/probes"
