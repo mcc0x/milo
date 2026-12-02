@@ -298,7 +298,7 @@ impl Compare {
             count => format!("i note · p {count} notes"),
         };
         let room = s.w.saturating_sub(2);
-        let used = if notes.chars().count() + 8 <= room { s.put_right(room, y, &notes, Style::PLAIN) } else { 0 };
+        let used = if notes.chars().count() + 41 <= room { s.put_right(room, y, &notes, Style::PLAIN) } else { 0 };
         s.put_fit(1, y, room.saturating_sub(used + usize::from(used > 0)), &text, Style::PLAIN);
         s.wash(0, y, s.w, Wash::Bar);
     }

@@ -215,10 +215,10 @@ fn a_file_with_no_lines_to_note_says_so_and_a_narrow_terminal_still_shows_the_ke
     let rows = screen(&mut pane, 80, 12);
     assert!(rows.iter().any(|row| row.contains("No lines to note here")), "{rows:#?}");
     let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
-    for width in [20, 28, 40] {
-        let rows = screen(&mut pane, width, 10);
-        assert!(rows[9].contains("i note"), "{width}: {rows:#?}");
-    }
+    let narrow = screen(&mut pane, 44, 10);
+    assert!(narrow[9].contains("first change"), "the place keeps its room before the note keys: {narrow:#?}");
+    let wide = screen(&mut pane, 80, 10);
+    assert!(wide[9].contains("i note"), "{wide:#?}");
     pane.key(Key::Char('i'));
     pane.key(Key::Enter);
     for width in [14, 24, 40] {
