@@ -337,8 +337,9 @@ fn earlier_review(root: &Path, base: &str, tip: &str, comparison: &Comparison) -
 }
 
 fn earlier_review_in(worktree: &str, base: &str, tip: &str, comparison: &Comparison) -> String {
-    let reference =
-        |side: &Named| if side.name == CHECKOUT { "-".to_owned() } else { optional_text(side.reference.as_deref()) };
+    let reference = |side: &Named| {
+        if names_checkout(&side.name) { "-".to_owned() } else { optional_text(side.reference.as_deref()) }
+    };
     format!(
         "review {worktree} {} {} {} {} {} {} {}\n",
         hex(base.as_bytes()),
@@ -540,6 +541,137 @@ fn a_file_holding_another_review_is_refused_and_kept() {
     assert!(active.review(&Progress::default(), &comparison, file(&files, "b")).is_err());
     assert!(active.clear(&Progress::default()).is_err());
     assert_eq!(fs::read(&active.record).unwrap(), fs::read(&other.record).unwrap());
+}
+
+#[test]
+fn earlier_head_marks_against_two_spellings_of_a_base_stay_apart() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files_a) = store(&f.root, &state, "main", CHECKOUT);
+    f.git(&["checkout", "-q", "topic-b"]);
+    let (_, on_b, files_b) = store(&f.root, &state, "refs/heads/main", CHECKOUT);
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let text = format!(
+        "milo branch reviews 1\n{}{}{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files_a, "a")),
+        earlier_review(&f.root, "refs/heads/main", CHECKOUT, &on_b),
+        earlier_mark(file(&files_b, "a")),
+    );
+    fs::write(&marks, &text).unwrap();
+    let (on_b_now, _, _) = store(&f.root, &state, "refs/heads/main", CHECKOUT);
+    assert_eq!(on_b_now.progress().mark(file(&files_b, "a")), Mark::Reviewed);
+    f.git(&["checkout", "-q", "topic-a"]);
+    let (on_a_now, _, _) = store(&f.root, &state, "main", CHECKOUT);
+    assert_eq!(on_a_now.progress().mark(file(&files_a, "a")), Mark::Reviewed);
+    assert_eq!(on_b_now.progress().mark(file(&files_b, "a")), Mark::Reviewed);
+}
+
+#[test]
+fn earlier_marks_for_other_names_of_the_checkout_are_kept_for_the_same_names() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    f.write("b", "b again on topic a\n");
+    f.commit("second on topic a");
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let mut text = "milo branch reviews 1\n".to_owned();
+    let reviews = [("main", "@", "a"), ("main", "HEAD~1", "a"), ("HEAD~1", CHECKOUT, "b"), ("HEAD~2", CHECKOUT, "a")];
+    for (base, tip, path) in reviews {
+        let repo = Repo::open(&f.root).unwrap();
+        let comparison = Comparison::pin(&repo, base, tip).unwrap();
+        let files = comparison.files(&repo).unwrap().files;
+        text.push_str(&earlier_review(&f.root, base, tip, &comparison));
+        text.push_str(&earlier_mark(file(&files, path)));
+    }
+    fs::write(&marks, &text).unwrap();
+    for (base, tip, path) in &reviews[..3] {
+        let (saved, _, files) = store(&f.root, &state, base, tip);
+        assert_eq!(saved.progress().mark(file(&files, path)), Mark::Reviewed, "{base} {tip}");
+    }
+    let (named, _, files) = store(&f.root, &state, "main", "topic-a~1");
+    assert_eq!(named.progress().mark(file(&files, "a")), Mark::Reviewed);
+    // Every branch holds the commit two below topic-a, so no branch is chosen for it.
+    let (shared_base, _, _) = store(&f.root, &state, "HEAD~2", CHECKOUT);
+    let loaded = shared_base.loaded().unwrap();
+    assert!(!loaded.progress.has_marks());
+    assert_eq!(loaded.set_aside, ["refs/heads/main", "refs/heads/topic-a", "refs/heads/topic-b"]);
+}
+
+#[test]
+fn reflog_and_upstream_walks_from_head_resolve_as_git_does() {
+    let f = two_topics();
+    f.git(&["checkout", "-q", "topic-b"]);
+    f.git(&["checkout", "-q", "topic-a"]);
+    f.git(&["branch", "-q", "--set-upstream-to=topic-b"]);
+    let repo = Repo::open(&f.root).unwrap();
+    for name in ["HEAD@{1}", "HEAD@{u}", "@{u}", "HEAD~1", "@^"] {
+        let comparison = Comparison::pin(&repo, "main", name).unwrap();
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&f.root)
+            .args(["rev-parse", &format!("{name}^{{commit}}")])
+            .output()
+            .unwrap();
+        assert_eq!(comparison.tip.hash, String::from_utf8(git.stdout).unwrap().trim(), "{name}");
+    }
+    let walked = Comparison::pin(&repo, "main", "HEAD~1").unwrap();
+    assert_eq!(walked.tip.reference.as_deref(), Some("refs/heads/topic-a"));
+    assert_eq!(Comparison::pin(&repo, "main", "HEAD@{1}").unwrap().tip.reference, None);
+}
+
+#[test]
+fn a_review_loads_when_set_aside_marks_cannot_reach_their_owner() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, on_a, files_a) = store(&f.root, &state, "main", CHECKOUT);
+    let (owner, owner_comparison, _) = store(&f.root, &state, "main", "topic-a");
+    owner.review(&owner.progress(), &owner_comparison, file(&files_a, "b")).unwrap();
+    fs::write(&owner.record, "broken\n").unwrap();
+    f.git(&["checkout", "-q", "topic-b"]);
+    let (on_b, comparison_b, files_b) = store(&f.root, &state, "main", CHECKOUT);
+    let progress = on_b.review(&on_b.progress(), &comparison_b, file(&files_b, "a")).unwrap();
+    let marks = state.join("branch-review").join("marks");
+    let text = format!(
+        "milo branch reviews 1\n{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files_a, "a"))
+    );
+    fs::write(&marks, &text).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let text = frame(&mut pane, 80);
+    assert!(row_says(&text, "Reviewed", "a") && !text.contains("Can't load"), "{text}");
+    assert_eq!(on_b.progress(), progress);
+    assert_eq!(fs::read_to_string(&owner.record).unwrap(), "broken\n");
+}
+
+#[test]
+fn a_review_that_cannot_load_after_a_switch_shows_no_marks_of_the_last() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    pane.key(Key::Char('m'));
+    f.git(&["checkout", "-q", "topic-b"]);
+    let (on_b, _, _) = store(&f.root, &state, "main", CHECKOUT);
+    fs::create_dir_all(on_b.record.parent().unwrap()).unwrap();
+    fs::write(&on_b.record, "broken\n").unwrap();
+    pane.key(Key::Char('r'));
+    let text = frame(&mut pane, 80);
+    assert!(text.contains("Can't load review marks") && row_says(&text, "Unread", "a"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_review_is_not_cleared() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (saved, comparison, files) = store(&f.root, &state, "main", CHECKOUT);
+    let progress = saved.review(&saved.progress(), &comparison, file(&files, "a")).unwrap();
+    fs::set_permissions(&saved.record, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(saved.clear(&progress).is_err());
+    assert_eq!(saved.progress(), progress);
 }
 
 #[test]

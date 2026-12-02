@@ -203,6 +203,8 @@ impl Compare {
                 loaded.set_aside
             }
             Err(e) => {
+                // Marks loaded for another review, or before the failure, are not this review's.
+                self.progress = Progress::default();
                 self.queue_error = Some(format!("Can't load review marks: {}", plain(&e)));
                 Vec::new()
             }

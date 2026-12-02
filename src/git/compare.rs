@@ -136,6 +136,14 @@ pub(crate) fn stem(name: &str) -> &str {
     name.find(['~', '^', ':']).into_iter().chain(name.find("@{")).min().map_or(name, |at| &name[..at])
 }
 
+/// `HEAD` or `@`, or an ancestor reached from it with `~` and `^`: a name that
+/// follows whichever branch is checked out. Reflog and upstream walks such as
+/// `HEAD@{1}` are left to Git as typed.
+pub(crate) fn names_checkout(name: &str) -> bool {
+    let stem = stem(name);
+    matches!(stem, "HEAD" | "@") && name[stem.len()..].bytes().all(|b| matches!(b, b'~' | b'^' | b'0'..=b'9'))
+}
+
 /// A name Milo passes to Git as one revision: not an option, a range or a control.
 fn usable(name: &str) -> bool {
     !name.is_empty()
@@ -151,11 +159,11 @@ impl Repo {
         if !usable(name) {
             return Err(Refusal::Unusable(name.to_owned()));
         }
+        if names_checkout(name) {
+            return self.name_checkout(name);
+        }
         let stem = stem(name);
         let missing = || Refusal::Missing(name.to_owned());
-        if matches!(stem, "HEAD" | "@") {
-            return self.name_checkout(name, stem.len());
-        }
         let reference = if stem.is_empty() {
             None
         } else {
@@ -166,20 +174,32 @@ impl Repo {
         Ok(Named { name: name.to_owned(), reference, hash })
     }
 
-    /// `HEAD`, or a walk from it such as `HEAD~1`, by the branch checked out now.
-    /// The branch is read first and the commit through it, so the two agree
+    /// `HEAD`, or an ancestor of it such as `HEAD~1`, by the branch checked out
+    /// now. The branch is read first and the commit through it, so the two agree
     /// even if another branch is checked out meanwhile.
-    fn name_checkout(&self, name: &str, stem: usize) -> Result<Named, Refusal> {
-        let branch = self.require(run::symbolic_ref(&self.root, "HEAD")).ok_or(Refusal::Git)?;
-        let revision = match &branch {
-            Some(branch) => format!("{branch}{}", &name[stem..]),
-            None => name.to_owned(),
+    fn name_checkout(&self, name: &str) -> Result<Named, Refusal> {
+        let branch = match self.checked_out()? {
+            Some(branch) => branch,
+            None => {
+                let hash = self.commit_named(name, &format!("{name}^{{commit}}"))?;
+                // A branch checked out meanwhile would leave its commit filed as a detached one.
+                match self.checked_out()? {
+                    None => return Ok(Named { name: name.to_owned(), reference: None, hash }),
+                    Some(branch) => branch,
+                }
+            }
         };
-        let hash = self
-            .resolve(&format!("{revision}^{{commit}}"))
-            .ok_or(Refusal::Git)?
-            .ok_or_else(|| Refusal::Missing(name.to_owned()))?;
-        Ok(Named { name: name.to_owned(), reference: branch, hash })
+        let hash = self.commit_named(name, &format!("{branch}{}^{{commit}}", &name[stem(name).len()..]))?;
+        Ok(Named { name: name.to_owned(), reference: Some(branch), hash })
+    }
+
+    /// The branch HEAD points to, or none when it is detached.
+    fn checked_out(&self) -> Result<Option<String>, Refusal> {
+        self.require(run::symbolic_ref(&self.root, "HEAD")).ok_or(Refusal::Git)
+    }
+
+    fn commit_named(&self, name: &str, revision: &str) -> Result<String, Refusal> {
+        self.resolve(revision).ok_or(Refusal::Git)?.ok_or_else(|| Refusal::Missing(name.to_owned()))
     }
 
     /// The local branches whose history holds `commit`; none for a commit this

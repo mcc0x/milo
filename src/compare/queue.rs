@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::Comparison;
-use crate::git::compare::{Blob, ComparedFile, Named, stem};
+use crate::git::compare::{Blob, ComparedFile, Named, names_checkout, stem};
 use crate::git::worktrees::hex;
 use crate::git::{CommitId, Repo};
 use crate::{preferences, sys};
@@ -43,7 +43,8 @@ enum Identity {
     Reference(String),
     /// A commit no reference led to, such as a detached HEAD or a typed object name.
     Commit(String),
-    /// A name the earlier format kept as typed, such as `HEAD`, whose branch it does not say.
+    /// A name the earlier format kept as typed, such as `HEAD`, which does not
+    /// say what it named then. Marks kept under it are set aside.
     Typed(String),
 }
 
@@ -56,11 +57,12 @@ impl Identity {
     }
 
     /// A side the earlier format saved: as typed, with the reference it matched
-    /// and its commit when marks were last saved. Only `HEAD` cannot be told.
+    /// and its commit when marks were last saved. Only a name that followed the
+    /// checkout, such as `HEAD`, cannot be told.
     fn earlier(name: String, reference: Option<String>, hash: &str) -> Self {
         let walk = stem(&name).len();
         match reference {
-            _ if matches!(&name[..walk], "HEAD" | "@") => Self::Typed(name),
+            _ if names_checkout(&name) => Self::Typed(name),
             Some(reference) => Self::Reference(format!("{reference}{}", &name[walk..])),
             None => Self::Commit(hash.to_owned()),
         }
@@ -143,31 +145,41 @@ impl Progress {
     }
 }
 
-/// A review's marks, and the branches that earlier marks for `HEAD` in this
-/// checkout could belong to when more than one could.
+/// A review's marks, and the branches that set-aside marks for the same names
+/// could belong to when more than one could.
 pub(super) struct Loaded {
     pub(super) progress: Progress,
     pub(super) set_aside: Vec<String>,
 }
 
-/// Who earlier marks for `HEAD` belong to.
-enum Owner {
-    One(Identity),
-    Several(Vec<String>),
+/// The review that marks set aside under `earlier` belong to, or the branches
+/// that could own them when more than one could. None if Git could not say.
+fn owner(repo: &Repo, earlier: &Key, pins: &Pins) -> Option<Result<Key, Vec<String>>> {
+    let (Identity::Typed(base), Identity::Typed(tip)) = (&earlier.base, &earlier.tip) else { return None };
+    let base = owning_side(repo, base, &pins[0], &pins[2])?;
+    let tip = owning_side(repo, tip, &pins[1], &pins[3])?;
+    Some(match (base, tip) {
+        (Ok(base), Ok(tip)) => Ok(Key { worktree: earlier.worktree.clone(), base, tip }),
+        (base, tip) => Err(base.err().into_iter().chain(tip.err()).flatten().collect()),
+    })
 }
 
-impl Owner {
-    /// The marks were saved while HEAD was at `commit`. The one local branch that
-    /// holds it owns them; with none, the commit itself does. Where several hold
-    /// it, none is chosen.
-    fn of(repo: &Repo, commit: &str) -> Option<Self> {
-        let mut branches = repo.branches_containing(commit)?;
-        Some(match branches.len() {
-            0 => Self::One(Identity::Commit(commit.to_owned())),
-            1 => Self::One(Identity::Reference(branches.remove(0))),
-            _ => Self::Several(branches),
-        })
+/// A side of set-aside marks, saved with its reference and the commit it led to.
+/// A name that followed the checkout belongs to the one local branch that holds
+/// that commit, or to the commit when no branch does. Where several hold it,
+/// none is chosen.
+fn owning_side(repo: &Repo, name: &str, reference: &str, commit: &str) -> Option<Result<Identity, Vec<String>>> {
+    if !names_checkout(name) {
+        let reference = if reference == "-" { None } else { Some(unhex(reference)?) };
+        return Some(Ok(Identity::earlier(name.to_owned(), reference, commit)));
     }
+    let mut branches = repo.branches_containing(commit)?;
+    let walk = &name[stem(name).len()..];
+    Some(match branches.len() {
+        0 => Ok(Identity::Commit(commit.to_owned())),
+        1 => Ok(Identity::Reference(format!("{}{walk}", branches.remove(0)))),
+        _ => Err(branches),
+    })
 }
 
 /// Saved reviews. Each review's marks are a file of their own, named after its
@@ -178,6 +190,9 @@ pub(super) struct Store {
     /// The folder of review files, locked while any of them changes.
     dir: PathBuf,
     key: Key,
+    /// Where marks the earlier format saved for these names as typed are set
+    /// aside, when a name followed the checkout.
+    earlier: Option<Key>,
     record: PathBuf,
     root: PathBuf,
     common: Option<PathBuf>,
@@ -194,42 +209,46 @@ impl Store {
             base: Identity::of(&comparison.base),
             tip: Identity::of(&comparison.tip),
         };
-        Ok(Self { record: dir.join(key.file_name()), dir, key, root, common })
+        let (base, tip) = (&comparison.base.name, &comparison.tip.name);
+        let earlier = (names_checkout(base) || names_checkout(tip)).then(|| Key {
+            worktree: key.worktree.clone(),
+            base: Identity::Typed(base.clone()),
+            tip: Identity::Typed(tip.clone()),
+        });
+        Ok(Self { record: dir.join(key.file_name()), dir, key, earlier, root, common })
     }
 
-    /// The review's marks. Marks earlier versions saved for `HEAD` with this
-    /// checkout and base are first given to the review that owns them, if one does.
+    /// The review's marks. Marks the earlier format saved for the same names as
+    /// typed are first given to the review that owns them, if one does.
     pub(super) fn load(&self, repo: &Repo) -> io::Result<Loaded> {
         self.check_folder()?;
         if fs::symlink_metadata(self.shared()).is_ok() {
             self.locked(|| Ok(()))?;
         }
-        let earlier = self.earlier();
+        let mut set_aside = Vec::new();
         // Set-aside marks that cannot be read stay as they are, and are not this review's.
-        let seen_at = read(&self.dir, &earlier).ok().flatten().and_then(|progress| Some(progress.pins?[3].clone()));
-        let owner = seen_at.as_deref().and_then(|commit| Owner::of(repo, commit));
-        let set_aside = match (&owner, seen_at) {
-            (Some(Owner::Several(branches)), _) => branches.clone(),
-            (Some(Owner::One(identity)), Some(commit)) => {
-                let owner = Key { tip: identity.clone(), ..earlier.clone() };
-                self.locked(|| self.adopt(&earlier, &commit, &owner))?;
-                Vec::new()
+        let pinned = self.earlier.as_ref().and_then(|earlier| Some((earlier, read(&self.dir, earlier).ok()??.pins?)));
+        if let Some((earlier, pins)) = pinned {
+            match owner(repo, earlier, &pins) {
+                Some(Ok(owner)) => {
+                    let adopted = self.locked(|| self.adopt(earlier, &pins, &owner));
+                    // Another review's file that cannot take them leaves them set aside.
+                    if owner == self.key {
+                        adopted?;
+                    }
+                }
+                Some(Err(branches)) => set_aside = branches,
+                None => {}
             }
-            _ => Vec::new(),
-        };
+        }
         Ok(Loaded { progress: read(&self.dir, &self.key)?.unwrap_or_default(), set_aside })
     }
 
-    /// Where earlier versions kept this checkout's marks for `HEAD` against this base.
-    fn earlier(&self) -> Key {
-        Key { tip: Identity::Typed("HEAD".into()), ..self.key.clone() }
-    }
-
     /// Gives the marks set aside under `earlier` to `owner`, unless they have
-    /// changed since their owner was found from `commit`.
-    fn adopt(&self, earlier: &Key, commit: &str, owner: &Key) -> io::Result<()> {
+    /// changed since their owner was found from `pins`.
+    fn adopt(&self, earlier: &Key, pins: &Pins, owner: &Key) -> io::Result<()> {
         let Some(progress) = read(&self.dir, earlier)? else { return Ok(()) };
-        if progress.pins.as_ref().is_none_or(|pins| pins[3] != commit) {
+        if progress.pins.as_ref() != Some(pins) {
             return Ok(());
         }
         let mut owned = read(&self.dir, owner)?.unwrap_or_default();
@@ -466,10 +485,18 @@ fn earlier_review(line: &str) -> Option<(Key, Pins)> {
     hex_token(worktree).then_some(())?;
     let pins = saved_pins([base_ref, tip_ref, base_id, tip_id, merge_base])?;
     let reference = |word: &str| if word == "-" { Some(None) } else { unhex(word).map(Some) };
-    let key = Key {
-        worktree: worktree.to_owned(),
-        base: Identity::earlier(unhex(base)?, reference(base_ref)?, base_id),
-        tip: Identity::earlier(unhex(tip)?, reference(tip_ref)?, tip_id),
+    let (base, tip) = (unhex(base)?, unhex(tip)?);
+    let worktree = worktree.to_owned();
+    // A review that named the checkout keeps both names as typed until it is
+    // known whose it is, so that no two such reviews are taken in together.
+    let key = if names_checkout(&base) || names_checkout(&tip) {
+        Key { worktree, base: Identity::Typed(base), tip: Identity::Typed(tip) }
+    } else {
+        Key {
+            worktree,
+            base: Identity::earlier(base, reference(base_ref)?, base_id),
+            tip: Identity::earlier(tip, reference(tip_ref)?, tip_id),
+        }
     };
     Some((key, pins))
 }
@@ -518,10 +545,17 @@ fn write(dir: &Path, key: &Key, progress: &Progress) -> io::Result<()> {
     preferences::replace(dir, &dir.join(key.file_name()), &text)
 }
 
+/// Removes a review's file. Like a change, it is refused when the file is
+/// read-only, although unlinking needs only a writable folder.
 fn remove(dir: &Path, key: &Key) -> io::Result<()> {
-    match fs::remove_file(dir.join(key.file_name())) {
+    let path = dir.join(key.file_name());
+    match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
+        Err(e) => Err(e),
+        Ok(info) if info.permissions().readonly() => {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is read-only", path.display())))
+        }
+        Ok(_) => fs::remove_file(&path),
     }
 }
 
