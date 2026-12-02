@@ -21,7 +21,7 @@ use std::path::Path;
 
 use crate::diff::{Line, LineKind};
 use crate::git::compare::{ComparedFile, ComparedFiles, Named, Refusal};
-use crate::git::{CommitId, CommitVersion, Kind, PendingFile, Repo};
+use crate::git::{CommitId, CommitVersion, Kind, Repo};
 use crate::reader::{Reader, compared_lines};
 
 pub use pane::Compare;
@@ -160,12 +160,6 @@ fn project(dir: &Path) -> Result<Repo, String> {
     Ok(repo)
 }
 
-/// Uncommitted files in the checkout, which no comparison includes. None if Git could not say.
-fn uncommitted(repo: &mut Repo) -> Option<Vec<PendingFile>> {
-    repo.read();
-    Some(repo.pending()?.into_iter().filter(|file| !file.unpushed).collect())
-}
-
 /// The comparison and its files as text, for `milo compare --print`.
 pub fn print(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
     let mut repo = project(dir)?;
@@ -202,7 +196,7 @@ pub fn print(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
     if files.unrepresented > 0 {
         let _ = writeln!(out, "{} more with names Milo cannot show.", files.unrepresented);
     }
-    match uncommitted(&mut repo) {
+    match repo.read_uncommitted() {
         Some(files) if files.is_empty() => {}
         Some(files) => {
             let _ = writeln!(out, "\nNot compared, uncommitted in this checkout:");

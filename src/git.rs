@@ -837,6 +837,19 @@ impl Repo {
         self.optional_oid(&["merge-base", "--end-of-options", tip, target])
     }
 
+    /// Refreshes the checkout's dirty files without listing the index or diffing unpushed commits.
+    /// The scoped dirty diff still uses the same basis as Changes to classify moves and restores.
+    pub(crate) fn read_uncommitted(&mut self) -> Option<Vec<PendingFile>> {
+        self.read();
+        self.ok().then(|| self.uncommitted_files()).flatten()
+    }
+
+    fn uncommitted_files(&mut self) -> Option<Vec<PendingFile>> {
+        let mut files = self.tracked_uncommitted()?;
+        files.extend(self.status.untracked.iter().map(|path| PendingFile::new(path, Kind::Untracked)));
+        Some(files)
+    }
+
     /// Returns pending files from the last `read`, uncommitted before unpushed.
     /// Lists the tracked paths for `listed` as well. Returns `None` if git
     /// cannot answer.
@@ -855,9 +868,8 @@ impl Repo {
         // The three reads need nothing from each other, so they run together.
         let ahead = [unpushed.as_ref().map(|args| &args[..]), list.then_some(&["ls-files", "-z", "--cached"][..])];
         let (root, guard) = (self.root.clone(), self.config.guard.clone());
-        let (files, [diff, listed]) = run::alongside(&root, &guard, ahead, || self.tracked_uncommitted());
+        let (files, [diff, listed]) = run::alongside(&root, &guard, ahead, || self.uncommitted_files());
         let mut files = files?;
-        files.extend(self.status.untracked.iter().map(|path| PendingFile::new(path, Kind::Untracked)));
         if let Some(ends) = ends {
             let diff = if ends.base.is_some() { parse_files(&self.require(diff)?) } else { DiffFiles::default() };
             self.unpushed = Unpushed { ends, diff };
