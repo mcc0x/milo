@@ -57,6 +57,14 @@ impl Matches {
         };
         Position { block, offset, limit }
     }
+
+    pub(super) fn exact(&self, block: usize, old: &Document, new: &Document) -> Option<usize> {
+        self.0
+            .binary_search_by_key(&block, |pair| pair.0)
+            .ok()
+            .map(|at| self.0[at].1)
+            .or_else(|| moved_block(old, block, new))
+    }
 }
 
 fn moved_block(old: &Document, block: usize, new: &Document) -> Option<usize> {
