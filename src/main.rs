@@ -276,9 +276,10 @@ fn command_help(name: &str) -> Option<&'static str> {
 
 const COMPARE_HELP: &str = "Usage: milo compare BASE [TIP] [--print | --first FILE | --open FILE]
 
-Review a branch against BASE without fetching, checking out or writing anything. BASE and TIP name a local branch, tag, remote branch or commit; TIP defaults to HEAD. Milo resolves both once and shows what changed from their merge base to the tip, read from those commits. Uncommitted work in this checkout is listed apart and is never part of the comparison. Press r to resolve the names again.
+Review a branch against BASE without fetching, checking out or writing to the checkout. BASE and TIP name a local branch, tag, remote branch or commit; TIP defaults to HEAD. Milo resolves both once and shows what changed from their merge base to the tip, read from those commits. Uncommitted work in this checkout is listed apart and is never part of the comparison. Press r to resolve the names again.
 Milo refuses, and says why, when a name is missing or could mean references that lead to different commits, or when the two share no merge base or more than one.
 Enter reads a file at the tip from its first change; [ and ] move between files.
+In the file list, m marks a file reviewed, n opens the next unread or changed-again file, and C asks to clear the marks. Marks stay in Milo's local state for this worktree and the base and tip names you used. A mark only applies to the same paths, blobs and modes.
 --print lists the comparison: the three commits in full and each changed file.
 --first FILE says where FILE first changed: a line at the tip, a line of the merge base where lines were only removed, or why there is no line.
 --open FILE starts reading FILE from its first change.";
