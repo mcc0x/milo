@@ -476,9 +476,11 @@ fn diff_refusal_does_not_diagnose_either_side() {
     f.write("file.rs", "before\n");
     f.commit("text file");
     let file = f.root.join("file.rs");
-    fs::write(&file, b"fn \xff() {}\n").unwrap();
-    let mut working = Reader::open(&file).unwrap();
-    assert_eq!(drawn(&mut working, 28, 8)[2].trim_start(), "No text diff available.");
+    for bytes in [b"\xff\xfeX\x00".as_slice(), b"fn \xff() {}\n"] {
+        fs::write(&file, bytes).unwrap();
+        let mut working = Reader::open(&file).unwrap();
+        assert_eq!(drawn(&mut working, 28, 8)[2].trim_start(), "No text diff available.");
+    }
     f.commit("invalid file");
     f.write("file.rs", "ordinary UTF-8 now\n");
     f.commit("restore text");
@@ -488,6 +490,10 @@ fn diff_refusal_does_not_diagnose_either_side() {
         let mut reader = Reader::at_commit(&file, CommitId::parse(&commit.hash).unwrap()).unwrap();
         assert_eq!(drawn(&mut reader, 28, 8)[2].trim_start(), "No text diff available.");
     }
+    let untracked = f.root.join("new.rs");
+    fs::write(&untracked, b"fn \xff() {}\n").unwrap();
+    let mut reader = Reader::open(&untracked).unwrap();
+    assert_eq!(drawn(&mut reader, 28, 8)[2].trim_start(), "Not valid UTF-8.");
 }
 
 #[test]
@@ -499,7 +505,7 @@ fn refused_file_bytes_are_explained_without_exposing_them_or_enabling_edit() {
         ("le32.txt", b"\xff\xfe\x00\x00X\x00\x00\x00", "Leading UTF-32 LE BOM."),
         ("be32.txt", b"\x00\x00\xfe\xff\x00\x00\x00X", "Leading UTF-32 BE BOM."),
         ("invalid.txt", b"X\xe9\n", "Not valid UTF-8."),
-        ("nul.txt", b"X\x00\n", "Contains NUL bytes."),
+        ("with-nul.txt", b"X\x00\n", "Contains NUL bytes."),
     ];
     for (name, bytes, _) in cases {
         fs::write(f.root.join(name), bytes).unwrap();
@@ -1534,6 +1540,9 @@ fn polling_a_working_reader_refreshes_attribute_only_diff_changes() {
     replace("page.txt -diff\n");
     assert!(reader.check());
     assert_eq!(drawn(&mut reader, 60, 6)[2].trim_start(), NO_TEXT_DIFF);
+    reader.key(Key::Char('e'));
+    assert!(!reader.editing());
+    assert_eq!(drawn(&mut reader, 60, 6)[5], " Read-only: no text diff · ? help");
 
     replace("page.txt diff\n");
     assert!(reader.check());

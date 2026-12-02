@@ -879,8 +879,12 @@ pub(super) fn text(bytes: &[u8]) -> Result<&str, &'static str> {
     }
 }
 
-pub(super) fn refuses_text(note: &str) -> bool {
-    matches!(note, NO_TEXT_DIFF | UTF16_LE_BOM | UTF16_BE_BOM | UTF32_LE_BOM | UTF32_BE_BOM | NUL | INVALID_UTF8)
+pub(super) fn text_refusal(note: &str) -> Option<ReadOnly> {
+    match note {
+        NO_TEXT_DIFF => Some(ReadOnly("no text diff")),
+        UTF16_LE_BOM | UTF16_BE_BOM | UTF32_LE_BOM | UTF32_BE_BOM | NUL | INVALID_UTF8 => Some(ReadOnly::NOT_TEXT),
+        _ => None,
+    }
 }
 
 /// Turns a stored file into text, or says why it cannot be shown.

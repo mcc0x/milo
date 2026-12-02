@@ -1200,7 +1200,11 @@ impl Reader {
             Err(why) => return Some(why),
         };
         match &self.body {
-            Body::Note(note) if content::refuses_text(note) => return Some(ReadOnly::NOT_TEXT),
+            Body::Note(note) => {
+                if let Some(reason) = content::text_refusal(note) {
+                    return Some(reason);
+                }
+            }
             Body::Picture(_) => return Some(ReadOnly::PICTURE),
             Body::Video(_) => return Some(ReadOnly::NOT_TEXT),
             _ => {}
