@@ -342,6 +342,10 @@ impl Reader {
                             }
                             let shown = &text.lines[line];
                             let left = painter.draw_line(s, i + 1, shown, state);
+                            if width > 0 && shown.display_width() > pan + width {
+                                // The scroll thumb, drawn after the rows, takes the cell where both apply.
+                                s.put(s.w - 1, i + 1, 1, "›", FAINT);
+                            }
                             if let Some(hit) = hit.filter(|hit| hit.row == line) {
                                 let start = hit.columns.start.saturating_sub(left).min(width);
                                 let end = hit.columns.end.saturating_sub(left).min(width);
