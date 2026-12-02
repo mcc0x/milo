@@ -34,8 +34,8 @@ impl Launch {
         let program = "xdg-open";
 
         #[cfg(target_os = "linux")]
-        if let Some(root) = snap_firefox_runtime_dir() {
-            return Self::spawn(&root, Command::new(program), url);
+        if let Some((root, command)) = snap_firefox_route() {
+            return Self::spawn(&root, command, url);
         }
         // Do not put a bearer under an environment-selected TMPDIR. In the system
         // temp directory, only the owner or root should be able to remove our file.
@@ -104,32 +104,42 @@ impl Launch {
 
 /// Firefox from Snap runs with a private /tmp, so it cannot open a handoff there. Snap gives
 /// each confined app its own runtime directory, `/run/user/UID/snap.NAME`, which it can read.
-/// Use it only when the default handler for the HTML page we are about to open is the Firefox
-/// snap, and the path is a real owner-only directory under our own owner-only runtime directory;
-/// it lives on a per-user tmpfs, never in the home. Any doubt keeps the ordinary handoff.
+///
+/// Returns that directory and the opener to use, but only when GIO reports the Firefox snap as
+/// the default for the HTML page and nothing in the way of `gio open` choosing it: the same
+/// `gio` then both selects and launches the handler, so the page is never staged for a browser
+/// it will not reach. A `BROWSER` override, a user copy of the entry, a `file:` scheme
+/// association, an unreadable answer or a missing `gio` keep the ordinary `xdg-open` and `/tmp`
+/// handoff. The directory is a real owner-only one under our own owner-only runtime directory,
+/// on a per-user tmpfs and never in the home.
 #[cfg(target_os = "linux")]
-fn snap_firefox_runtime_dir() -> Option<PathBuf> {
-    let handler = default_html_handler()?;
+fn snap_firefox_route() -> Option<(PathBuf, Command)> {
+    let html = gio_default("text/html")?;
+    let file_scheme = gio_default("x-scheme-handler/file")?;
     let desktop = fs::read_to_string("/var/lib/snapd/desktop/applications/firefox_firefox.desktop").unwrap_or_default();
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
     let shadowed = fs::symlink_metadata(data_home.join("applications/firefox_firefox.desktop")).is_ok();
     let browser = std::env::var_os("BROWSER");
-    if !is_firefox_snap_default(browser.as_deref(), &handler, &desktop, shadowed) {
+    if !is_firefox_snap_default(browser.as_deref(), &html, &file_scheme, &desktop, shadowed) {
         return None;
     }
     // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
     let user = unsafe { libc::geteuid() };
-    owner_only_dir(Path::new(&format!("/run/user/{user}")), "snap.firefox", user)
+    let root = owner_only_dir(Path::new(&format!("/run/user/{user}")), "snap.firefox", user)?;
+    let mut command = Command::new("gio");
+    command.arg("open");
+    Some((root, command))
 }
 
-/// The desktop's default handler for the HTML page we open, or `None` if it cannot be read
-/// within `QUERY_LIMIT`. Home waits on this, so a stuck helper counts as an unknown handler.
+/// `gio mime TYPE`'s first line, or `None` if it cannot be read within `QUERY_LIMIT`. Home
+/// waits on this, so a stuck helper counts as an unknown answer.
 #[cfg(target_os = "linux")]
-fn default_html_handler() -> Option<Vec<u8>> {
-    let mut query = Command::new("xdg-mime")
-        .args(["query", "default", "text/html"])
+fn gio_default(mime: &str) -> Option<Vec<u8>> {
+    let mut query = Command::new("gio")
+        .args(["mime", mime])
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -139,11 +149,11 @@ fn default_html_handler() -> Option<Vec<u8>> {
     // A helper that leaves a background process holding the pipe would block a plain read.
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut handler = Vec::new();
-        let _ = io::Read::read_to_end(&mut io::Read::take(&mut stdout, 4096), &mut handler);
-        let _ = send.send(handler);
+        let mut answer = Vec::new();
+        let _ = io::Read::read_to_end(&mut io::Read::take(&mut stdout, 4096), &mut answer);
+        let _ = send.send(answer);
     });
-    let handler = receive.recv_timeout(QUERY_LIMIT).ok();
+    let answer = receive.recv_timeout(QUERY_LIMIT).ok();
     // The output can arrive a moment before the exit status does.
     let grace = Instant::now() + Duration::from_millis(200);
     let exited = loop {
@@ -157,16 +167,33 @@ fn default_html_handler() -> Option<Vec<u8>> {
         let _ = query.kill();
         let _ = query.wait();
     }
-    handler.filter(|_| exited)
+    answer.filter(|_| exited)
 }
 
-/// True only when nothing overrides the desktop's HTML handler, that handler is the Snap
-/// store's `firefox_firefox.desktop` (not shadowed by a user copy), and its entry launches
-/// `/snap/bin/firefox`, optionally behind `env NAME=value` as Ubuntu's own entry does.
+/// The desktop id in a `gio mime` answer: `Some(Some(id))` for a default, `Some(None)` for
+/// none, and `None` for anything unrecognised.
+#[cfg(target_os = "linux")]
+fn parse_gio_default(answer: &[u8]) -> Option<Option<&str>> {
+    let first = std::str::from_utf8(answer).ok()?.lines().next()?;
+    if first.starts_with("No default applications") {
+        return Some(None);
+    }
+    first
+        .starts_with("Default application for")
+        .then(|| first.rsplit_once(": ").map(|(_, id)| id.trim()))
+        .flatten()
+        .map(Some)
+}
+
+/// True only when nothing overrides the desktop's HTML handler, GIO's default for HTML is the
+/// Snap store's `firefox_firefox.desktop` (not shadowed by a user copy), no `file:` scheme
+/// handler could take the page first, and the entry launches `/snap/bin/firefox`, optionally
+/// behind `env NAME=value` as Ubuntu's own entry does.
 #[cfg(target_os = "linux")]
 fn is_firefox_snap_default(
     browser_override: Option<&std::ffi::OsStr>,
-    default_handler: &[u8],
+    html_default: &[u8],
+    file_scheme_default: &[u8],
     desktop_entry: &str,
     shadowed_by_user: bool,
 ) -> bool {
@@ -177,7 +204,8 @@ fn is_firefox_snap_default(
     };
     browser_override.is_none()
         && !shadowed_by_user
-        && default_handler.trim_ascii() == b"firefox_firefox.desktop"
+        && parse_gio_default(html_default) == Some(Some("firefox_firefox.desktop"))
+        && parse_gio_default(file_scheme_default) == Some(None)
         && desktop_entry.lines().any(launches_snap)
 }
 
@@ -307,25 +335,40 @@ mod tests {
     #[test]
     fn only_a_confirmed_firefox_snap_default_gets_the_snap_directory() {
         let entry = "[Desktop Entry]\nExec=/snap/bin/firefox %u\n";
-        let snap = b"firefox_firefox.desktop\n";
-        assert!(is_firefox_snap_default(None, snap, entry, false));
-        assert!(is_firefox_snap_default(
+        let snap = &[
+            b"Default application for \"text/html\": firefox_firefox.desktop\n".as_slice(),
+            b"Registered applications:\n",
+        ]
+        .concat();
+        let none = b"No default applications for \"x-scheme-handler/file\"\n";
+        let decide = |browser: Option<&str>, html: &[u8], file: &[u8], entry: &str, shadowed: bool| {
+            is_firefox_snap_default(browser.map(std::ffi::OsStr::new), html, file, entry, shadowed)
+        };
+        assert!(decide(None, snap, none, entry, false));
+        assert!(decide(None, snap, none, "Exec=env BAMF_DESKTOP_FILE_HINT=/x/y.desktop /snap/bin/firefox %u", false));
+        assert!(!decide(Some("firefox"), snap, none, entry, false), "an explicit BROWSER wins");
+        assert!(!decide(None, snap, none, entry, true), "a user copy of the entry may launch anything");
+        assert!(
+            !decide(None, snap, b"Default application for \"x-scheme-handler/file\": thunar.desktop\n", entry, false),
+            "a file: handler may take the page first"
+        );
+        assert!(
+            !decide(None, b"Default application for \"text/html\": firefox.desktop\n", none, entry, false),
+            "a deb or portable Firefox"
+        );
+        assert!(!decide(
             None,
-            snap,
-            "Exec=env BAMF_DESKTOP_FILE_HINT=/x/y.desktop /snap/bin/firefox %u",
+            b"Default application for \"text/html\": debian-sensible-browser.desktop\n",
+            none,
+            entry,
             false
         ));
-        assert!(!is_firefox_snap_default(Some("firefox".as_ref()), snap, entry, false), "an explicit BROWSER wins");
-        assert!(!is_firefox_snap_default(None, snap, entry, true), "a user copy of the entry may launch anything");
-        assert!(!is_firefox_snap_default(None, b"firefox.desktop\n", entry, false), "a deb or portable Firefox");
-        assert!(
-            !is_firefox_snap_default(None, b"debian-sensible-browser.desktop\n", entry, false),
-            "an alias is ambiguous"
-        );
-        assert!(!is_firefox_snap_default(None, b"", entry, false), "no answer");
-        assert!(!is_firefox_snap_default(None, snap, "", false), "no Snap entry installed");
-        assert!(!is_firefox_snap_default(None, snap, "Exec=/opt/firefox/firefox %u\n", false));
-        assert!(!is_firefox_snap_default(None, snap, "Exec=env /opt/x /snap/bin/firefox %u\n", false));
+        assert!(!decide(None, b"", none, entry, false), "no answer");
+        assert!(!decide(None, b"No default applications for \"text/html\"\n", none, entry, false));
+        assert!(!decide(None, snap, b"", entry, false), "no answer about file:");
+        assert!(!decide(None, snap, none, "", false), "no Snap entry installed");
+        assert!(!decide(None, snap, none, "Exec=/opt/firefox/firefox %u\n", false));
+        assert!(!decide(None, snap, none, "Exec=env /opt/x /snap/bin/firefox %u\n", false));
     }
 
     #[test]
