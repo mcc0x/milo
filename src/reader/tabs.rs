@@ -1418,6 +1418,11 @@ mod tests {
         assert_eq!(tabs.reader().find.as_ref().map(|_| ()), Some(()));
         tabs.key(Key::Esc);
 
+        tabs.key(Key::Char(':'));
+        typed(&mut tabs, "123456");
+        assert!(drawn(&mut tabs, 25, 9)[8].contains("Line: 123456"));
+        tabs.key(Key::Esc);
+
         assert_eq!(fs::read_to_string(f.root.join("long.txt")).unwrap(), before);
         assert_ne!(before, original);
     }

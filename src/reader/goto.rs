@@ -4,6 +4,7 @@ use crate::keys::Key;
 use crate::pane::After;
 use crate::screen::{Screen, Style};
 use crate::ui::FAINT;
+use crate::width::str_width;
 use std::time::Instant;
 
 const DIGITS: usize = 9;
@@ -31,7 +32,11 @@ impl Goto {
     pub(super) fn draw(&self, s: &mut Screen, y: usize) {
         let room = s.w.saturating_sub(1);
         let hint = if self.zero { "Lines start at 1" } else { "↵ Go · Esc" };
-        let right = if room >= 24 { room - s.put_right(room, y, hint, FAINT) - 2 } else { room };
+        let right = if room >= 9 + self.digits.len() + str_width(hint) + 2 {
+            room - s.put_right(room, y, hint, FAINT) - 2
+        } else {
+            room
+        };
         let x = s.put(1, y, right.saturating_sub(1), "Line: ", Style::PLAIN.bold()) + 1;
         s.put(x, y, right.saturating_sub(x), &self.digits, Style::PLAIN);
     }

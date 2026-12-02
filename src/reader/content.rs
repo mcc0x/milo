@@ -565,6 +565,7 @@ impl Reader {
                 // Release the old player and its snapshot before admitting another.
                 self.body = Body::Note("Git did not answer.");
                 self.find = None;
+                self.goto = None;
                 work.stamp = None;
                 self.kind = Kind::None;
             }
