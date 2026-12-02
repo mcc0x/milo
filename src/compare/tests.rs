@@ -1,0 +1,298 @@
+use std::process::Command;
+
+use super::*;
+use crate::fixture::{Fixture, isolate_git};
+use crate::git::compare::Refusal;
+use crate::keys::Key;
+use crate::pane::{After, Pane};
+use crate::screen::Screen;
+
+fn rev(f: &Fixture, name: &str) -> String {
+    let mut command = Command::new(&*crate::git::run::GIT);
+    isolate_git(&mut command);
+    let out = command.arg("-C").arg(&f.root).args(["rev-parse", "--verify", name]).output().unwrap();
+    assert!(out.status.success(), "{name}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn numbered(lines: std::ops::RangeInclusive<u32>, changed: &[(u32, &str)]) -> String {
+    lines
+        .map(|n| {
+            changed
+                .iter()
+                .find(|(at, _)| *at == n)
+                .map_or_else(|| format!("line {n}\n"), |(_, text)| format!("{text}\n"))
+        })
+        .collect()
+}
+
+/// A feature branch cut from main, with main moved on since and uncommitted work
+/// in the checkout: every kind of change a review has to tell apart.
+fn diverged() -> Fixture {
+    let f = Fixture::new();
+    f.write("deep.txt", &numbered(1..=120, &[]));
+    f.write("trim.txt", &numbered(1..=60, &[]));
+    f.write("gone.txt", "first\nsecond\nthird\n");
+    f.write("moved.txt", "kept as it was\n");
+    f.write("logo.bin", "PNG\0\u{1}\u{2}");
+    f.write("main-only.txt", "base\n");
+    f.commit("start");
+    f.git(&["checkout", "-q", "-b", "feature"]);
+    f.write("deep.txt", &numbered(1..=120, &[(80, "line 80 on the branch")]));
+    f.write("trim.txt", &numbered(1..=60, &[]).replace("line 40\nline 41\nline 42\n", ""));
+    f.write("added.txt", "one\ntwo\n");
+    std::fs::remove_file(f.root.join("gone.txt")).unwrap();
+    std::fs::rename(f.root.join("moved.txt"), f.root.join("renamed.txt")).unwrap();
+    f.write("logo.bin", "PNG\0\u{3}\u{4}");
+    f.commit("branch work");
+    f.git(&["checkout", "-q", "main"]);
+    f.write("main-only.txt", "main moved on\n");
+    f.write("deep.txt", &numbered(1..=120, &[(5, "line 5 on main")]));
+    f.commit("main work");
+    f.git(&["checkout", "-q", "feature"]);
+    f.write("deep.txt", &numbered(1..=120, &[(1, "uncommitted line 1"), (80, "line 80 on the branch")]));
+    f.write("scratch.txt", "not committed\n");
+    f
+}
+
+fn opened(f: &Fixture) -> (Repo, Comparison, ComparedFiles) {
+    let repo = Repo::open(&f.root).unwrap();
+    let comparison = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
+    let files = comparison.files(&repo).unwrap();
+    (repo, comparison, files)
+}
+
+fn file<'a>(files: &'a ComparedFiles, path: &str) -> &'a ComparedFile {
+    files.files.iter().find(|file| file.path == path).unwrap_or_else(|| panic!("{path} in {files:?}"))
+}
+
+#[test]
+fn a_diverged_branch_is_compared_from_its_merge_base_without_the_bases_later_work() {
+    let f = diverged();
+    let (_, comparison, files) = opened(&f);
+    assert_eq!(comparison.base.hash, rev(&f, "main"));
+    assert_eq!(comparison.base.reference.as_deref(), Some("refs/heads/main"));
+    assert_eq!(comparison.tip.hash, rev(&f, "feature"));
+    assert_eq!(comparison.merge_base, rev(&f, "main~1"));
+    let mut listed: Vec<(&str, Kind)> = files.files.iter().map(|file| (file.path.as_str(), file.kind)).collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            ("added.txt", Kind::Added),
+            ("deep.txt", Kind::Modified),
+            ("gone.txt", Kind::Deleted),
+            ("logo.bin", Kind::Modified),
+            ("renamed.txt", Kind::Renamed),
+            ("trim.txt", Kind::Modified),
+        ]
+    );
+    let deep = file(&files, "deep.txt");
+    assert_eq!((deep.add, deep.del), (1, 1), "neither main's line 5 nor the uncommitted line 1");
+    assert_eq!(deep.new.as_ref().unwrap().id, rev(&f, "feature:deep.txt"));
+    assert_eq!(deep.old.as_ref().unwrap().id, rev(&f, "main~1:deep.txt"));
+    assert_eq!(file(&files, "renamed.txt").from.as_deref(), Some("moved.txt"));
+    assert!(file(&files, "logo.bin").binary);
+    assert!(file(&files, "added.txt").old.is_none() && file(&files, "gone.txt").new.is_none());
+}
+
+#[test]
+fn each_file_opens_at_its_first_change_in_the_revision_it_is_in() {
+    let f = diverged();
+    let (repo, comparison, files) = opened(&f);
+    let first = |path: &str| {
+        let file = file(&files, path);
+        first_change(file, &comparison.lines(&repo, file))
+    };
+    assert_eq!(first("deep.txt"), Ok(Place { side: Side::New, line: 80 }));
+    assert_eq!(first("added.txt"), Ok(Place { side: Side::New, line: 1 }));
+    assert_eq!(first("trim.txt"), Ok(Place { side: Side::Old, line: 40 }));
+    assert_eq!(first("gone.txt"), Ok(Place { side: Side::Old, line: 1 }));
+    assert_eq!(first("renamed.txt"), Err("Moved without changing a line."));
+    assert_eq!(first("logo.bin"), Err("Not text, so there is no line to go to."));
+    let deep = comparison.lines(&repo, file(&files, "deep.txt")).unwrap();
+    assert!(deep.iter().all(|line| line.text != "uncommitted line 1" && line.text != "line 5 on main"));
+    assert_eq!(comparison.describe(Place { side: Side::Old, line: 40 }), {
+        format!("removed at line 40 of the merge base {}", &comparison.merge_base[..7])
+    });
+}
+
+#[test]
+fn a_comparison_stays_on_the_commits_it_was_pinned_to() {
+    let f = diverged();
+    let (repo, comparison, files) = opened(&f);
+    f.write("later.txt", "after the comparison\n");
+    f.commit("later on the branch");
+    assert_eq!(comparison.files(&repo).unwrap(), files);
+    let again = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
+    assert_ne!(again.tip.hash, comparison.tip.hash);
+    assert!(again.files(&repo).unwrap().files.iter().any(|file| file.path == "later.txt"));
+}
+
+#[test]
+fn a_tip_already_in_the_base_has_nothing_to_review() {
+    let f = diverged();
+    let repo = Repo::open(&f.root).unwrap();
+    let comparison = Comparison::pin(&repo, "feature", "main~1").unwrap();
+    assert!(comparison.merged());
+    assert!(comparison.files(&repo).unwrap().files.is_empty());
+}
+
+#[test]
+fn missing_unusable_and_ambiguous_names_are_refused_rather_than_guessed() {
+    let f = diverged();
+    let repo = Repo::open(&f.root).unwrap();
+    let refused = |base: &str, tip: &str| Comparison::pin(&repo, base, tip).unwrap_err();
+    assert_eq!(refused("nowhere", CHECKOUT), Refusal::Missing("nowhere".into()));
+    for name in ["", "-p", "main..feature", "main...feature", "main\nfeature"] {
+        assert_eq!(refused(name, CHECKOUT), Refusal::Unusable(name.into()), "{name:?}");
+    }
+    f.git(&["tag", "main", "main~1"]);
+    assert_eq!(
+        refused("main", CHECKOUT),
+        Refusal::Ambiguous { name: "main".into(), references: vec!["refs/tags/main".into(), "refs/heads/main".into()] }
+    );
+    assert!(refused("main", CHECKOUT).to_string().contains("name one in full"));
+    // Full names say which one is meant.
+    assert_eq!(Comparison::pin(&repo, "refs/heads/main", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main"));
+    // Two names for the same commit choose nothing.
+    f.git(&["tag", "-d", "main"]);
+    f.git(&["tag", "main", "refs/heads/main"]);
+    assert_eq!(Comparison::pin(&repo, "main", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main"));
+}
+
+#[test]
+fn unrelated_and_criss_cross_histories_have_no_one_merge_base_to_choose() {
+    let f = diverged();
+    let repo = Repo::open(&f.root).unwrap();
+    f.git(&["checkout", "-q", "--orphan", "elsewhere"]);
+    f.git(&["rm", "-rfq", "."]);
+    f.write("other.txt", "unrelated\n");
+    f.commit("unrelated root");
+    assert_eq!(Comparison::pin(&repo, "main", "elsewhere").unwrap_err(), Refusal::NoMergeBase { shallow: false });
+
+    f.git(&["checkout", "-q", "-f", "main"]);
+    f.git(&["checkout", "-q", "-b", "left"]);
+    f.write("left.txt", "left\n");
+    f.commit("left");
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["checkout", "-q", "-b", "right"]);
+    f.write("right.txt", "right\n");
+    f.commit("right");
+    f.git(&["merge", "-q", "--no-edit", "-m", "right takes left", "left"]);
+    f.git(&["checkout", "-q", "left"]);
+    f.git(&["merge", "-q", "--no-edit", "-m", "left takes right", "right~1"]);
+    let Refusal::MergeBases(bases) = Comparison::pin(&repo, "right", "left").unwrap_err() else { panic!() };
+    assert_eq!(bases.len(), 2);
+    // Naming one of them as the base is a comparison from it.
+    assert_eq!(Comparison::pin(&repo, &bases[0], "left").unwrap().merge_base, bases[0]);
+}
+
+fn screen(pane: &mut Compare, w: usize, h: usize) -> Vec<String> {
+    let mut s = Screen::sized(w, h);
+    pane.draw(&mut s);
+    s.text()
+}
+
+#[test]
+fn the_pane_lists_the_branchs_files_apart_from_uncommitted_work_and_reads_each_from_its_first_change() {
+    let f = diverged();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, None).unwrap();
+    let rows = screen(&mut pane, 80, 20);
+    let text = rows.join("\n");
+    assert!(rows[0].contains("HEAD") && rows[0].contains("vs main"), "{text}");
+    assert!(rows[1].contains(&format!("merge base {}", &rev(&f, "main~1")[..7])), "{text}");
+    assert!(!text.contains("main-only.txt"), "{text}");
+    let heading = rows.iter().position(|row| row.contains("Not compared")).expect(&text);
+    assert!(rows[heading..].iter().any(|row| row.contains("scratch.txt")), "{text}");
+    assert!(rows[heading..].iter().any(|row| row.contains("deep.txt")), "{text}");
+    assert!(rows[..heading].iter().all(|row| !row.contains("scratch.txt")), "{text}");
+
+    let deep = pane.files.files.iter().position(|file| file.path == "deep.txt").unwrap();
+    pane.cursor = deep;
+    assert_eq!(pane.key(Key::Enter), After::Stay);
+    let rows = screen(&mut pane, 80, 20);
+    let text = rows.join("\n");
+    assert!(rows.iter().any(|row| row.contains("line 80 on the branch")), "{text}");
+    assert!(!text.contains("uncommitted line 1"), "{text}");
+    assert!(rows[0].contains(&format!("{}..{}", &rev(&f, "main~1")[..7], &rev(&f, "feature")[..7])), "{text}");
+    assert!(rows[19].contains("first change line 80 at the tip"), "{text}");
+
+    let next = (deep + 1) % pane.files.files.len();
+    assert_eq!(pane.key(Key::Char(']')), After::Stay);
+    assert_eq!(pane.reading.as_ref().unwrap().at, next);
+    assert_eq!(pane.key(Key::Char('q')), After::Stay);
+    assert!(pane.reading.is_none());
+    assert_eq!(pane.key(Key::Char('q')), After::Leave);
+}
+
+#[test]
+fn a_file_without_a_line_to_go_to_says_so_in_place_of_a_place() {
+    let f = diverged();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("moved.txt")).unwrap();
+    let rows = screen(&mut pane, 80, 12);
+    assert!(rows[11].contains("Moved without changing a line."), "{rows:#?}");
+    assert!(rows.iter().any(|row| row.contains("kept as it was")), "{rows:#?}");
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("trim.txt")).unwrap();
+    let rows = screen(&mut pane, 80, 12);
+    assert!(rows[11].contains("first change removed at line 40 of the merge base"), "{rows:#?}");
+    assert!(rows.iter().any(|row| row.contains("line 40")), "{rows:#?}");
+    assert!(Compare::open(&f.root, "main", CHECKOUT, Some("main-only.txt")).is_err());
+}
+
+#[test]
+fn printing_names_all_three_commits_and_keeps_uncommitted_work_apart() {
+    let f = diverged();
+    let out = print(&f.root, "main", CHECKOUT).unwrap();
+    for hash in [rev(&f, "main"), rev(&f, "feature"), rev(&f, "main~1")] {
+        assert!(out.contains(&hash), "{out}");
+    }
+    let (compared, apart) = out.split_once("Not compared").expect(&out);
+    assert!(compared.contains("R  renamed.txt  from moved.txt") && compared.contains("M  logo.bin  not text"), "{out}");
+    assert!(compared.contains("M  deep.txt  +1 -1") && !compared.contains("scratch.txt"), "{out}");
+    assert!(apart.contains("A  scratch.txt") && apart.contains("M  deep.txt"), "{out}");
+
+    let first = print_first(&f.root, "main", CHECKOUT, "trim.txt").unwrap();
+    assert_eq!(
+        first,
+        format!("file    trim.txt\nside    merge base\ncommit  {}\nline    40\nat      trim.txt:40", rev(&f, "main~1"))
+    );
+    let first = print_first(&f.root, "main", CHECKOUT, "logo.bin").unwrap();
+    assert!(first.ends_with("none    Not text, so there is no line to go to."), "{first}");
+    assert!(print_first(&f.root, "main", CHECKOUT, "scratch.txt").is_err());
+    assert!(print(&f.root, "nowhere", CHECKOUT).unwrap_err().contains("Milo does not fetch"));
+}
+
+#[test]
+fn the_checkouts_own_attributes_do_not_decide_what_a_commit_shows() {
+    let f = diverged();
+    // Uncommitted, this would mark the file as not text if Git read the checkout's attributes.
+    f.write(".gitattributes", "deep.txt -diff\n");
+    let mut command = Command::new(&*crate::git::run::GIT);
+    isolate_git(&mut command);
+    let version = String::from_utf8(command.arg("version").output().unwrap().stdout).unwrap();
+    let mut numbers = version.trim_start_matches("git version ").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    if (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) < (2, 40) {
+        // Older Git has no way to read attributes from a commit, and reads the checkout's.
+        return;
+    }
+    let (repo, comparison, files) = opened(&f);
+    let deep = file(&files, "deep.txt");
+    assert!(!deep.binary);
+    assert_eq!(first_change(deep, &comparison.lines(&repo, deep)), Ok(Place { side: Side::New, line: 80 }));
+}
+
+#[test]
+fn comparing_reads_and_writes_nothing_in_the_checkout() {
+    let f = diverged();
+    let index = std::fs::read(f.root.join(".git/index")).unwrap();
+    let head = std::fs::read(f.root.join(".git/HEAD")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    screen(&mut pane, 80, 20);
+    pane.key(Key::Char(']'));
+    screen(&mut pane, 80, 20);
+    print(&f.root, "main", CHECKOUT).unwrap();
+    assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+    assert_eq!(std::fs::read(f.root.join(".git/HEAD")).unwrap(), head);
+    assert_eq!(std::fs::read_to_string(f.root.join("scratch.txt")).unwrap(), "not committed\n");
+}

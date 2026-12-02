@@ -14,6 +14,7 @@ use super::video::Bookmark;
 use super::working_path::{Entry, LookupError, Root, Stamp};
 use super::{Body, MarkdownBody, Reader, Source, Text, WorkingFile};
 use crate::diff::{self, FileDiff, Line, LineKind};
+use crate::git::compare::ComparedFile;
 use crate::git::run::{OutputError, RefreshTask};
 use crate::git::{CommitId, CommitVersion, DIFF_LIMIT, DiffStamp, GIT_UNAVAILABLE, Kind, PendingFile, Repo};
 use crate::read::Content;
@@ -309,7 +310,7 @@ impl CommittedTarget {
 
     pub(super) fn matches(&self, reader: &Reader) -> bool {
         reader.path == self.path
-            && matches!(&reader.source, Source::Committed { project, hash, .. }
+            && matches!(&reader.source, Source::Committed { project, hash, since: None, .. }
                 if project == &self.repo.root && hash == &self.commit.hash)
     }
 
@@ -514,7 +515,27 @@ impl Reader {
     pub(super) fn committed(repo: &Repo, path: String, commit: CommitVersion, file: Option<&PendingFile>) -> Self {
         let (icons, note) = Self::appearance_for(repo);
         let body = Body::from_lines(committed_lines(repo, &path, &commit.hash, file), syntax::for_file(&path));
-        let source = Source::Committed { project: repo.root.clone(), hash: commit.hash, time: commit.time };
+        let source =
+            Source::Committed { project: repo.root.clone(), hash: commit.hash, time: commit.time, since: None };
+        let mut reader = Self::new(path, source, icons, note);
+        reader.body = body;
+        reader.read_only = reader.edit_refusal();
+        reader
+    }
+
+    /// A file of a branch comparison: as it is at the tip, with what changed since
+    /// `since`, the merge base, marked. `lines` come from `compared_lines`.
+    pub(crate) fn compared(
+        repo: &Repo,
+        path: String,
+        tip: CommitVersion,
+        since: &str,
+        lines: Result<Vec<Line>, &'static str>,
+    ) -> Self {
+        let (icons, note) = Self::appearance_for(repo);
+        let body = Body::from_lines(lines, syntax::for_file(&path));
+        let since = Some(since.to_owned());
+        let source = Source::Committed { project: repo.root.clone(), hash: tip.hash, time: tip.time, since };
         let mut reader = Self::new(path, source, icons, note);
         reader.body = body;
         reader.read_only = reader.edit_refusal();
@@ -866,6 +887,40 @@ fn file_diff(repo: &mut Repo, path: &str) -> Option<FileDiff> {
         diff.kind = Kind::Conflict;
     }
     repo.ok().then_some(diff)
+}
+
+/// A file of a branch comparison as lines: the whole-file patch from `from` to
+/// `to` where there are edits, and otherwise the file stored at `to`.
+pub(crate) fn compared_lines(
+    repo: &Repo,
+    from: &str,
+    to: &str,
+    file: &ComparedFile,
+) -> Result<Vec<Line>, &'static str> {
+    if file.submodule() {
+        return Err("A submodule: only the commit it points to changed.");
+    }
+    let raw = repo.compared_patch(from, to, file).map_err(|err| match err {
+        OutputError::TooLarge => "Too large to show.",
+        OutputError::Unavailable => GIT_UNAVAILABLE,
+        OutputError::Failed => "Git did not answer for this file.",
+    })?;
+    let patch = diff::parse(&raw);
+    if patch.binary || file.binary {
+        return Err(NOT_TEXT);
+    }
+    if !patch.lines.is_empty() {
+        return Ok(patch.lines);
+    }
+    if file.kind == Kind::Deleted {
+        return Err(EMPTY);
+    }
+    let raw = repo.blob_at(to, &file.path).map_err(|err| match err {
+        OutputError::TooLarge => "Too large to show.",
+        OutputError::Unavailable => GIT_UNAVAILABLE,
+        OutputError::Failed => "There is no file here at the tip.",
+    })?;
+    byte_lines(&raw, LineKind::Same)
 }
 
 /// A patch covers all the lines when there are edits. Otherwise, read the stored file.

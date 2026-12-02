@@ -112,6 +112,7 @@ In Rex, start a coding agent on a task without leaving your pane. `milo task new
 | `milo history [DIR]` | Browse Git commits, expand a commit and read its file at that revision in place. | Managed sidebar and floating reader tabs. |
 | `milo view FILE` / `--edit` / `--line LINE` / `--commit ID` | Read in the current terminal, at a line if you name one. Edit a working text file; save explicitly. A commit is read-only. | [Open a file named in a pane's output](https://github.com/mcc0x/milo/blob/main/docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
 | `milo review PATCH [--from NAME]` | Read a handed-over patch in place. | `--float` can open the review from a non-interactive caller in a Rex pane. |
+| `milo compare BASE [TIP]` / `--print` / `--first FILE` | [Review a branch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) from its merge base with `BASE`, pinned to those commits, with uncommitted work listed apart. Read each file from its first change, or print where it is. | Runs in any Rex pane. |
 | `milo tabs [--last]` | Preview and reopen the tabs the reader last had open in this worktree, or a set of tabs you saved under a name. | **Milo: Reopen Last Reader Tabs…** and **Milo: Open a Reader Tab Set…** open the same lists in a floating pane. |
 | `milo usage` / `usage --menu-stream` | Show available local figures in a pane, or emit a stream for the menu app. No provider sign-in required. | Optional compact Usage rail. |
 | `milo setup` | Terminal settings, including icon, Git mark and usage choices. The explicit command offers a skippable first-run guide. | Try, save, repair or remove managed layouts. |
@@ -660,6 +661,50 @@ Expanding a commit that touched thousands of files shows `Reading files…` unde
 <p align="center"><img src="https://github.com/mcc0x/milo/blob/main/docs/img/history-reading-files.webp" width="543" alt="History with the newest commit open and Reading files… under it, while the cursor has already moved to the commit below"></p>
 
 A shallow clone has only part of the project's history. If you expand a commit whose parent is beyond the shallow boundary, History says `Shallow history: parent unavailable.` It does not show every file as new. After fetching more history, press `r` to reload. A genuine first commit still shows its added files.
+
+## Reviewing a branch
+
+`milo compare BASE` reviews the checkout's branch against `BASE`: what the branch has that the base does not, as one change from their merge base. Name any other tip after the base, as in `milo compare main topic`. Both are local names: a branch, a tag, a remote branch such as `origin/main`, or a commit ID. Milo does not fetch, check out or write anything.
+
+The names are resolved once, when the review opens, and the top of the pane names the three commits it is pinned to: the tip, the merge base and the base. Everything after that is read from those commits, so a branch that moves while you read changes nothing on screen. Press `r` to resolve the names again; the hint row says whether the base or the tip moved. If they can no longer be compared, the last comparison stays.
+
+Uncommitted work is never part of the comparison. It is listed apart, under **Not compared: uncommitted in this checkout**, so you can tell exactly what is in the branch. A file you are still editing is read as the tip has it.
+
+Milo refuses, and says why, rather than compare something you did not ask for:
+
+- a name nothing in the repository has, such as a remote branch that was never fetched;
+- a name that could be a tag and a branch, or two other references, that lead to different commits (name one in full, such as `refs/heads/main`);
+- a range or an option where a name should be;
+- two commits with no history in common, or none this shallow clone holds;
+- criss-cross history, where the two have more than one merge base. The message lists them; name one as the base to compare from it.
+
+A tip that is already part of the base says `Nothing to review`.
+
+### Reading from the first change
+
+Enter opens the selected file at the tip, with what changed since the merge base marked, and starts at its first change, as the reader always does. The bar under it says where that change is and in which revision:
+
+- `first change line 42 at the tip` when the change adds or replaces lines;
+- `first change removed at line 17 of the merge base` when it only removes lines, which exist only in the older revision;
+- why there is no line, for a file that moved without a changed line, changed only its mode, is not text or is a submodule.
+
+`[` and `]` move to the previous and next file, each from its first change; `q` goes back to the list. `milo compare BASE --open FILE` starts at one file. Opening a file anywhere else in Milo is unchanged.
+
+### Without a pane
+
+`milo compare BASE [TIP] --print` prints the three commits in full, each changed file with its line counts, and the uncommitted files apart. `milo compare BASE [TIP] --first FILE` prints where one file's first change is, for an editor or a script:
+
+```text
+file    src/lib.rs
+side    tip
+commit  9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c
+line    42
+at      src/lib.rs:42
+```
+
+`side` is `merge base` when lines were only removed, and `commit` names that revision. A file with no such line prints `none` and the reason. Never look the line up in the checkout: its line 42 may be different text.
+
+Git 2.40 and later reads attributes such as `-diff` from the tip. Older Git reads them from the checkout, so an uncommitted `.gitattributes` can still decide whether a file of the comparison counts as text.
 
 ## Reading files
 
@@ -1675,6 +1720,7 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
 | `milo usage` | Shows available local usage figures from Codex, Claude Code, oh-my-pi and OpenCode. See [Usage](https://github.com/mcc0x/milo/blob/main/docs/usage.md) for local and opt-in online sources. |
 | `milo view FILE [--commit ID \| --edit \| --line LINE[:COLUMN]]` | Opens the reader. It only reads unless the user presses `e` or you pass `--edit`, which starts editing a working text file. `--line` opens a working file at that line. |
 | `milo review PATCH [--from NAME] [--float]` | Shows the edits in `PATCH`, a unified diff you wrote of your own edits, and nothing else as changed. |
+| `milo compare BASE [TIP] [--print \| --first FILE \| --open FILE]` | Reviews a branch from its merge base with `BASE`, pinned to the commits it resolved. Uncommitted work is listed apart and never compared. Use `--print` for the files and the three full commit IDs, and `--first FILE` for where a file first changed: a line at the tip, a line of the merge base where lines were only removed, or `none` with the reason. Never look that line up in the working file. It refuses, and says why, when a name is missing or ambiguous or there is no single merge base; do not retry with another base on the user's behalf. |
 | `milo tabs [--last]` | Lists the reader tabs remembered for this worktree: the last tabs and the user's named sets. The user previews a list and chooses what reopens; in a reader, `Ctrl-T` shows the same lists and saves a set. It needs a terminal, and has no option that reopens or saves anything unattended. |
 | `milo task new --agent AGENT (--branch NAME [--base REF] \| --worktree DIR) [--prompt TEXT]` | Starts `claude`, `codex`, `omp` or `opencode` interactively in a Git worktree and a background Rex session. Prints `worktree DIR` and `session ID`. Pass the prompt as one quoted argument. `--host HOST --project DIR` starts it on another Rex host. |
 | `milo setup` | Opens terminal settings. In Rex it can also manage the sidebar layout. |
@@ -2108,6 +2154,20 @@ Notes leave only as a copy. A note on the patch's lines (`src/review/`) is kept 
 
 `cargo test --bin milo handoff::` and `cargo test --bin milo review::` run the unit tests and the pane tests, which mix a person's, the agent's and another agent's uncommitted edits in one file. `cargo test --test pane a_review_note` writes and copies a note through a real terminal. With Rex installed, `cargo test --test rex_lab -- --ignored a_floating_review` opens the floating review on a disposable Rex server, and `cargo test --test rex_lab -- --ignored review_notes` checks there that copied notes reach the review's clipboard and that panes holding a draft are left as they were.
 
+### Changing the branch review
+
+`milo compare` reviews a branch against a base the person names. [Reviewing a branch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) says what a person sees. Keep three things true.
+
+It chooses nothing. The names are resolved once in `src/git/compare.rs`, and a name that is missing, a range, or could be references leading to different commits is refused, as is a pair with no merge base or more than one. Do not fall back to another base, the upstream, a fetch, or one of several merge bases.
+
+It is pinned. After the names are resolved every read is by object ID, through `tree_diff` in `src/git/run.rs`, which compares two trees and never the index or the work tree. Uncommitted work is listed apart and never mixed into a file of the comparison. The reader shows a compared file through `Reader::compared`, whose source names the merge base, so it is never recorded or reopened as a plain file at a commit.
+
+A place names its revision. `first_change` gives a line of the tip, or of the merge base when lines were only removed, or a reason. Never turn it into a line of the checkout.
+
+Later work builds on these types. A file of the comparison is identified by its path, its old path and the blob on each side (`ComparedFile`), not by its path alone; a place in it is a `Side` and a line (`Place`), read at `Comparison::revision`.
+
+`cargo test --bin milo compare` runs the unit tests on real throwaway histories, and `cargo test --test pane a_branch_review` runs the pane in a terminal.
+
 ### Changing the task launcher
 
 [Starting an agent task](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task) says what a person sees. `milo task new` and the Rex action **Milo: New Agent Task…** both end in `launch` in `src/task.rs`. Keep it that way: the action in `src/setup/actions.lua` only asks for what was not passed, through `rex.ui`, and runs `milo task new` with each answer as an argument of its own. Do not give the launcher a pane, a Home entry or a page in the browser editor.
@@ -2252,6 +2312,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/format.rs` | Finds an installed formatter for a kind of file and runs it over a draft, within limits. |
 | `src/fs_ops.rs` | Opens files without following final links, stages atomic replacements, and starts programs one at a time so that none inherits another's pipe. |
 | `src/git.rs` | Finds repositories and keeps their status, file lists, and history. |
+| `src/git/compare.rs` | Resolves the names of a branch comparison and its one merge base, and reads its files and patches from those commits by object ID. |
 | `src/git/parse.rs` | Reads Git status, diff, and log output. |
 | `src/git/pending.rs` | Counts lines in pending changes and reuses tracked-file counts across unrelated edits. |
 | `src/git/run.rs` | Runs bounded, read-only Git commands with unsafe settings overridden, and the one command that adds a worktree. |
@@ -2312,6 +2373,9 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/reader/tests.rs` | Checks reader text, diffs, paths, pictures, and keys. |
 | `src/reader/working_path.rs` | Finds a file from the held project folder without following a final link. |
 | `src/host.rs` | Names the computer Milo runs on and says whether its Rex server and command are ones Milo was checked with. |
+| `src/compare.rs` | Runs `milo compare`: a branch comparison pinned to its base, merge base and tip, where each file first changed, and its printed forms. |
+| `src/compare/pane.rs` | Lists a comparison's files apart from uncommitted work and reads each from its first change. |
+| `src/compare/tests.rs` | Compares diverged, empty, unrelated and criss-cross histories with renames, removals, binary files and uncommitted work. |
 | `src/review.rs` | Runs `milo review`: a read-only reader over each file of a handed-over patch, its notes, and its floating form for a program with no terminal. |
 | `src/review/compose.rs` | Holds the text of a note while it is written: wrapping, the cursor and its keys. |
 | `src/review/list.rs` | Lists a review's notes with the text each is copied as. |

@@ -1,0 +1,386 @@
+//! The branch review pane: the files of one comparison, and a reader over each
+//! from its first change.
+
+use std::path::Path;
+
+use super::{Comparison, Place, first_change, letter, project, short, uncommitted};
+use crate::git::compare::ComparedFiles;
+use crate::git::{PendingFile, Repo};
+use crate::help::{self, HelpRow, Page, heading, key, note};
+use crate::keys::Key;
+use crate::pane::{After, Pane};
+use crate::reader::Reader;
+use crate::screen::{Screen, Style, Wash};
+use crate::ui::{self, FAINT, HEADING};
+
+/// Rows above the list: what is compared, the commits it is pinned to, and a gap.
+const HEAD_ROWS: usize = 3;
+const NOT_COMPARED: &str = "Not compared: uncommitted in this checkout";
+
+/// A branch review. It reads the repository and changes nothing.
+pub struct Compare {
+    repo: Repo,
+    /// The base and tip as the person named them, to compare again with on `r`.
+    asked: [String; 2],
+    comparison: Comparison,
+    pub(super) files: ComparedFiles,
+    /// The checkout's uncommitted files, listed apart: none of them is compared.
+    uncommitted: Option<Vec<PendingFile>>,
+    pub(super) cursor: usize,
+    top: usize,
+    /// List rows the last frame had room for.
+    shown: usize,
+    said: Option<String>,
+    pub(super) reading: Option<Reading>,
+}
+
+/// A file of the comparison being read, and where its first change was found.
+pub(super) struct Reading {
+    pub(super) at: usize,
+    reader: Reader,
+    first: Result<Place, &'static str>,
+}
+
+/// A row of the list under the heading.
+enum Row<'a> {
+    File(usize),
+    Gap,
+    Heading(&'static str),
+    Uncommitted(&'a PendingFile),
+    Note(String),
+}
+
+impl Compare {
+    /// Pins a comparison of `tip` against `base` in the repository holding `dir`,
+    /// and opens `path` from its first change when one is named.
+    pub fn open(dir: &Path, base: &str, tip: &str, path: Option<&str>) -> Result<Self, String> {
+        let mut repo = project(dir)?;
+        let comparison = Comparison::pin(&repo, base, tip).map_err(|why| why.to_string())?;
+        let files = comparison.files(&repo).map_err(|why| why.to_string())?;
+        let uncommitted = uncommitted(&mut repo);
+        let asked = [base.to_owned(), tip.to_owned()];
+        let mut compare = Self {
+            repo,
+            asked,
+            comparison,
+            files,
+            uncommitted,
+            cursor: 0,
+            top: 0,
+            shown: 0,
+            said: None,
+            reading: None,
+        };
+        if let Some(path) = path {
+            let at = compare
+                .files
+                .files
+                .iter()
+                .position(|file| file.path == path || file.from.as_deref() == Some(path))
+                .ok_or_else(|| format!("{path} did not change between the merge base and the tip"))?;
+            compare.read(at);
+        }
+        Ok(compare)
+    }
+
+    /// Opens the file at `at` in a reader, which shows its first change.
+    fn read(&mut self, at: usize) {
+        let Some(file) = self.files.files.get(at) else { return };
+        let lines = self.comparison.lines(&self.repo, file);
+        let first = first_change(file, &lines);
+        let reader = self.comparison.reader(&self.repo, file, lines);
+        self.cursor = at;
+        self.reading = Some(Reading { at, reader, first });
+    }
+
+    /// Resolves the names again. A comparison that cannot be made keeps the last one.
+    fn compare_again(&mut self) {
+        let [base, tip] = &self.asked;
+        let pinned = Comparison::pin(&self.repo, base, tip).and_then(|comparison| {
+            let files = comparison.files(&self.repo)?;
+            Ok((comparison, files))
+        });
+        let (comparison, files) = match pinned {
+            Ok(pinned) => pinned,
+            Err(why) => {
+                self.said = Some(format!("Kept the last comparison: {why}"));
+                return;
+            }
+        };
+        let moved = comparison != self.comparison;
+        self.comparison = comparison;
+        self.files = files;
+        self.uncommitted = uncommitted(&mut self.repo);
+        self.cursor = self.cursor.min(self.files.files.len().saturating_sub(1));
+        self.said = Some(
+            if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." }.into(),
+        );
+    }
+
+    fn rows(&self) -> Vec<Row<'_>> {
+        let mut rows: Vec<Row<'_>> = (0..self.files.files.len()).map(Row::File).collect();
+        if self.comparison.merged() {
+            rows.push(Row::Note("Nothing to review: the tip is already part of the base.".into()));
+        } else if rows.is_empty() {
+            rows.push(Row::Note("No file differs between the merge base and the tip.".into()));
+        }
+        if self.files.unrepresented > 0 {
+            rows.push(Row::Note(format!("{} more with names Milo cannot show.", self.files.unrepresented)));
+        }
+        match &self.uncommitted {
+            Some(files) if files.is_empty() => {}
+            Some(files) => {
+                rows.extend([Row::Gap, Row::Heading(NOT_COMPARED)]);
+                rows.extend(files.iter().map(Row::Uncommitted));
+            }
+            None => rows.extend([Row::Gap, Row::Note("Git could not list uncommitted files.".into())]),
+        }
+        rows
+    }
+
+    fn draw_heading(&self, s: &mut Screen) {
+        let room = s.w.saturating_sub(2);
+        let mut x = 1 + s.put_fit(1, 0, room, &self.repo.name, HEADING);
+        let (tip, base) = (&self.comparison.tip.name, &self.comparison.base.name);
+        if x + 2 < room {
+            x += 2 + s.put_fit(x + 2, 0, room - x - 1, tip, Style::PLAIN.bold());
+        }
+        if x + 4 < room {
+            s.put_fit(x + 1, 0, room - x, &format!("vs {base}"), Style::PLAIN);
+        }
+        if s.h > 1 {
+            let pins = format!(
+                "tip {} · merge base {} · base {}",
+                short(&self.comparison.tip.hash),
+                short(&self.comparison.merge_base),
+                short(&self.comparison.base.hash)
+            );
+            s.put_fit(1, 1, room, &pins, FAINT);
+        }
+    }
+
+    fn draw_list(&mut self, s: &mut Screen) {
+        self.draw_heading(s);
+        let top = HEAD_ROWS.min(s.h);
+        let hint = usize::from(s.h > HEAD_ROWS + 1);
+        let shown = s.h.saturating_sub(top + hint);
+        self.shown = shown;
+        let total = self.rows().len();
+        self.place(total, shown);
+        let rows = self.rows();
+        for (offset, row) in rows.iter().skip(self.top).take(shown).enumerate() {
+            self.draw_row(s, top + offset, row);
+        }
+        ui::thumb(s, s.w.saturating_sub(1), top, shown, rows.len(), self.top);
+        if hint == 0 {
+            return;
+        }
+        match &self.said {
+            Some(said) => {
+                s.put_fit(1, s.h - 1, s.w.saturating_sub(2), said, Style::PLAIN);
+            }
+            None if self.files.files.is_empty() => {
+                help::draw_hint(s, "", &["r compare again", "q quit"], "? help");
+            }
+            None => {
+                help::draw_hint(s, "Enter first change", &["r compare again", "q quit"], "? help");
+            }
+        }
+    }
+
+    /// Keeps the selected file in view, and what follows the last file once it is selected.
+    fn place(&mut self, total: usize, shown: usize) {
+        let last = self.files.files.len().saturating_sub(1);
+        self.top = self.top.min(self.cursor);
+        if self.cursor >= self.top + shown {
+            self.top = (self.cursor + 1).saturating_sub(shown);
+        }
+        if self.cursor == last {
+            self.top = self.top.max(total.saturating_sub(shown)).min(self.cursor);
+        }
+        self.top = self.top.min(total.saturating_sub(shown));
+    }
+
+    fn draw_row(&self, s: &mut Screen, y: usize, row: &Row<'_>) {
+        let room = s.w.saturating_sub(2);
+        match row {
+            Row::File(i) => {
+                let file = &self.files.files[*i];
+                s.put(1, y, 1, letter(file.kind), ui::kind_colour(file.kind));
+                let mut right = room;
+                if file.binary {
+                    right -= s.put_right(right, y, "not text", FAINT);
+                } else {
+                    right -= ui::size_right(s, right, y, file.add, file.del);
+                }
+                let room = right.saturating_sub(4);
+                let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+                let mut x = 3 + s.put_middle(3, y, room, name, ui::kind_style(file.kind));
+                if !dir.is_empty() && x + 2 < 3 + room {
+                    x += 1 + s.put_fit(x + 1, y, 3 + room - x - 1, dir, FAINT);
+                }
+                if let Some(from) = file.from.as_deref().filter(|_| x + 7 < 3 + room) {
+                    s.put_fit(x + 1, y, 3 + room - x - 1, &format!("from {from}"), FAINT);
+                }
+                if *i == self.cursor {
+                    s.wash(0, y, s.w, Wash::Bar);
+                }
+            }
+            Row::Gap => {}
+            Row::Heading(text) => {
+                s.put_fit(1, y, room, text, FAINT.bold());
+            }
+            Row::Uncommitted(file) => {
+                s.put(1, y, 1, letter(file.kind), FAINT);
+                s.put_fit(3, y, room.saturating_sub(2), &file.path, FAINT);
+            }
+            Row::Note(text) => {
+                s.put_fit(1, y, room, text, FAINT);
+            }
+        }
+    }
+
+    fn draw_reading(&mut self, s: &mut Screen) {
+        let Some(reading) = &mut self.reading else { return };
+        let bar = usize::from(s.h >= 3);
+        s.above(bar, |s| reading.reader.draw(s));
+        if bar == 0 {
+            return;
+        }
+        let y = s.h - 1;
+        let total = self.files.files.len();
+        let place = match reading.first {
+            Ok(place) => format!("first change {}", self.comparison.describe(place)),
+            Err(why) => why.to_string(),
+        };
+        let files = if total > 1 { " · [ ] other files" } else { "" };
+        let text = format!("{} of {total} · {place}{files}", reading.at + 1);
+        s.put(0, y, s.w, &" ".repeat(s.w), Style::PLAIN);
+        s.put_fit(1, y, s.w.saturating_sub(2), &text, Style::PLAIN);
+        s.wash(0, y, s.w, Wash::Bar);
+    }
+
+    fn list_key(&mut self, key: Key) -> After {
+        let files = self.files.files.len();
+        if let Some(delta) = ui::selection_delta(key, self.shown) {
+            if files == 0 {
+                return After::Ignored;
+            }
+            self.cursor = self.cursor.saturating_add_signed(delta).min(files - 1);
+            return After::Stay;
+        }
+        match key {
+            Key::Enter | Key::Right | Key::Char('l') if files > 0 => {
+                self.read(self.cursor);
+                After::Stay
+            }
+            Key::Char('r') => {
+                self.compare_again();
+                After::Stay
+            }
+            Key::Char('q') | Key::Esc => After::Leave,
+            _ => After::Ignored,
+        }
+    }
+
+    fn reading_key(&mut self, key: Key) -> After {
+        let Some(reading) = &self.reading else { return After::Ignored };
+        let (at, total) = (reading.at, self.files.files.len());
+        if !reading.reader.editing() && total > 1 {
+            match key {
+                Key::Char(']') => {
+                    self.read((at + 1) % total);
+                    return After::Stay;
+                }
+                Key::Char('[') => {
+                    self.read((at + total - 1) % total);
+                    return After::Stay;
+                }
+                _ => {}
+            }
+        }
+        let Some(reading) = &mut self.reading else { return After::Ignored };
+        match reading.reader.key(key) {
+            After::Leave => {
+                self.reading = None;
+                After::Stay
+            }
+            after => after,
+        }
+    }
+}
+
+impl Pane for Compare {
+    fn draw(&mut self, s: &mut Screen) {
+        if self.reading.is_some() {
+            self.draw_reading(s);
+        } else {
+            self.draw_list(s);
+        }
+    }
+
+    fn help(&self) -> Page {
+        if let Some(reading) = &self.reading {
+            let mut page = reading.reader.help();
+            page.lead([
+                heading("Branch review"),
+                key("[ ]  ", "prev/next file"),
+                key("q    ", "back to the files"),
+                HelpRow::new(),
+            ]);
+            return page;
+        }
+        Page::new(vec![
+            heading("Branch review"),
+            key("↑↓   ", "move (k j)"),
+            key("Enter", "first change"),
+            key("r    ", "compare again"),
+            key("q Esc", "quit"),
+            HelpRow::new(),
+            note("Files changed from the"),
+            note("merge base to the tip,"),
+            note("pinned to the commits"),
+            note("named at the top."),
+            note("Uncommitted work is"),
+            note("listed apart and never"),
+            note("compared."),
+        ])
+    }
+
+    fn tracks_hover(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.reader.tracks_hover())
+    }
+
+    fn hover_span(&self, x: usize, y: usize) -> Option<std::ops::Range<usize>> {
+        self.reading.as_ref().and_then(|reading| reading.reader.hover_span(x, y))
+    }
+
+    fn editing(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.reader.editing())
+    }
+
+    fn paste(&mut self, text: Option<&str>) -> After {
+        match &mut self.reading {
+            Some(reading) => reading.reader.paste(text),
+            None => After::Ignored,
+        }
+    }
+
+    fn next_frame(&self) -> Option<std::time::Duration> {
+        self.reading.as_ref().and_then(|reading| reading.reader.next_frame())
+    }
+
+    fn key(&mut self, key: Key) -> After {
+        if matches!(key, Key::Focus(_)) {
+            return After::Ignored;
+        }
+        if self.reading.is_some() {
+            return self.reading_key(key);
+        }
+        let had_said = self.said.take().is_some();
+        match self.list_key(key) {
+            After::Ignored if had_said => After::Stay,
+            after => after,
+        }
+    }
+}

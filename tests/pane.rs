@@ -2913,3 +2913,62 @@ fn a_review_note_takes_keys_as_text_and_leaves_only_as_a_clipboard_request() {
     assert_eq!(fs::read_to_string(root.join("app.txt")).unwrap(), now);
     assert!(!project.0.join("state").exists() && !project.0.join("config").exists());
 }
+
+#[test]
+fn a_branch_review_reads_the_branch_from_its_merge_base_in_a_terminal_and_leaves_the_checkout_alone() {
+    let project = Project::new();
+    let dir = project.0.join("project");
+    project.git(&["init", "-q", "-b", "main"]);
+    let lines = |changed: Option<(usize, &str)>| -> String {
+        (1..=90)
+            .map(|n| match changed {
+                Some((at, text)) if at == n => format!("{text}\n"),
+                _ => format!("line {n}\n"),
+            })
+            .collect()
+    };
+    fs::write(dir.join("deep.txt"), lines(None)).unwrap();
+    fs::write(dir.join("gone.txt"), "old\n").unwrap();
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "start"]);
+    project.git(&["checkout", "-q", "-b", "topic"]);
+    fs::write(dir.join("deep.txt"), lines(Some((70, "changed on topic")))).unwrap();
+    fs::remove_file(dir.join("gone.txt")).unwrap();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", "topic work"]);
+    project.git(&["checkout", "-q", "main"]);
+    fs::write(dir.join("main.txt"), "only on main\n").unwrap();
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "main work"]);
+    project.git(&["checkout", "-q", "topic"]);
+    fs::write(dir.join("deep.txt"), lines(Some((70, "uncommitted edit")))).unwrap();
+    let index = fs::read(dir.join(".git/index")).unwrap();
+
+    let mut command = project.standalone();
+    let mut terminal = Terminal::sized(command.args(["compare", "main"]), 80, 16);
+    terminal.shows("vs main");
+    terminal.shows("Not compared: uncommitted in this checkout");
+    terminal.hides("main.txt");
+    terminal.master.write_all(b"\r").unwrap();
+    terminal.shows("first change line 70 at the tip");
+    terminal.shows("changed on topic");
+    terminal.master.write_all(b"]").unwrap();
+    terminal.shows("2 of 2 · first change removed at line 1 of the merge base");
+    terminal.master.write_all(b"q").unwrap();
+    terminal.shows("Enter first change");
+    terminal.master.write_all(b"q").unwrap();
+    assert!(terminal.wait_for_exit().success());
+    assert!(terminal.restored());
+    assert!(!terminal.screen().iter().any(|row| row.contains("uncommitted edit")));
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), index);
+
+    let printed = project.standalone().args(["compare", "main", "--first", "deep.txt"]).output().unwrap();
+    assert!(printed.status.success());
+    assert!(String::from_utf8_lossy(&printed.stdout).ends_with("line    70\nat      deep.txt:70\n"));
+    let refused = project.standalone().args(["compare", "nowhere"]).output().unwrap();
+    assert!(!refused.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "milo: no branch, tag or commit is named nowhere here; Milo does not fetch\n"
+    );
+}
