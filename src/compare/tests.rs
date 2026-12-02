@@ -345,6 +345,114 @@ fn printing_names_all_three_commits_and_keeps_uncommitted_work_apart() {
 }
 
 #[test]
+fn the_dirty_list_keeps_checkout_classifications_and_reloads_a_changed_index() {
+    let f = diverged();
+    f.git(&["switch", "-qc", "checkout"]);
+    f.write("restore.txt", "upstream content\n");
+    f.write("delete.txt", "to remove\n");
+    f.write("move.txt", "to move\n");
+    f.commit("tracking base");
+    f.git(&["branch", "tracking"]);
+    f.git(&["branch", "--set-upstream-to=tracking"]);
+    f.write("restore.txt", "committed local content\n");
+    f.write("only-committed.txt", "do not list\n");
+    f.write("ahead-then-edited.txt", "added ahead of tracking\n");
+    f.commit("ahead of tracking");
+    f.write("restore.txt", "upstream content\n");
+    f.write("ahead-then-edited.txt", "edited after the local commit\n");
+    f.write("unstaged.txt", "intent to add\n");
+    f.git(&["add", "-N", "unstaged.txt"]);
+    f.write("staged.txt", "staged\n");
+    f.git(&["add", "staged.txt"]);
+    f.git(&["mv", "move.txt", "moved-locally.txt"]);
+    std::fs::remove_file(f.root.join("delete.txt")).unwrap();
+    f.write("untracked.txt", "loose\n");
+
+    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None).unwrap();
+    let before = screen(&mut pane, 100, 30).join("\n");
+    let out = print(&f.root, "main", "feature").unwrap();
+    let (_, dirty) = out.split_once("Not compared").unwrap();
+    for (kind, path) in [
+        ("A", "ahead-then-edited.txt"),
+        ("D", "delete.txt"),
+        ("R", "moved-locally.txt"),
+        ("M", "restore.txt"),
+        ("A", "staged.txt"),
+        ("A", "unstaged.txt"),
+        ("A", "untracked.txt"),
+    ] {
+        assert!(dirty.lines().any(|line| line == format!("{kind}  {path}")), "{out}");
+        assert!(before.contains(path), "{before}");
+    }
+    assert!(!out.contains("only-committed.txt") && !before.contains("only-committed.txt"));
+    assert!(!dirty.lines().any(|line| line.ends_with("  move.txt")), "{dirty}");
+
+    f.git(&["reset", "-q", "HEAD", "--", "moved-locally.txt", "move.txt"]);
+    let index = std::fs::read(f.root.join(".git/index")).unwrap();
+    pane.key(Key::Char('r'));
+    let after = screen(&mut pane, 100, 30).join("\n");
+    assert!(after.contains("Compared again: nothing moved."), "{after}");
+    let out = print(&f.root, "main", "feature").unwrap();
+    assert!(out.contains("D  move.txt") && out.contains("A  moved-locally.txt"), "{out}");
+    assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+}
+
+#[test]
+fn a_conflicted_checkout_can_list_its_dirty_rows_beside_pinned_refs() {
+    let f = diverged();
+    f.git(&["read-tree", "-i", "-m", "main~1", "feature", "main"]);
+    let out = print(&f.root, "main", "feature").unwrap();
+    let (compared, dirty) = out.split_once("Not compared").unwrap();
+    assert!(compared.contains("M  deep.txt") && dirty.contains("U  deep.txt"), "{out}");
+}
+
+#[test]
+fn an_unreadable_unpushed_blob_outside_the_review_and_dirty_list_is_not_needed() {
+    let f = diverged();
+    f.git(&["switch", "-qc", "checkout"]);
+    f.git(&["branch", "--set-upstream-to=feature"]);
+    f.write("unrelated.txt", "this blob only exists in the checkout commit\n");
+    f.commit("unrelated branch work");
+    f.write("deep.txt", "changed here, not for review\n");
+    let before = print(&f.root, "main", "feature").unwrap();
+    assert_eq!(before.lines().last(), Some("M  deep.txt"), "{before}");
+
+    let blob = rev(&f, "checkout:unrelated.txt");
+    std::fs::remove_file(f.root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    assert_eq!(print(&f.root, "main", "feature").unwrap(), before);
+}
+
+#[test]
+fn a_dirty_read_failure_does_not_discard_the_comparison_and_can_recover() {
+    let f = diverged();
+    f.git(&["switch", "-qc", "checkout"]);
+    f.write("only-here.txt", "base in the checkout only\n");
+    f.commit("checkout work");
+    f.write("only-here.txt", "a local edit\n");
+    f.write("scratch.txt", "untracked\n");
+    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None).unwrap();
+    let tree = rev(&f, "checkout^{tree}");
+    let path = f.root.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
+    let hidden = path.with_extension("hidden");
+    std::fs::rename(&path, &hidden).unwrap();
+    pane.key(Key::Char('r'));
+    let failed = screen(&mut pane, 100, 30).join("\n");
+    assert!(failed.contains("Git could not list uncommitted files.") && failed.contains("renamed.txt"), "{failed}");
+    let out = print(&f.root, "main", "feature").unwrap();
+    assert!(out.contains("Git could not list this checkout's uncommitted files."), "{out}");
+
+    std::fs::rename(&hidden, &path).unwrap();
+    f.git(&["branch", "-f", "feature", "main~1"]);
+    pane.key(Key::Char('r'));
+    let moved = screen(&mut pane, 100, 30).join("\n");
+    assert!(moved.contains("Compared again: the base or the tip moved.") && moved.contains("scratch.txt"), "{moved}");
+    f.git(&["branch", "-D", "feature"]);
+    pane.key(Key::Char('r'));
+    let failed = screen(&mut pane, 100, 30).join("\n");
+    assert!(failed.contains("Kept the last comparison:") && failed.contains("scratch.txt"), "{failed}");
+}
+
+#[test]
 fn the_checkouts_own_attributes_do_not_decide_what_a_commit_shows() {
     let f = diverged();
     // Uncommitted, this would mark the file as not text if Git read the checkout's attributes.

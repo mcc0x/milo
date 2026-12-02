@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::notes::{Reading as Noting, Taking};
 use super::queue::{Mark, Progress, Store};
-use super::{Comparison, Place, first_change, letter, project, short, uncommitted};
+use super::{Comparison, Place, first_change, letter, project, short};
 use crate::git::compare::ComparedFiles;
 use crate::git::{PendingFile, Repo};
 use crate::help::{self, HelpRow, Page, heading, key, note};
@@ -88,7 +88,7 @@ impl Compare {
         let comparison = Comparison::pin(&repo, base, tip).map_err(|why| why.to_string())?;
         let files = comparison.files(&repo).map_err(|why| why.to_string())?;
         let store = Store::new(state, &repo, &comparison);
-        let uncommitted = uncommitted(&mut repo);
+        let uncommitted = repo.read_uncommitted();
         let asked = [base.to_owned(), tip.to_owned()];
         let mut compare = Self {
             repo,
@@ -161,7 +161,7 @@ impl Compare {
         self.reading = None;
         self.comparison = comparison;
         self.files = files;
-        self.uncommitted = uncommitted(&mut self.repo);
+        self.uncommitted = self.repo.read_uncommitted();
         self.scrolled = false;
         self.reload_marks();
         let moved = if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." };
