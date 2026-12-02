@@ -2961,9 +2961,10 @@ fn a_review_note_takes_keys_as_text_and_leaves_only_as_a_clipboard_request() {
     tty.shows("> 2 - two");
     tty.shows("words");
     tty.master.write_all(b"y").unwrap();
-    assert!(!tty.output().contains("\x1b]52;"), "the preview copied the note");
-    tty.master.write_all(b"\x1b").unwrap();
+    tty.master.write_all(b"\x03").unwrap();
+    tty.hides("Feedback preview");
     tty.shows("Notes · 1 to copy · 0 copied");
+    assert!(!tty.output().contains("\x1b]52;"), "the preview copied the note");
     tty.master.write_all(b"y").unwrap();
     tty.shows("Notes · 0 to copy · 1 copied");
     let copy = concat!(
