@@ -138,13 +138,17 @@ impl Review {
     }
 
     /// Tells the reader how many notes wait and which of its lines have one.
-    /// A note whose lines the file no longer shows there is kept and marks nothing.
+    /// A note whose excerpt this view no longer shows there is historical and marks nothing.
     fn mark_notes(&mut self) {
-        let path = self.shown_path();
+        let path = &self.paths[self.at];
         let mut noted: Vec<RangeInclusive<usize>> = Vec::new();
-        let mut here: Vec<&Note> = self.notes.iter().filter(|note| note.path == path).collect();
+        let mut here: Vec<&mut Note> = self.notes.iter_mut().filter(|note| note.path == *path).collect();
         here.sort_by_key(|note| note.at);
-        for note in here.into_iter().filter(|note| self.reader.holds(note.at, &note.lines)) {
+        for note in here {
+            note.historical = !self.reader.holds(note.at, &note.lines);
+            if note.historical {
+                continue;
+            }
             let end = note.at + note.len - 1;
             match noted.last_mut() {
                 Some(last) if *last.end() + 1 >= note.at => *last = *last.start()..=end.max(*last.end()),

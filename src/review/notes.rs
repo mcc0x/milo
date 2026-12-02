@@ -28,6 +28,8 @@ pub struct Note {
     removed: Option<(u32, u32)>,
     pub text: String,
     pub copied: bool,
+    /// The last view of this patch file did not show the excerpt at its original location.
+    pub historical: bool,
     /// Lines said before the quoted lines, for a note whose place needs more than its file and numbers.
     pub context: Vec<String>,
 }
@@ -56,7 +58,7 @@ pub fn place(kept: Option<(u32, u32)>, removed: Option<(u32, u32)>) -> String {
 impl Note {
     pub fn new(path: String, picked: Picked, text: String) -> Self {
         let Picked { at, len, lines, kept, removed } = picked;
-        Self { path, at, len, lines, kept, removed, text, copied: false, context: Vec::new() }
+        Self { path, at, len, lines, kept, removed, text, copied: false, historical: false, context: Vec::new() }
     }
 
     pub fn with_context(mut self, context: Vec<String>) -> Self {
@@ -75,6 +77,9 @@ impl Note {
 
     fn write(&self, out: &mut String) {
         let _ = writeln!(out, "{}, {}:", self.path, self.place());
+        if self.historical {
+            out.push_str("Historical location: no match on the last read.\n");
+        }
         for line in &self.context {
             let _ = writeln!(out, "{line}");
         }

@@ -153,7 +153,8 @@ fn draw_entry(s: &mut Screen, y: usize, entry: Chosen, notes: &[Note], waits: us
             let state = if note.copied { "copied" } else { "to copy" };
             let state_at = (s.w - 1).saturating_sub(state.len());
             let room = state_at.saturating_sub(4);
-            let lead = format!("{}. ", at + 1);
+            let label = if note.historical { "Historical · " } else { "" };
+            let lead = format!("{}. {label}", at + 1);
             let mut x = 2 + put_place(s, (2, y), room, &lead, &note.path, &note.place(), Style::PLAIN);
             if x + 4 < state_at {
                 x += s.put(x, y, 3, " · ", FAINT);
