@@ -57,7 +57,7 @@ pub(super) fn diverged() -> Fixture {
 
 fn opened(f: &Fixture) -> (Repo, Comparison, ComparedFiles) {
     let repo = Repo::open(&f.root).unwrap();
-    let comparison = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
+    let comparison = Comparison::pin(&repo, "main", CHECKOUT, Mode::Branch).unwrap();
     let files = comparison.files(&repo).unwrap();
     (repo, comparison, files)
 }
@@ -73,7 +73,7 @@ fn a_diverged_branch_is_compared_from_its_merge_base_without_the_bases_later_wor
     assert_eq!(comparison.base.hash, rev(&f, "main"));
     assert_eq!(comparison.base.reference.as_deref(), Some("refs/heads/main"));
     assert_eq!(comparison.tip.hash, rev(&f, "feature"));
-    assert_eq!(comparison.merge_base, rev(&f, "main~1"));
+    assert_eq!(comparison.old, rev(&f, "main~1"));
     let mut listed: Vec<(&str, Kind)> = files.files.iter().map(|file| (file.path.as_str(), file.kind)).collect();
     listed.sort();
     assert_eq!(
@@ -113,7 +113,7 @@ fn each_file_opens_at_its_first_change_in_the_revision_it_is_in() {
     let deep = comparison.lines(&repo, file(&files, "deep.txt")).unwrap();
     assert!(deep.iter().all(|line| line.text != "uncommitted line 1" && line.text != "line 5 on main"));
     assert_eq!(comparison.describe(Place { side: Side::Old, line: 40 }), {
-        format!("removed at line 40 of the merge base {}", &comparison.merge_base[..7])
+        format!("removed at line 40 of the merge base {}", &comparison.old[..7])
     });
 }
 
@@ -124,7 +124,7 @@ fn a_comparison_stays_on_the_commits_it_was_pinned_to() {
     f.write("later.txt", "after the comparison\n");
     f.commit("later on the branch");
     assert_eq!(comparison.files(&repo).unwrap(), files);
-    let again = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
+    let again = Comparison::pin(&repo, "main", CHECKOUT, Mode::Branch).unwrap();
     assert_ne!(again.tip.hash, comparison.tip.hash);
     assert!(again.files(&repo).unwrap().files.iter().any(|file| file.path == "later.txt"));
 }
@@ -133,8 +133,8 @@ fn a_comparison_stays_on_the_commits_it_was_pinned_to() {
 fn a_tip_already_in_the_base_has_nothing_to_review() {
     let f = diverged();
     let repo = Repo::open(&f.root).unwrap();
-    let comparison = Comparison::pin(&repo, "feature", "main~1").unwrap();
-    assert!(comparison.merged());
+    let comparison = Comparison::pin(&repo, "feature", "main~1", Mode::Branch).unwrap();
+    assert_eq!(comparison.empty_message(), "Nothing to review: the tip is already part of the base.");
     assert!(comparison.files(&repo).unwrap().files.is_empty());
 }
 
@@ -142,7 +142,7 @@ fn a_tip_already_in_the_base_has_nothing_to_review() {
 fn missing_unusable_and_ambiguous_names_are_refused_rather_than_guessed() {
     let f = diverged();
     let repo = Repo::open(&f.root).unwrap();
-    let refused = |base: &str, tip: &str| Comparison::pin(&repo, base, tip).unwrap_err();
+    let refused = |base: &str, tip: &str| Comparison::pin(&repo, base, tip, Mode::Branch).unwrap_err();
     assert_eq!(refused("nowhere", CHECKOUT), Refusal::Missing("nowhere".into()));
     for name in ["", "-p", "main..feature", "main...feature", "main\nfeature"] {
         assert_eq!(refused(name, CHECKOUT), Refusal::Unusable(name.into()), "{name:?}");
@@ -154,17 +154,23 @@ fn missing_unusable_and_ambiguous_names_are_refused_rather_than_guessed() {
     );
     assert!(refused("main", CHECKOUT).to_string().contains("name one in full"));
     // Full names say which one is meant.
-    assert_eq!(Comparison::pin(&repo, "refs/heads/main", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main"));
+    assert_eq!(
+        Comparison::pin(&repo, "refs/heads/main", CHECKOUT, Mode::Branch).unwrap().base.hash,
+        rev(&f, "refs/heads/main")
+    );
     // A suffix walks on from a reference, which must be one reference too.
     assert_eq!(
         refused("main~1", CHECKOUT),
         Refusal::Ambiguous { name: "main".into(), references: vec!["refs/tags/main".into(), "refs/heads/main".into()] }
     );
-    assert_eq!(Comparison::pin(&repo, "refs/heads/main~1", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main~1"));
+    assert_eq!(
+        Comparison::pin(&repo, "refs/heads/main~1", CHECKOUT, Mode::Branch).unwrap().base.hash,
+        rev(&f, "refs/heads/main~1")
+    );
     // Two names for the same commit choose nothing.
     f.git(&["tag", "-d", "main"]);
     f.git(&["tag", "main", "refs/heads/main"]);
-    assert_eq!(Comparison::pin(&repo, "main", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main"));
+    assert_eq!(Comparison::pin(&repo, "main", CHECKOUT, Mode::Branch).unwrap().base.hash, rev(&f, "refs/heads/main"));
 }
 
 #[test]
@@ -175,7 +181,10 @@ fn unrelated_and_criss_cross_histories_have_no_one_merge_base_to_choose() {
     f.git(&["rm", "-rfq", "."]);
     f.write("other.txt", "unrelated\n");
     f.commit("unrelated root");
-    assert_eq!(Comparison::pin(&repo, "main", "elsewhere").unwrap_err(), Refusal::NoMergeBase { shallow: false });
+    assert_eq!(
+        Comparison::pin(&repo, "main", "elsewhere", Mode::Branch).unwrap_err(),
+        Refusal::NoMergeBase { shallow: false }
+    );
 
     f.git(&["checkout", "-q", "-f", "main"]);
     f.git(&["checkout", "-q", "-b", "left"]);
@@ -188,10 +197,12 @@ fn unrelated_and_criss_cross_histories_have_no_one_merge_base_to_choose() {
     f.git(&["merge", "-q", "--no-edit", "-m", "right takes left", "left"]);
     f.git(&["checkout", "-q", "left"]);
     f.git(&["merge", "-q", "--no-edit", "-m", "left takes right", "right~1"]);
-    let Refusal::MergeBases(bases) = Comparison::pin(&repo, "right", "left").unwrap_err() else { panic!() };
+    let Refusal::MergeBases(bases) = Comparison::pin(&repo, "right", "left", Mode::Branch).unwrap_err() else {
+        panic!()
+    };
     assert_eq!(bases.len(), 2);
     // Naming one of them as the base is a comparison from it.
-    assert_eq!(Comparison::pin(&repo, &bases[0], "left").unwrap().merge_base, bases[0]);
+    assert_eq!(Comparison::pin(&repo, &bases[0], "left", Mode::Branch).unwrap().old, bases[0]);
 }
 
 pub(super) fn screen(pane: &mut Compare, w: usize, h: usize) -> Vec<String> {
@@ -203,7 +214,7 @@ pub(super) fn screen(pane: &mut Compare, w: usize, h: usize) -> Vec<String> {
 #[test]
 fn the_pane_lists_the_branchs_files_apart_from_uncommitted_work_and_reads_each_from_its_first_change() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, None).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, None).unwrap();
     let rows = screen(&mut pane, 80, 20);
     let text = rows.join("\n");
     assert!(rows[0].contains("HEAD") && rows[0].contains("vs main"), "{text}");
@@ -239,7 +250,7 @@ fn every_uncommitted_row_can_be_scrolled_to_with_or_without_files_to_compare() {
         f.write(&format!("wip/{n:02}.txt"), "untracked\n");
     }
     for base in ["main", CHECKOUT] {
-        let mut pane = Compare::open(&f.root, base, CHECKOUT, None).unwrap();
+        let mut pane = Compare::open(&f.root, base, CHECKOUT, Mode::Branch, None).unwrap();
         screen(&mut pane, 80, 12);
         for _ in 0..12 {
             pane.key(Key::Down);
@@ -273,7 +284,7 @@ fn every_uncommitted_row_can_be_scrolled_to_with_or_without_files_to_compare() {
 #[test]
 fn going_back_from_a_file_repaints_the_list_on_the_same_screen_at_any_width() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, None).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, None).unwrap();
     let deep = pane.files.files.iter().position(|file| file.path == "deep.txt").unwrap();
     let mut s = Screen::sized(100, 24);
     let fresh = |pane: &mut Compare, w, h| screen(pane, w, h);
@@ -310,21 +321,21 @@ fn going_back_from_a_file_repaints_the_list_on_the_same_screen_at_any_width() {
 #[test]
 fn a_file_without_a_line_to_go_to_says_so_in_place_of_a_place() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("moved.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("moved.txt")).unwrap();
     let rows = screen(&mut pane, 80, 12);
     assert!(rows[11].contains("Moved without changing a line."), "{rows:#?}");
     assert!(rows.iter().any(|row| row.contains("kept as it was")), "{rows:#?}");
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("trim.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("trim.txt")).unwrap();
     let rows = screen(&mut pane, 80, 12);
     assert!(rows[11].contains("first change removed at line 40 of the merge base"), "{rows:#?}");
     assert!(rows.iter().any(|row| row.contains("line 40")), "{rows:#?}");
-    assert!(Compare::open(&f.root, "main", CHECKOUT, Some("main-only.txt")).is_err());
+    assert!(Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("main-only.txt")).is_err());
 }
 
 #[test]
 fn printing_names_all_three_commits_and_keeps_uncommitted_work_apart() {
     let f = diverged();
-    let out = print(&f.root, "main", CHECKOUT).unwrap();
+    let out = print(&f.root, "main", CHECKOUT, Mode::Branch).unwrap();
     for hash in [rev(&f, "main"), rev(&f, "feature"), rev(&f, "main~1")] {
         assert!(out.contains(&hash), "{out}");
     }
@@ -333,15 +344,15 @@ fn printing_names_all_three_commits_and_keeps_uncommitted_work_apart() {
     assert!(compared.contains("M  deep.txt  +1 -1") && !compared.contains("scratch.txt"), "{out}");
     assert!(apart.contains("A  scratch.txt") && apart.contains("M  deep.txt"), "{out}");
 
-    let first = print_first(&f.root, "main", CHECKOUT, "trim.txt").unwrap();
+    let first = print_first(&f.root, "main", CHECKOUT, Mode::Branch, "trim.txt").unwrap();
     assert_eq!(
         first,
         format!("file    trim.txt\nside    merge base\ncommit  {}\nline    40\nat      trim.txt:40", rev(&f, "main~1"))
     );
-    let first = print_first(&f.root, "main", CHECKOUT, "logo.bin").unwrap();
+    let first = print_first(&f.root, "main", CHECKOUT, Mode::Branch, "logo.bin").unwrap();
     assert!(first.ends_with("none    Not text, so there is no line to go to."), "{first}");
-    assert!(print_first(&f.root, "main", CHECKOUT, "scratch.txt").is_err());
-    assert!(print(&f.root, "nowhere", CHECKOUT).unwrap_err().contains("Milo does not fetch"));
+    assert!(print_first(&f.root, "main", CHECKOUT, Mode::Branch, "scratch.txt").is_err());
+    assert!(print(&f.root, "nowhere", CHECKOUT, Mode::Branch).unwrap_err().contains("Milo does not fetch"));
 }
 
 #[test]
@@ -368,9 +379,9 @@ fn the_dirty_list_keeps_checkout_classifications_and_reloads_a_changed_index() {
     std::fs::remove_file(f.root.join("delete.txt")).unwrap();
     f.write("untracked.txt", "loose\n");
 
-    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None, Mode::Branch).unwrap();
     let before = screen(&mut pane, 100, 30).join("\n");
-    let out = print(&f.root, "main", "feature").unwrap();
+    let out = print(&f.root, "main", "feature", Mode::Branch).unwrap();
     let (_, dirty) = out.split_once("Not compared").unwrap();
     for (kind, path) in [
         ("A", "ahead-then-edited.txt"),
@@ -394,7 +405,7 @@ fn the_dirty_list_keeps_checkout_classifications_and_reloads_a_changed_index() {
     assert!(after.contains("Compared again: nothing moved."), "{after}");
     assert!(after.contains("D move.txt") && after.contains("A moved-locally.txt"), "{after}");
     assert!(!after.contains("R moved-locally.txt"), "{after}");
-    let out = print(&f.root, "main", "feature").unwrap();
+    let out = print(&f.root, "main", "feature", Mode::Branch).unwrap();
     assert!(out.contains("D  move.txt") && out.contains("A  moved-locally.txt"), "{out}");
     assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
 }
@@ -403,7 +414,7 @@ fn the_dirty_list_keeps_checkout_classifications_and_reloads_a_changed_index() {
 fn a_conflicted_checkout_can_list_its_dirty_rows_beside_pinned_refs() {
     let f = diverged();
     f.git(&["read-tree", "-i", "-m", "main~1", "feature", "main"]);
-    let out = print(&f.root, "main", "feature").unwrap();
+    let out = print(&f.root, "main", "feature", Mode::Branch).unwrap();
     let (compared, dirty) = out.split_once("Not compared").unwrap();
     assert!(compared.contains("M  deep.txt") && dirty.contains("U  deep.txt"), "{out}");
 }
@@ -416,12 +427,15 @@ fn an_unreadable_unpushed_blob_outside_the_review_and_dirty_list_is_not_needed()
     f.write("unrelated.txt", "this blob only exists in the checkout commit\n");
     f.commit("unrelated branch work");
     f.write("deep.txt", "changed here, not for review\n");
-    let before = print(&f.root, "main", "feature").unwrap();
-    assert_eq!(before.lines().last(), Some("M  deep.txt"), "{before}");
+    let modes = [Mode::Branch, Mode::Exact];
+    let before = modes.map(|mode| print(&f.root, "main", "feature", mode).unwrap());
+    for out in &before {
+        assert_eq!(out.lines().last(), Some("M  deep.txt"), "{out}");
+    }
 
     let blob = rev(&f, "checkout:unrelated.txt");
     std::fs::remove_file(f.root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
-    assert_eq!(print(&f.root, "main", "feature").unwrap(), before);
+    assert_eq!(modes.map(|mode| print(&f.root, "main", "feature", mode).unwrap()), before);
 }
 
 #[test]
@@ -432,7 +446,7 @@ fn a_dirty_read_failure_does_not_discard_the_comparison_and_can_recover() {
     f.commit("checkout work");
     f.write("only-here.txt", "a local edit\n");
     f.write("scratch.txt", "untracked\n");
-    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None, Mode::Branch).unwrap();
     let tree = rev(&f, "checkout^{tree}");
     let path = f.root.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
     let hidden = path.with_extension("hidden");
@@ -440,7 +454,7 @@ fn a_dirty_read_failure_does_not_discard_the_comparison_and_can_recover() {
     pane.key(Key::Char('r'));
     let failed = screen(&mut pane, 100, 30).join("\n");
     assert!(failed.contains("Git could not list uncommitted files.") && failed.contains("renamed.txt"), "{failed}");
-    let out = print(&f.root, "main", "feature").unwrap();
+    let out = print(&f.root, "main", "feature", Mode::Branch).unwrap();
     assert!(out.contains("Git could not list this checkout's uncommitted files."), "{out}");
 
     std::fs::rename(&hidden, &path).unwrap();
@@ -478,12 +492,85 @@ fn comparing_reads_and_writes_nothing_in_the_checkout() {
     let f = diverged();
     let index = std::fs::read(f.root.join(".git/index")).unwrap();
     let head = std::fs::read(f.root.join(".git/HEAD")).unwrap();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     screen(&mut pane, 80, 20);
     pane.key(Key::Char(']'));
     screen(&mut pane, 80, 20);
-    print(&f.root, "main", CHECKOUT).unwrap();
+    print(&f.root, "main", CHECKOUT, Mode::Branch).unwrap();
     assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
     assert_eq!(std::fs::read(f.root.join(".git/HEAD")).unwrap(), head);
     assert_eq!(std::fs::read_to_string(f.root.join("scratch.txt")).unwrap(), "not committed\n");
+}
+
+#[test]
+fn exact_endpoints_need_no_common_ancestor_and_distinguish_identical_trees() {
+    let f = Fixture::new();
+    f.write("config.txt", "one\n");
+    f.commit("shared content");
+    f.git(&["switch", "-q", "--orphan", "unrelated"]);
+    f.write("config.txt", "one\n");
+    f.commit("same content in unrelated history");
+    let out = print(&f.root, "main", "unrelated", Mode::Exact).unwrap();
+    assert!(out.contains("The old and new trees are identical."), "{out}");
+    assert!(!out.contains("merge base") && !out.contains("already part"), "{out}");
+    assert_ne!(rev(&f, "main"), rev(&f, "unrelated"));
+    assert!(print(&f.root, "main", "unrelated", Mode::Branch).unwrap_err().contains("share no history"));
+
+    f.git(&["tag", "main", "unrelated"]);
+    assert!(print(&f.root, "main", "unrelated", Mode::Exact).unwrap_err().contains("lead to different commits"));
+    assert!(print(&f.root, "missing", "unrelated", Mode::Exact).unwrap_err().contains("does not fetch"));
+}
+
+#[test]
+fn an_exact_reader_never_uses_a_working_file_when_a_pinned_blob_disappears() {
+    let f = diverged();
+    let mut pane = Compare::open_in_state(&f.root, "main", "feature", None, None, Mode::Exact).unwrap();
+    let blob = rev(&f, "feature:deep.txt");
+    std::fs::remove_file(f.root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let at = pane.files.files.iter().position(|file| file.path == "deep.txt").unwrap();
+    pane.cursor = at;
+    pane.key(Key::Enter);
+    let frame = screen(&mut pane, 100, 20).join("\n");
+    assert!(frame.contains("Git did not answer for this file."), "{frame}");
+    assert!(!frame.contains("uncommitted line"), "{frame}");
+}
+
+#[test]
+fn exact_comparison_reads_original_commits_and_blobs_even_when_replacement_refs_move() {
+    let f = diverged();
+    let repo = Repo::open(&f.root).unwrap();
+    let exact = Comparison::pin(&repo, "main", "feature", Mode::Exact).unwrap();
+    let files = exact.files(&repo).unwrap();
+    let moved = file(&files, "renamed.txt");
+    let old = rev(&f, "main");
+    let parent = rev(&f, "main~1");
+    let original = rev(&f, "feature:renamed.txt");
+    let replacement = rev(&f, "feature:deep.txt");
+    f.git(&["replace", &old, &parent]);
+    f.git(&["replace", &original, &replacement]);
+
+    assert_eq!(exact.files(&repo).unwrap(), files);
+    assert_eq!(exact.lines(&repo, moved).unwrap()[0].text, "kept as it was");
+    assert_eq!(Comparison::pin(&repo, "main~1", "feature", Mode::Exact).unwrap().base.hash, parent);
+    assert!(Comparison::pin(&repo, "main~1", "feature", Mode::Branch).is_err());
+}
+
+#[test]
+fn exact_comparison_ignores_staged_and_unstaged_attributes_in_a_linked_checkout() {
+    let f = diverged();
+    let linked = Fixture::folder();
+    let root = linked.root.join("checkout");
+    f.git(&["worktree", "add", "-q", "--detach", root.to_str().unwrap(), "feature"]);
+    let attrs = root.join(".gitattributes");
+    std::fs::write(&attrs, "deep.txt -diff\n").unwrap();
+    let mut command = Command::new(&*crate::git::run::GIT);
+    isolate_git(&mut command);
+    assert!(command.arg("-C").arg(&root).args(["add", ".gitattributes"]).status().unwrap().success());
+    for _ in 0..2 {
+        let result = print_first(&root, "main", "feature", Mode::Exact, "deep.txt").unwrap();
+        assert!(result.contains("side    new\n") && result.ends_with("at      deep.txt:5"), "{result}");
+        if attrs.exists() {
+            std::fs::remove_file(&attrs).unwrap();
+        }
+    }
 }

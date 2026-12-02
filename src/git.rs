@@ -613,7 +613,11 @@ impl Repo {
     }
 
     fn resolve(&self, name: &str) -> Option<Option<String>> {
-        self.optional_oid(&["rev-parse", "--verify", "--quiet", "--end-of-options", name])
+        self.resolve_object(name, compare::Objects::WithReplacements)
+    }
+
+    fn resolve_object(&self, revision: &str, objects: compare::Objects) -> Option<Option<String>> {
+        self.require(run::resolve(&self.root, revision, objects))
     }
 
     /// Watches the worktree and any shared Git directory outside it, as in a
@@ -1066,13 +1070,7 @@ impl Repo {
 
     /// An unchanged file (including a move with no edits) has no patch body.
     pub fn blob_at(&self, hash: &str, path: &str) -> Result<Vec<u8>, OutputError> {
-        let hash = CommitId::parse(hash).ok_or(OutputError::Failed)?.0;
-        run::limited_output(
-            &self.root,
-            &[],
-            &["cat-file", "blob", "--end-of-options", &format!("{hash}:{path}")],
-            DIFF_LIMIT,
-        )
+        run::blob_at(&self.root, hash, path, compare::Objects::WithReplacements)
     }
 
     /// The newest `limit` commits, newest first, or `None` on failure.

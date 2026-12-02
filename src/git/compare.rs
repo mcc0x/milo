@@ -1,6 +1,5 @@
-//! Reads what a branch changed since it left a base: the commits two names lead
-//! to, their merge base, and the files and lines between that merge base and the
-//! tip. Names are resolved once; every later read is by object ID, so a
+//! Resolves local commit names and reads changes between two trees. Names are
+//! resolved once; every later read is by object ID, so a
 //! comparison holds still while branches move. None of it reads the index or the
 //! work tree, and nothing is fetched.
 
@@ -12,6 +11,21 @@ use super::{Kind, Repo};
 const NAME_LIMIT: usize = 255;
 /// Git's mode for a submodule's commit.
 pub(crate) const SUBMODULE: u32 = 0o160000;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Objects {
+    WithReplacements,
+    /// Exact snapshots do not follow replacement refs, which can change a
+    /// commit's tree or blobs without changing its object ID.
+    Original,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Trees<'a> {
+    pub old: &'a str,
+    pub new: &'a str,
+    pub objects: Objects,
+}
 
 /// A revision the person named and the commit it led to when the comparison was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,19 +49,19 @@ pub struct Blob {
     pub mode: u32,
 }
 
-/// One file of a branch comparison. The blobs on each side say which change this
+/// One file of a comparison. The blobs on each side say which change this
 /// is: a later comparison that lists the same path with the same two blobs shows
 /// the same change, wherever the commits around it moved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparedFile {
-    /// The path at the tip, or at the merge base for a removed file.
+    /// The path at the new endpoint, or at the old one for a removed file.
     pub path: String,
-    /// Where a moved file was at the merge base.
+    /// Where a moved file was at the old endpoint.
     pub from: Option<String>,
     pub kind: Kind,
-    /// The file at the merge base; none for an added file.
+    /// The file at the old endpoint; none for an added file.
     pub old: Option<Blob>,
-    /// The file at the tip; none for a removed file.
+    /// The file at the new endpoint; none for a removed file.
     pub new: Option<Blob>,
     pub add: u32,
     pub del: u32,
@@ -155,33 +169,32 @@ fn usable(name: &str) -> bool {
 
 impl Repo {
     /// The commit `name` leads to now, and the reference it matched.
-    pub(crate) fn name_commit(&self, name: &str) -> Result<Named, Refusal> {
+    pub(crate) fn name_commit(&self, name: &str, objects: Objects) -> Result<Named, Refusal> {
         if !usable(name) {
             return Err(Refusal::Unusable(name.to_owned()));
         }
         if names_checkout(name) {
-            return self.name_checkout(name);
+            return self.name_checkout(name, objects);
         }
         let stem = stem(name);
-        let missing = || Refusal::Missing(name.to_owned());
         let reference = if stem.is_empty() {
             None
         } else {
-            let start = self.resolve(&format!("{stem}^{{commit}}")).ok_or(Refusal::Git)?.ok_or_else(missing)?;
-            self.reference_named(stem, &start)?
+            let start = self.commit_named(name, &format!("{stem}^{{commit}}"), objects)?;
+            self.reference_named(stem, &start, objects)?
         };
-        let hash = self.resolve(&format!("{name}^{{commit}}")).ok_or(Refusal::Git)?.ok_or_else(missing)?;
+        let hash = self.commit_named(name, &format!("{name}^{{commit}}"), objects)?;
         Ok(Named { name: name.to_owned(), reference, hash })
     }
 
     /// `HEAD`, or an ancestor of it such as `HEAD~1`, by the branch checked out
     /// now. The branch is read first and the commit through it, so the two agree
     /// even if another branch is checked out meanwhile.
-    fn name_checkout(&self, name: &str) -> Result<Named, Refusal> {
+    fn name_checkout(&self, name: &str, objects: Objects) -> Result<Named, Refusal> {
         let branch = match self.checked_out()? {
             Some(branch) => branch,
             None => {
-                let hash = self.commit_named(name, &format!("{name}^{{commit}}"))?;
+                let hash = self.commit_named(name, &format!("{name}^{{commit}}"), objects)?;
                 // A branch checked out meanwhile would leave its commit filed as a detached one.
                 match self.checked_out()? {
                     None => return Ok(Named { name: name.to_owned(), reference: None, hash }),
@@ -189,7 +202,7 @@ impl Repo {
                 }
             }
         };
-        let hash = self.commit_named(name, &format!("{branch}{}^{{commit}}", &name[stem(name).len()..]))?;
+        let hash = self.commit_named(name, &format!("{branch}{}^{{commit}}", &name[stem(name).len()..]), objects)?;
         Ok(Named { name: name.to_owned(), reference: Some(branch), hash })
     }
 
@@ -198,8 +211,8 @@ impl Repo {
         self.require(run::symbolic_ref(&self.root, "HEAD")).ok_or(Refusal::Git)
     }
 
-    fn commit_named(&self, name: &str, revision: &str) -> Result<String, Refusal> {
-        self.resolve(revision).ok_or(Refusal::Git)?.ok_or_else(|| Refusal::Missing(name.to_owned()))
+    fn commit_named(&self, name: &str, revision: &str, objects: Objects) -> Result<String, Refusal> {
+        self.resolve_object(revision, objects).ok_or(Refusal::Git)?.ok_or_else(|| Refusal::Missing(name.to_owned()))
     }
 
     /// Whether `ancestor` is in the history of `commit`. None if Git could not say,
@@ -226,7 +239,7 @@ impl Repo {
     /// The one reference `name` means, if it means one. Where it could mean
     /// several, Git takes the first in a fixed order and only warns; a comparison
     /// refuses instead when they lead to different commits.
-    fn reference_named(&self, name: &str, hash: &str) -> Result<Option<String>, Refusal> {
+    fn reference_named(&self, name: &str, hash: &str, objects: Objects) -> Result<Option<String>, Refusal> {
         let mut candidates = vec![
             format!("refs/{name}"),
             format!("refs/tags/{name}"),
@@ -250,7 +263,7 @@ impl Repo {
         }
         let mut leads = Vec::with_capacity(found.len());
         for reference in &found {
-            leads.push(self.resolve(&format!("{reference}^{{commit}}")).ok_or(Refusal::Git)?);
+            leads.push(self.resolve_object(&format!("{reference}^{{commit}}"), objects).ok_or(Refusal::Git)?);
         }
         if leads.iter().any(|lead| lead.as_deref() != Some(hash)) {
             let references = found.into_iter().map(str::to_owned).collect();
@@ -272,15 +285,27 @@ impl Repo {
     }
 
     /// Every file that differs between the commits `from` and `to`.
-    pub(crate) fn compared_files(&self, from: &str, to: &str) -> Option<ComparedFiles> {
-        let raw = run::tree_diff(&self.root, from, to, TreeDiff::Files).ok();
+    pub(crate) fn compared_files(&self, trees: Trees<'_>) -> Option<ComparedFiles> {
+        let raw = self.tree_diff(trees, TreeDiff::Files).ok();
         self.require(raw).map(|raw| parse(&raw))
     }
 
     /// One file's whole-file patch from `from` to `to`, using both paths when it moved.
-    pub(crate) fn compared_patch(&self, from: &str, to: &str, file: &ComparedFile) -> Result<Vec<u8>, OutputError> {
+    pub(crate) fn compared_patch(&self, trees: Trees<'_>, file: &ComparedFile) -> Result<Vec<u8>, OutputError> {
         let diff = TreeDiff::File { path: &file.path, moved_from: file.from.as_deref(), kind: file.kind };
-        run::tree_diff(&self.root, from, to, diff)
+        self.tree_diff(trees, diff)
+    }
+
+    pub(crate) fn compared_blob(&self, trees: Trees<'_>, path: &str) -> Result<Vec<u8>, OutputError> {
+        run::blob_at(&self.root, trees.new, path, trees.objects)
+    }
+
+    fn tree_diff(&self, trees: Trees<'_>, diff: TreeDiff<'_>) -> Result<Vec<u8>, OutputError> {
+        let dir = match trees.objects {
+            Objects::WithReplacements => &self.root,
+            Objects::Original => self.git_dir.as_ref().ok_or(OutputError::Failed)?,
+        };
+        run::tree_diff(dir, trees, diff)
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::notes::{Reading as Noting, Taking};
 use super::queue::{Mark, Progress, Store};
-use super::{Comparison, Place, first_change, letter, plain, project, short};
+use super::{Comparison, Mode, Place, Side, first_change, letter, plain, project, short};
 use crate::git::compare::ComparedFiles;
 use crate::git::{PendingFile, Repo};
 use crate::help::{self, HelpRow, Page, heading, key, note};
@@ -14,6 +14,7 @@ use crate::pane::{After, Pane};
 use crate::reader::Reader;
 use crate::screen::{Screen, Style, Wash};
 use crate::ui::{self, FAINT, HEADING};
+use crate::width::str_width;
 
 /// Rows above the list: what is compared, the pins and the queue actions.
 const HEAD_ROWS: usize = 3;
@@ -39,7 +40,7 @@ pub struct Compare {
     taking: Taking,
     /// Milo's state folder, where marks are kept.
     state: Option<PathBuf>,
-    store: std::io::Result<Store>,
+    store: Option<std::io::Result<Store>>,
     progress: Progress,
     queue_error: Option<String>,
     clearing: bool,
@@ -90,8 +91,9 @@ enum Row<'a> {
 impl Compare {
     /// Pins a comparison of `tip` against `base` in the repository holding `dir`,
     /// and opens `path` from its first change when one is named.
-    pub fn open(dir: &Path, base: &str, tip: &str, path: Option<&str>) -> Result<Self, String> {
-        Self::open_in_state(dir, base, tip, path, crate::paths::state_dir().as_deref())
+    pub fn open(dir: &Path, base: &str, tip: &str, mode: Mode, path: Option<&str>) -> Result<Self, String> {
+        let state = (mode == Mode::Branch).then(crate::paths::state_dir).flatten();
+        Self::open_in_state(dir, base, tip, path, state.as_deref(), mode)
     }
 
     pub(super) fn open_in_state(
@@ -100,11 +102,12 @@ impl Compare {
         tip: &str,
         path: Option<&str>,
         state: Option<&Path>,
+        mode: Mode,
     ) -> Result<Self, String> {
         let mut repo = project(dir)?;
-        let comparison = Comparison::pin(&repo, base, tip).map_err(|why| why.to_string())?;
+        let comparison = Comparison::pin(&repo, base, tip, mode).map_err(|why| why.to_string())?;
         let files = comparison.files(&repo).map_err(|why| why.to_string())?;
-        let store = Store::new(state, &repo, &comparison);
+        let store = (mode == Mode::Branch).then(|| Store::new(state, &repo, &comparison));
         let uncommitted = repo.read_uncommitted();
         let asked = [base.to_owned(), tip.to_owned()];
         let mut compare = Self {
@@ -138,7 +141,7 @@ impl Compare {
                 .files
                 .iter()
                 .position(|file| file.path == path || file.from.as_deref() == Some(path))
-                .ok_or_else(|| format!("{path} did not change between the merge base and the tip"))?;
+                .ok_or_else(|| mode.unchanged_path(path))?;
             compare.read(at);
         }
         Ok(compare)
@@ -154,7 +157,9 @@ impl Compare {
         self.cursor = at;
         self.scrolled = false;
         self.reading = Some(Reading { at, reader, first });
-        if let Some(reading) = &mut noting(&self.comparison, &self.files, &mut self.reading) {
+        if self.comparison.mode == Mode::Branch
+            && let Some(reading) = &mut noting(&self.comparison, &self.files, &mut self.reading)
+        {
             self.taking.mark(reading);
         }
     }
@@ -162,7 +167,8 @@ impl Compare {
     /// Resolves the names again. A comparison that cannot be made keeps the last one.
     fn compare_again(&mut self) {
         let [base, tip] = &self.asked;
-        let pinned = Comparison::pin(&self.repo, base, tip).and_then(|comparison| {
+        let mode = self.comparison.mode;
+        let pinned = Comparison::pin(&self.repo, base, tip, mode).and_then(|comparison| {
             let files = comparison.files(&self.repo)?;
             Ok((comparison, files))
         });
@@ -180,13 +186,17 @@ impl Compare {
             .unwrap_or_else(|| self.cursor.min(files.files.len().saturating_sub(1)));
         self.reading = None;
         // A tip named by HEAD may now be another branch, and so another review.
-        self.store = Store::new(self.state.as_deref(), &self.repo, &comparison);
+        self.store = (mode == Mode::Branch).then(|| Store::new(self.state.as_deref(), &self.repo, &comparison));
         self.comparison = comparison;
         self.files = files;
         self.uncommitted = self.repo.read_uncommitted();
         self.scrolled = false;
         self.reload_marks();
-        let moved = if moved { "Compared again: the base or the tip moved." } else { "Compared again: nothing moved." };
+        let moved = match (moved, mode) {
+            (false, _) => "Compared again: nothing moved.",
+            (true, Mode::Branch) => "Compared again: the base or the tip moved.",
+            (true, Mode::Exact) => "Compared again: an endpoint moved.",
+        };
         let detached = self.taking.detached(&self.comparison, &self.files);
         let said = match detached {
             0 => moved.to_owned(),
@@ -200,7 +210,8 @@ impl Compare {
     /// HEAD could belong to when they could not be given to one, each none if
     /// its name is not text.
     fn reload_marks(&mut self) -> Vec<Option<String>> {
-        let store = self.store.as_ref().map_err(ToString::to_string);
+        let Some(store) = &self.store else { return Vec::new() };
+        let store = store.as_ref().map_err(ToString::to_string);
         match store.and_then(|s| s.load(&self.repo).map_err(|e| e.to_string())) {
             Ok(loaded) => {
                 self.progress = loaded.progress;
@@ -218,8 +229,8 @@ impl Compare {
 
     fn review(&mut self) {
         let Some(file) = self.files.files.get(self.cursor) else { return };
-        match self
-            .store
+        let Some(store) = &self.store else { return };
+        match store
             .as_ref()
             .map_err(ToString::to_string)
             .and_then(|s| s.review(&self.repo, &self.progress, &self.comparison, file).map_err(|e| e.to_string()))
@@ -234,8 +245,8 @@ impl Compare {
     }
 
     fn clear_marks(&mut self) {
-        match self
-            .store
+        let Some(store) = &self.store else { return };
+        match store
             .as_ref()
             .map_err(ToString::to_string)
             .and_then(|s| s.clear(&self.repo, &self.progress).map_err(|e| e.to_string()))
@@ -251,10 +262,8 @@ impl Compare {
 
     fn rows(&self) -> Vec<Row<'_>> {
         let mut rows: Vec<Row<'_>> = (0..self.files.files.len()).map(Row::File).collect();
-        if self.comparison.merged() {
-            rows.push(Row::Note("Nothing to review: the tip is already part of the base.".into()));
-        } else if rows.is_empty() {
-            rows.push(Row::Note("No file differs between the merge base and the tip.".into()));
+        if rows.is_empty() && self.files.unrepresented == 0 {
+            rows.push(Row::Note(self.comparison.empty_message()));
         }
         if self.files.unrepresented > 0 {
             rows.push(Row::Note(format!("{} more with names Milo cannot show.", self.files.unrepresented)));
@@ -272,6 +281,14 @@ impl Compare {
 
     fn draw_heading(&self, s: &mut Screen) {
         let room = s.w.saturating_sub(2);
+        if self.comparison.mode == Mode::Exact {
+            for (y, label, endpoint) in [(0, "Old", &self.comparison.base), (1, "New", &self.comparison.tip)] {
+                let text = format!("{label} {} · {}", short(&endpoint.hash), endpoint.name);
+                s.put_fit(1, y, room, &text, HEADING);
+            }
+            s.put_fit(1, 2, room, "Exact · r refresh · no marks or notes", FAINT);
+            return;
+        }
         let mut x = 1 + s.put_fit(1, 0, room, &self.repo.name, HEADING);
         let (tip, base) = (&self.comparison.tip.name, &self.comparison.base.name);
         if x + 2 < room {
@@ -284,7 +301,7 @@ impl Compare {
             let pins = format!(
                 "tip {} · merge base {} · base {}",
                 short(&self.comparison.tip.hash),
-                short(&self.comparison.merge_base),
+                short(self.comparison.revision(Side::Old)),
                 short(&self.comparison.base.hash)
             );
             s.put_fit(1, 1, room, &pins, FAINT);
@@ -320,6 +337,9 @@ impl Compare {
             None if self.files.files.is_empty() => {
                 help::draw_hint(s, "", &["r compare again", "q quit"], "? help");
             }
+            None if self.comparison.mode == Mode::Exact => {
+                help::draw_hint(s, "Enter first change", &["q quit"], "? help");
+            }
             None => {
                 let next = if s.w >= 48 { "n next unread" } else { "n next" };
                 help::draw_hint(s, "Enter first change", &["m mark", next], "? help");
@@ -349,12 +369,14 @@ impl Compare {
             Row::File(i) => {
                 let file = &self.files.files[*i];
                 s.put(1, y, 1, letter(file.kind), ui::kind_colour(file.kind));
-                let mark = self.progress.mark(file);
-                let x = if s.w >= 48 {
+                let x = if self.comparison.mode == Mode::Exact {
+                    3
+                } else if s.w >= 48 {
+                    let mark = self.progress.mark(file);
                     s.put_fit(3, y, 13, mark.label(), Style::PLAIN);
                     17
                 } else {
-                    let symbol = match mark {
+                    let symbol = match self.progress.mark(file) {
                         Mark::Unread => ".",
                         Mark::Reviewed => "*",
                         Mark::ChangedAgain => "!",
@@ -407,6 +429,14 @@ impl Compare {
         let y = s.h - 1;
         let total = self.files.files.len();
         let place = match reading.first {
+            Ok(place) if self.comparison.mode == Mode::Exact => {
+                let label = self.comparison.describe(place);
+                let file = &self.files.files[reading.at];
+                match file.from.as_deref().filter(|_| place.side == Side::Old) {
+                    Some(from) => format!("first: {label} · {from}"),
+                    None => format!("first: {label}"),
+                }
+            }
             Ok(place) => format!("first change {}", self.comparison.describe(place)),
             Err(why) => why.to_string(),
         };
@@ -415,15 +445,26 @@ impl Compare {
             help::draw_hint(s, "↑↓ line", &["v range", "n N changes", "Esc back"], "Enter write");
             return;
         }
-        let files = if total > 1 { " · [ ] other files" } else { "" };
-        let text = format!("{} of {total} · {place}{files}", reading.at + 1);
+        let at = reading.at + 1;
+        let text = if self.comparison.mode == Mode::Exact {
+            format!("{at}/{total} · {place}")
+        } else {
+            let files = if total > 1 { " · [ ] other files" } else { "" };
+            format!("{at} of {total} · {place}{files}")
+        };
         let notes = match count {
             0 => "i note".to_owned(),
             1 => "i note · p 1 note".to_owned(),
             count => format!("i note · p {count} notes"),
         };
         let room = s.w.saturating_sub(2);
-        let used = if notes.chars().count() + 41 <= room { s.put_right(room, y, &notes, Style::PLAIN) } else { 0 };
+        let used = if self.comparison.mode == Mode::Branch && notes.chars().count() + 41 <= room {
+            s.put_right(room, y, &notes, Style::PLAIN)
+        } else if self.comparison.mode == Mode::Exact && total > 1 && str_width(&text) + "[ ] files".len() + 2 <= room {
+            s.put_right(room, y, "[ ] files", Style::PLAIN)
+        } else {
+            0
+        };
         s.put_fit(1, y, room.saturating_sub(used + usize::from(used > 0)), &text, Style::PLAIN);
         s.wash(0, y, s.w, Wash::Bar);
     }
@@ -460,6 +501,10 @@ impl Compare {
             }
             Key::Char('r') => {
                 self.compare_again();
+                After::Stay
+            }
+            Key::Char('m' | 'n' | 'C') if self.comparison.mode == Mode::Exact => {
+                self.said = Some("Review marks are only in branch review.".into());
                 After::Stay
             }
             Key::Char('m') if files > 0 => {
@@ -507,6 +552,17 @@ impl Compare {
 
     fn begin_note(&mut self, key: Key) -> Option<After> {
         if self.reading.as_ref().is_some_and(|reading| reading.reader.editing()) {
+            return None;
+        }
+        if self.comparison.mode == Mode::Exact {
+            if matches!(key, Key::Char('i' | 'p')) {
+                let message = "Notes are only in branch review.";
+                match &mut self.reading {
+                    Some(reading) => reading.reader.tell(message),
+                    None => self.said = Some(message.into()),
+                }
+                return Some(After::Stay);
+            }
             return None;
         }
         let mut reading = noting(&self.comparison, &self.files, &mut self.reading);
@@ -572,15 +628,33 @@ impl Pane for Compare {
         }
         if let Some(reading) = &self.reading {
             let mut page = reading.reader.help();
-            page.lead([
-                heading("Branch review"),
+            let mut lead = vec![
+                heading(if self.comparison.mode == Mode::Exact { "Exact comparison" } else { "Branch review" }),
                 key("[ ]  ", "prev/next file"),
-                key("i    ", "note on lines"),
-                key("p    ", "the notes"),
-                key("q    ", "back to the files"),
-                HelpRow::new(),
-            ]);
+            ];
+            if self.comparison.mode == Mode::Branch {
+                lead.extend([key("i    ", "note on lines"), key("p    ", "the notes")]);
+            }
+            lead.extend([key("q    ", "back to the files"), HelpRow::new()]);
+            page.lead(lead);
             return page;
+        }
+        if self.comparison.mode == Mode::Exact {
+            return Page::new(vec![
+                heading("Exact comparison"),
+                key("↑↓   ", "move (k j)"),
+                key("Enter", "first change"),
+                key("r    ", "resolve refs again"),
+                key("q Esc", "quit"),
+                HelpRow::new(),
+                note("Old and new commits"),
+                note("stay pinned until r."),
+                note("Uncommitted work is"),
+                note("listed apart."),
+                HelpRow::new(),
+                note("No review marks or"),
+                note("notes in this mode."),
+            ]);
         }
         Page::new(vec![
             heading("Branch review"),

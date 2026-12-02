@@ -67,7 +67,7 @@ fn renamed() -> Fixture {
 #[test]
 fn a_removed_line_is_the_merge_bases_and_an_added_line_the_tips_each_with_its_own_text() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     note_lines(&mut pane, "line 80", "line 80 on the branch", "was this meant?");
     let anchor = &pane.taking().anchors()[0];
     let [old, new] = anchor.spans.as_slice() else { panic!("{anchor:?}") };
@@ -94,7 +94,7 @@ fn a_removed_line_is_the_merge_bases_and_an_added_line_the_tips_each_with_its_ow
 #[test]
 fn a_line_after_a_deletion_is_numbered_by_the_side_it_is_read_on() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("trim.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("trim.txt")).unwrap();
     // The deleted lines 40-42 are removed; the tip's line 40 is the old line 43.
     note_lines(&mut pane, "line 42", "line 42", "deleted");
     note_lines(&mut pane, "line 43", "line 43", "kept, moved up");
@@ -110,7 +110,7 @@ fn a_line_after_a_deletion_is_numbered_by_the_side_it_is_read_on() {
 #[test]
 fn a_renamed_file_is_named_by_its_old_path_on_the_old_side_only() {
     let f = renamed();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("src/new_name.rs")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("src/new_name.rs")).unwrap();
     note_lines(&mut pane, "fn old_three() {}", "fn new_three() {}", "renamed and changed");
     let anchor = &pane.taking().anchors()[0];
     assert_eq!(anchor.file.from.as_deref(), Some("src/old_name.rs"));
@@ -125,7 +125,7 @@ fn a_renamed_file_is_named_by_its_old_path_on_the_old_side_only() {
 #[test]
 fn a_moved_branch_leaves_the_note_on_the_commits_it_was_written_against() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     note(&mut pane, "check this");
     let before = pane.taking().anchors()[0].clone();
     let before_text = pane.taking().text().unwrap();
@@ -153,7 +153,7 @@ fn a_moved_branch_leaves_the_note_on_the_commits_it_was_written_against() {
 #[test]
 fn a_file_that_leaves_the_comparison_keeps_its_note_and_marks_nothing() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("added.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("added.txt")).unwrap();
     note(&mut pane, "why a new file");
     pane.key(Key::Char('q'));
     f.git(&["rm", "-q", "added.txt"]);
@@ -167,7 +167,7 @@ fn a_file_that_leaves_the_comparison_keeps_its_note_and_marks_nothing() {
 #[test]
 fn a_noted_line_is_marked_while_the_comparison_holds_and_the_note_copies_whole() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     note(&mut pane, "marked");
     let rows = screen(&mut pane, 80, 20);
     assert!(rows[1..].iter().any(|row| row.starts_with('•')), "{rows:#?}");
@@ -182,7 +182,7 @@ fn a_noted_line_is_marked_while_the_comparison_holds_and_the_note_copies_whole()
 #[test]
 fn typing_a_search_is_not_taken_for_note_keys() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     screen(&mut pane, 80, 20);
     pane.key(Key::Char('/'));
     assert!(pane.editing());
@@ -195,7 +195,7 @@ fn typing_a_search_is_not_taken_for_note_keys() {
 #[test]
 fn closing_with_notes_that_were_never_copied_asks_first() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     note(&mut pane, "keep");
     assert_eq!(pane.key(Key::Char('q')), After::Stay);
     assert_eq!(pane.key(Key::Char('q')), After::Stay);
@@ -209,12 +209,12 @@ fn closing_with_notes_that_were_never_copied_asks_first() {
 #[test]
 fn a_file_with_no_lines_to_note_says_so_and_a_narrow_terminal_still_shows_the_keys() {
     let f = diverged();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("logo.bin")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("logo.bin")).unwrap();
     screen(&mut pane, 80, 12);
     pane.key(Key::Char('i'));
     let rows = screen(&mut pane, 80, 12);
     assert!(rows.iter().any(|row| row.contains("No lines to note here")), "{rows:#?}");
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     let narrow = screen(&mut pane, 44, 10);
     assert!(narrow[9].contains("first change"), "the place keeps its room before the note keys: {narrow:#?}");
     let wide = screen(&mut pane, 80, 10);
@@ -231,7 +231,7 @@ fn a_file_with_no_lines_to_note_says_so_and_a_narrow_terminal_still_shows_the_ke
 fn notes_change_nothing_in_the_checkout() {
     let f = diverged();
     let index = std::fs::read(f.root.join(".git/index")).unwrap();
-    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Mode::Branch, Some("deep.txt")).unwrap();
     note(&mut pane, "read only");
     pane.key(Key::Char('p'));
     pane.key(Key::Char('y'));

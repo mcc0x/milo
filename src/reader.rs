@@ -194,7 +194,7 @@ enum Source {
         hash: String,
         time: i64,
         /// The commit the changes are counted from when it is not the commit's
-        /// first parent: the merge base of a branch comparison.
+        /// first parent: the old endpoint of a comparison.
         since: Option<String>,
     },
     /// The working file as it was when read, marked with a handed-over patch's edits.
@@ -861,10 +861,7 @@ impl Pane for Reader {
             Source::Working(_) => {}
             Source::Committed { since: None, .. } => rows.insert(1, note("As of a commit")),
             Source::Committed { since: Some(_), .. } => {
-                rows.splice(
-                    1..1,
-                    [note("At a branch tip, with"), note("changes since its"), note("merge base marked")],
-                );
+                rows.splice(1..1, [note("Compared at two"), note("commits, with their"), note("changes marked")]);
             }
             Source::Handed(handed) => {
                 let files = (handed.total > 1).then(|| key("[ ]  ", "prev/next file"));

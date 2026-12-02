@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::*;
-use crate::compare::{CHECKOUT, Compare};
+use crate::compare::{CHECKOUT, Compare, Mode};
 use crate::fixture::Fixture;
 use crate::keys::Key;
 use crate::pane::Pane as _;
@@ -23,7 +23,7 @@ fn history() -> Fixture {
 
 fn store(dir: &Path, state: &Path, base: &str, tip: &str) -> (Store, Comparison, Vec<ComparedFile>) {
     let repo = Repo::open(dir).unwrap();
-    let comparison = Comparison::pin(&repo, base, tip).unwrap();
+    let comparison = Comparison::pin(&repo, base, tip, Mode::Branch).unwrap();
     let files = comparison.files(&repo).unwrap().files;
     (Store::new(Some(state), &repo, &comparison).unwrap(), comparison, files)
 }
@@ -65,7 +65,7 @@ fn frame(pane: &mut Compare, width: usize) -> String {
 fn next_unread_and_clear_work_across_refresh_and_restart() {
     let f = history();
     let state = f.root.with_file_name("state");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(!state.exists(), "opening must not write state");
     for key in [Key::Enter, Key::Char('q'), Key::Char('m'), Key::Char('n')] {
         pane.key(key);
@@ -88,7 +88,7 @@ fn next_unread_and_clear_work_across_refresh_and_restart() {
     assert!(after.lines().any(|row| row.split_whitespace().take(4).eq(["M", "Changed", "again", "a"])), "{after}");
     assert!(after.lines().any(|row| row.split_whitespace().take(3).eq(["M", "Reviewed", "b"])), "{after}");
     drop(pane);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let reopened = frame(&mut pane, 80);
     assert!(reopened.contains("differs from saved review"), "{reopened}");
     assert!(reopened.contains("Changed again") && reopened.contains("Reviewed"), "{reopened}");
@@ -112,7 +112,7 @@ fn next_unread_and_clear_work_across_refresh_and_restart() {
     let rows = screen.text();
     assert_eq!(rows.iter().filter(|row| row.split_whitespace().nth(1) == Some("Unread")).count(), 3, "{rows:?}");
     assert_eq!(rows[14].trim(), "Cleared review marks for this comparison.");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert_eq!(frame(&mut pane, 80).lines().filter(|row| row.contains("Unread")).count(), 3);
     assert_eq!(fs::read(f.root.join(".git/index")).unwrap(), index);
 }
@@ -127,7 +127,7 @@ fn refreshing_a_review_queue_preserves_detached_notes_without_marking_new_lines(
     f.write("b", "other file\n");
     f.commit("topic");
     let state = f.root.with_file_name("state");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let original_tip = pane.comparison.tip.hash.clone();
     let mut screen = Screen::sized(96, 18);
     pane.key(Key::Char('m'));
@@ -180,7 +180,7 @@ fn refreshing_a_review_queue_preserves_detached_notes_without_marking_new_lines(
     crate::picture::append_base64(original_note.as_bytes(), &mut expected);
     assert!(bytes.windows(expected.len()).any(|part| part == expected));
 
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert_eq!(pane.taking().count(), 0);
     let text = frame(&mut pane, 44);
     assert!(text.lines().any(|row| row.split_whitespace().take(3).eq(["A", "!", "a"])), "{text}");
@@ -228,7 +228,7 @@ fn reanchoring_to_a_new_merge_base_rechecks_only_the_changed_pairs() {
     f.commit("new base");
     let (_, changed_base, unchanged_files) = store(&f.root, &state, "main", "topic");
     assert_ne!(changed_base.base.hash, original.base.hash);
-    assert_eq!(changed_base.merge_base, original.merge_base);
+    assert_eq!(changed_base.old, original.old);
     for path in ["a", "b", "renamed"] {
         assert_eq!(saved.progress().mark(file(&unchanged_files, path)), Mark::Reviewed);
     }
@@ -239,7 +239,7 @@ fn reanchoring_to_a_new_merge_base_rechecks_only_the_changed_pairs() {
     f.commit("rebuilt topic");
     let (reopened, comparison, fresh) = store(&f.root, &state, "main", CHECKOUT);
     let state = reopened.progress();
-    assert_ne!(comparison.merge_base, original.merge_base);
+    assert_ne!(comparison.old, original.old);
     assert!(state.different_pins(&comparison));
     assert_eq!(state.mark(file(&fresh, "a")), Mark::ChangedAgain);
     assert_eq!(state.mark(file(&fresh, "b")), Mark::Reviewed);
@@ -274,14 +274,14 @@ fn row_says(text: &str, mark: &str, path: &str) -> bool {
 fn each_branch_checked_out_in_turn_keeps_its_own_marks() {
     let f = two_topics();
     let state = f.root.with_file_name("state");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     pane.key(Key::Char('m'));
     pane.key(Key::Down);
     pane.key(Key::Char('m'));
     drop(pane);
 
     f.git(&["checkout", "-q", "topic-b"]);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Unread", "a") && !text.contains("Changed again"), "{text}");
     assert!(!text.contains("differs from saved review"), "{text}");
@@ -295,19 +295,19 @@ fn each_branch_checked_out_in_turn_keeps_its_own_marks() {
     assert!(row_says(&text, "Reviewed", "a") && row_says(&text, "Reviewed", "b"), "{text}");
     drop(pane);
 
-    let mut pane = Compare::open_in_state(&f.root, "main", "topic-b", None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-b", None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
-    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && row_says(&text, "Reviewed", "b"), "{text}");
 
     f.write("a", "a changed again on topic a\n");
     f.commit("follow-up");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Changed again", "a") && row_says(&text, "Reviewed", "b"), "{text}");
     f.git(&["checkout", "-q", "topic-b"]);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
 }
 
@@ -349,7 +349,7 @@ fn earlier_review_in(worktree: &str, base: &str, tip: &str, comparison: &Compari
         reference(&comparison.tip),
         comparison.base.hash,
         comparison.tip.hash,
-        comparison.merge_base
+        comparison.old
     )
 }
 
@@ -377,7 +377,7 @@ fn earlier_marks_move_to_the_review_that_owns_them_and_others_are_kept() {
     fs::create_dir_all(marks.parent().unwrap()).unwrap();
     fs::write(&marks, &text).unwrap();
 
-    let mut pane = Compare::open_in_state(&f.root, "main", "topic-b", None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-b", None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
     assert!(!marks.exists());
     assert_eq!(fs::read_to_string(marks.with_file_name("marks.moved")).unwrap(), text);
@@ -385,7 +385,7 @@ fn earlier_marks_move_to_the_review_that_owns_them_and_others_are_kept() {
     assert!(!waiting(&state, &f.root).exists());
     let gone = state.join("branch-review").join(waiting_name(&hex(b"/gone")));
     assert!(fs::read_to_string(&gone).unwrap().contains(&hex(b"/gone")));
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && row_says(&text, "Unread", "b"), "{text}");
 }
@@ -410,12 +410,13 @@ fn earlier_head_marks_cleared_under_another_name_stay_cleared() {
         earlier_mark(file(&files, "b")),
     );
     fs::write(&marks, &text).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "refs/heads/main", "topic-a", None, Some(&state)).unwrap();
+    let mut pane =
+        Compare::open_in_state(&f.root, "refs/heads/main", "topic-a", None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
     pane.key(Key::Char('C'));
     pane.key(Key::Char('y'));
     assert!(frame(&mut pane, 80).contains("Cleared review marks"));
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Unread", "a") && row_says(&text, "Unread", "b"), "{text}");
 }
@@ -492,7 +493,7 @@ fn a_waiting_file_of_another_checkout_is_neither_merged_into_nor_blamed() {
         earlier_mark(file(&files, "a"))
     );
     fs::write(&marks, &shared).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(frame(&mut pane, 80).contains("Can't load review marks"));
     assert_eq!(fs::read_to_string(&path).unwrap(), foreign);
     assert_eq!(fs::read_to_string(&marks).unwrap(), shared);
@@ -514,7 +515,7 @@ fn earlier_marks_that_cannot_stop_waiting_block_the_checkout_until_they_can() {
     );
     fs::write(&path, &text).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state), Mode::Branch).unwrap();
     let shown = frame(&mut pane, 80);
     assert!(shown.contains("Can't load review marks") && row_says(&shown, "Unread", "a"), "{shown}");
     pane.key(Key::Char('m'));
@@ -524,12 +525,12 @@ fn earlier_marks_that_cannot_stop_waiting_block_the_checkout_until_they_can() {
     let (named, _, _) = store(&f.root, &state, "main", "topic-a");
     assert!(named.cleared(&named.progress_on_disk()).is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", "topic-a", None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
     assert!(!path.exists());
     pane.key(Key::Char('C'));
     pane.key(Key::Char('y'));
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Unread", "a"));
 }
 
@@ -575,8 +576,8 @@ fn a_branch_name_that_is_not_text_is_reviewed_by_its_commit() {
         .status();
     assert!(head.unwrap().success());
     let repo = Repo::open(&f.root).unwrap();
-    let comparison = Comparison::pin(&repo, "main", CHECKOUT).unwrap();
-    let topic = Comparison::pin(&repo, "main", "topic-a").unwrap();
+    let comparison = Comparison::pin(&repo, "main", CHECKOUT, Mode::Branch).unwrap();
+    let topic = Comparison::pin(&repo, "main", "topic-a", Mode::Branch).unwrap();
     assert_eq!((comparison.tip.reference, comparison.tip.hash), (None, topic.tip.hash));
 }
 
@@ -596,12 +597,13 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     );
     fs::write(&marks, &earlier).unwrap();
 
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 100);
     assert!(text.contains("Earlier HEAD marks could belong to topic-a or topic-a-copy"), "{text}");
     assert!(row_says(&text, "Unread", "a") && row_says(&text, "Unread", "b"), "{text}");
     f.git(&["branch", "other-base", "main"]);
-    let mut unrelated = Compare::open_in_state(&f.root, "other-base", CHECKOUT, None, Some(&state)).unwrap();
+    let mut unrelated =
+        Compare::open_in_state(&f.root, "other-base", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(!frame(&mut unrelated, 100).contains("Earlier HEAD marks"));
     pane.key(Key::Char('m'));
     pane.key(Key::Char('C'));
@@ -615,7 +617,7 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     f.write("a", "a changed again on topic a\n");
     f.commit("follow-up");
     f.git(&["branch", "-D", "topic-a-copy"]);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 100);
     assert!(!text.contains("Earlier HEAD marks"), "{text}");
     assert!(row_says(&text, "Changed again", "a") && row_says(&text, "Reviewed", "b"), "{text}");
@@ -638,9 +640,9 @@ fn earlier_head_marks_no_branch_holds_belong_to_their_commit() {
     f.git(&["checkout", "-q", "--detach"]);
     f.git(&["branch", "-D", "topic-a"]);
     f.git(&["checkout", "-q", "topic-b"]);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Unread", "a"));
-    let mut pane = Compare::open_in_state(&f.root, "main", &on_a.tip.hash, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", &on_a.tip.hash, None, Some(&state), Mode::Branch).unwrap();
     assert!(row_says(&frame(&mut pane, 80), "Reviewed", "a"));
 }
 
@@ -666,7 +668,7 @@ fn earlier_head_marks_only_a_branch_without_a_text_name_holds_belong_to_its_comm
         .status();
     assert!(head.unwrap().success());
     f.git(&["branch", "-D", "topic-a"]);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && !text.contains("Earlier HEAD marks"), "{text}");
     assert!(!waiting(&state, &f.root).exists());
@@ -688,14 +690,14 @@ fn earlier_head_marks_a_named_and_an_unnamed_branch_could_own_are_set_aside_with
     fs::write(&marks, &earlier).unwrap();
     pack_unnamed_branch(&f, Some("topic-a"));
 
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 100);
     assert!(text.contains("Earlier HEAD marks could belong to more than one branch, so they are not shown."), "{text}");
     assert!(!text.contains("1 branches") && row_says(&text, "Unread", "a"), "{text}");
     assert!(waiting(&state, &f.root).exists());
 
     pack_unnamed_branch(&f, None);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 100);
     assert!(!text.contains("Earlier HEAD marks") && row_says(&text, "Reviewed", "a"), "{text}");
     assert!(!waiting(&state, &f.root).exists());
@@ -709,7 +711,7 @@ fn invalid_earlier_marks_are_refused_and_left_alone() {
     fs::create_dir_all(marks.parent().unwrap()).unwrap();
     let broken = "milo branch reviews 1\nreview 2f zz\n";
     fs::write(&marks, broken).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(text.contains("Can't load review marks: invalid review marks"), "{text}");
     pane.key(Key::Char('m'));
@@ -828,7 +830,7 @@ fn earlier_marks_for_other_names_of_the_checkout_are_kept_for_the_same_names() {
     let reviews = [("main", "@", "a"), ("main", "HEAD~1", "a"), ("HEAD~1", CHECKOUT, "b"), ("HEAD~2", CHECKOUT, "a")];
     for (base, tip, path) in reviews {
         let repo = Repo::open(&f.root).unwrap();
-        let comparison = Comparison::pin(&repo, base, tip).unwrap();
+        let comparison = Comparison::pin(&repo, base, tip, Mode::Branch).unwrap();
         let files = comparison.files(&repo).unwrap().files;
         text.push_str(&earlier_review(&f.root, base, tip, &comparison));
         text.push_str(&earlier_mark(file(&files, path)));
@@ -856,7 +858,7 @@ fn reflog_and_upstream_walks_from_head_resolve_as_git_does() {
     f.git(&["branch", "-q", "--set-upstream-to=topic-b"]);
     let repo = Repo::open(&f.root).unwrap();
     for name in ["HEAD@{1}", "HEAD@{u}", "@{u}", "HEAD~1", "@^"] {
-        let comparison = Comparison::pin(&repo, "main", name).unwrap();
+        let comparison = Comparison::pin(&repo, "main", name, Mode::Branch).unwrap();
         let git = std::process::Command::new("git")
             .arg("-C")
             .arg(&f.root)
@@ -865,9 +867,9 @@ fn reflog_and_upstream_walks_from_head_resolve_as_git_does() {
             .unwrap();
         assert_eq!(comparison.tip.hash, String::from_utf8(git.stdout).unwrap().trim(), "{name}");
     }
-    let walked = Comparison::pin(&repo, "main", "HEAD~1").unwrap();
+    let walked = Comparison::pin(&repo, "main", "HEAD~1", Mode::Branch).unwrap();
     assert_eq!(walked.tip.reference.as_deref(), Some("refs/heads/topic-a"));
-    assert_eq!(Comparison::pin(&repo, "main", "HEAD@{1}").unwrap().tip.reference, None);
+    assert_eq!(Comparison::pin(&repo, "main", "HEAD@{1}", Mode::Branch).unwrap().tip.reference, None);
 }
 
 #[test]
@@ -888,7 +890,7 @@ fn a_review_loads_when_set_aside_marks_cannot_reach_their_owner() {
         earlier_mark(file(&files_a, "a"))
     );
     fs::write(&marks, &text).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let text = frame(&mut pane, 80);
     assert!(row_says(&text, "Reviewed", "a") && !text.contains("Can't load"), "{text}");
     assert_eq!(on_b.progress(), progress);
@@ -899,7 +901,7 @@ fn a_review_loads_when_set_aside_marks_cannot_reach_their_owner() {
 fn a_review_that_cannot_load_after_a_switch_shows_no_marks_of_the_last() {
     let f = two_topics();
     let state = f.root.with_file_name("state");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     pane.key(Key::Char('m'));
     f.git(&["checkout", "-q", "topic-b"]);
     let (on_b, _, _) = store(&f.root, &state, "main", CHECKOUT);
@@ -978,7 +980,7 @@ fn a_review_that_cannot_take_its_waiting_marks_cannot_be_changed() {
 fn marks_that_arrive_to_wait_while_a_pane_is_open_refuse_its_changes() {
     let f = two_topics();
     let state = f.root.with_file_name("state");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     pane.key(Key::Char('m'));
     let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
     let marks = state.join("branch-review").join("marks");
@@ -1006,7 +1008,7 @@ fn waiting_marks_replaced_while_they_settle_are_settled_as_they_are_now() {
     fs::create_dir_all(marks.parent().unwrap()).unwrap();
     let review = earlier_review(&f.root, "main", CHECKOUT, &on_a);
     fs::write(&marks, format!("milo branch reviews 1\n{review}{}", earlier_mark(file(&files, "a")))).unwrap();
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     pane.key(Key::Char('m'));
     assert!(waiting(&state, &f.root).exists());
 
@@ -1022,7 +1024,7 @@ fn waiting_marks_replaced_while_they_settle_are_settled_as_they_are_now() {
     assert!(!waiting(&state, &f.root).exists());
     pane.key(Key::Char('C'));
     pane.key(Key::Char('y'));
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     let shown = frame(&mut pane, 80);
     assert!(row_says(&shown, "Unread", "a") && row_says(&shown, "Unread", "b"), "{shown}");
 }
@@ -1053,14 +1055,14 @@ fn snapshot_identity_includes_the_mode_and_both_paths() {
 fn failed_comparison_keeps_the_pinned_files_and_their_marks() {
     let f = history();
     let state = f.root.with_file_name("state");
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     pane.key(Key::Char('m'));
     f.git(&["branch", "-m", "main", "renamed-base"]);
     pane.key(Key::Char('r'));
     let text = frame(&mut pane, 90);
     assert!(text.contains("Kept the last comparison") && text.contains("Reviewed"), "{text}");
     f.git(&["branch", "-m", "renamed-base", "main"]);
-    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state), Mode::Branch).unwrap();
     assert!(frame(&mut pane, 90).contains("Reviewed"));
 }
 
