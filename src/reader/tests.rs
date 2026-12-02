@@ -2453,3 +2453,14 @@ fn clipped_source_lines_show_a_cue_until_their_last_column_is_reached() {
         assert!(drawn(&mut reader, 400, 8).iter().all(|row| !row.ends_with('›')), "{name} no overflow");
     }
 }
+
+#[test]
+fn the_overflow_cue_goes_when_a_wide_character_pan_shows_the_last_column() {
+    let f = Fixture::folder();
+    f.write("page.txt", "ab界cdef\n");
+    let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
+    assert!(drawn(&mut reader, 10, 3)[1].ends_with('›'));
+    reader.key(Key::Right);
+    let rows = drawn(&mut reader, 10, 3);
+    assert!(rows[1].ends_with("cdef"), "{rows:?}");
+}

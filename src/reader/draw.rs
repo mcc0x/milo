@@ -342,7 +342,7 @@ impl Reader {
                             }
                             let shown = &text.lines[line];
                             let left = painter.draw_line(s, i + 1, shown, state);
-                            if width > 0 && shown.display_width() > pan + width {
+                            if width > 0 && shown.display_width() > pan.max(left) + width {
                                 // The scroll thumb, drawn after the rows, takes the cell where both apply.
                                 s.put(s.w - 1, i + 1, 1, "›", FAINT);
                             }
