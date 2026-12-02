@@ -392,6 +392,8 @@ fn the_dirty_list_keeps_checkout_classifications_and_reloads_a_changed_index() {
     pane.key(Key::Char('r'));
     let after = screen(&mut pane, 100, 30).join("\n");
     assert!(after.contains("Compared again: nothing moved."), "{after}");
+    assert!(after.contains("D move.txt") && after.contains("A moved-locally.txt"), "{after}");
+    assert!(!after.contains("R moved-locally.txt"), "{after}");
     let out = print(&f.root, "main", "feature").unwrap();
     assert!(out.contains("D  move.txt") && out.contains("A  moved-locally.txt"), "{out}");
     assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
