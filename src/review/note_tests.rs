@@ -133,17 +133,22 @@ fn preview_shows_the_same_single_and_batch_text_as_copy_without_moving_the_choic
     drawn(&mut review, 80, 18);
     keys(&mut review, &[Key::Char('i'), Key::Char('v'), Key::Down, Key::Enter]);
     assert_eq!(review.paste(Some("Keep this.\n\n最後の行。")), After::Stay);
-    keys(&mut review, &[Key::Enter, Key::Char(']')]);
+    review.key(Key::Enter);
+    let now = std::fs::read_to_string(f.root.join("app.txt")).unwrap();
+    f.write("app.txt", &now.replace("line 4, by the agent", "line 4, rewritten"));
+    keys(&mut review, &[Key::Char('r'), Key::Char(']')]);
     note(&mut review, "Second note.");
     review.key(Key::Char('p'));
 
     let expected = "Review notes (2)\n\n1. app.txt, line 4, removed line 4 (old numbering):\n\
+                    Historical location: no match on the last read.\n\
                     > 4 - line 4\n> 4 + line 4, by the agent\nKeep this.\n\n最後の行。\n\n\
                     2. new.txt, line 1:\n> 1 + made by the agent\nSecond note.\n";
     let mut previews = Vec::new();
     for payload in [
         expected.to_owned(),
         "Review note\n\napp.txt, line 4, removed line 4 (old numbering):\n\
+         Historical location: no match on the last read.\n\
          > 4 - line 4\n> 4 + line 4, by the agent\nKeep this.\n\n最後の行。\n"
             .to_owned(),
     ] {
@@ -252,14 +257,31 @@ fn a_note_keeps_the_lines_it_was_written_about_when_the_file_moves_on() {
     // A person adds a line above. The patch still fits, one line further down.
     let now = std::fs::read_to_string(f.root.join("app.txt")).unwrap();
     f.write("app.txt", &format!("a new first line\n{now}"));
-    review.key(Key::Char('r'));
+    review.key(Key::Char('p'));
+    assert!(!drawn(&mut review, 70, 16).iter().any(|row| row.contains("Historical")));
+    assert_eq!(copied(&mut review), None);
+    keys(&mut review, &[Key::Esc, Key::Char('r')]);
     let rows = drawn(&mut review, 70, 16);
     assert!(rows.iter().any(|row| row == "  5 + line 4, by the agent"), "{rows:?}");
     assert!(!rows.iter().any(|row| row.starts_with('•')), "{rows:?}");
     review.key(Key::Char('p'));
-    let said = "Review note\n\napp.txt, line 4:\n> 4 + line 4, by the agent\nSay why.\n";
+    let rows = drawn(&mut review, 28, 8);
+    assert!(rows[2].starts_with("  1. Historical") && rows[2].ends_with("to copy"), "{rows:?}");
+    let said = "Review note\n\napp.txt, line 4:\nHistorical location: no match on the last read.\n\
+                > 4 + line 4, by the agent\nSay why.\n";
+    assert_eq!(copied(&mut review), None);
     review.key(Key::Char('y'));
     assert_eq!(copied(&mut review).as_deref(), Some(said));
+
+    // Reopening the file can clear the label without changing whether the note was copied.
+    f.write("app.txt", &now);
+    keys(&mut review, &[Key::Esc, Key::Char(']'), Key::Char('[')]);
+    assert_eq!(drawn(&mut review, 70, 16)[5], "• 4 + line 4, by the agent");
+    review.key(Key::Char('p'));
+    let rows = drawn(&mut review, 70, 16);
+    assert_eq!(rows[0], " Notes · 0 to copy · 1 copied");
+    assert!(!rows.iter().any(|row| row.contains("Historical")));
+    assert_eq!(copied(&mut review), None);
 }
 
 #[test]

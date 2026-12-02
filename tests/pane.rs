@@ -2932,7 +2932,9 @@ fn a_review_note_takes_keys_as_text_and_leaves_only_as_a_clipboard_request() {
     fs::write(&patch, "--- a/app.txt\n+++ b/app.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+two, by the agent\n three\n")
         .unwrap();
 
-    let mut tty = Terminal::run(project.standalone().arg("review").arg(&patch).args(["--from", "the agent"]));
+    let mut tty = Terminal::run(
+        project.standalone().env("MILO_TELEMETRY", "0").arg("review").arg(&patch).args(["--from", "the agent"]),
+    );
     tty.shows("patch from the agent");
     tty.master.write_all(b"i").unwrap();
     tty.shows("Enter write");
@@ -2945,19 +2947,37 @@ fn a_review_note_takes_keys_as_text_and_leaves_only_as_a_clipboard_request() {
     tty.shows("Kept for review");
     assert!(!tty.output().contains("\x1b]52;"), "a note was copied before anyone asked");
 
+    let replacement = "one\ntwo, rewritten\nthree\n";
+    fs::write(root.join("app.txt"), replacement).unwrap();
+    tty.master.write_all(b"r").unwrap();
+    tty.shows("no longer holds the lines the patch left");
     tty.master.write_all(b"\x03").unwrap();
     tty.shows("1 note was not copied. y close anyway");
     tty.master.write_all(b"p").unwrap();
     tty.shows("Notes · 1 to copy · 0 copied");
+    tty.shows("Historical · app.txt, removed line 2 (old numbering)");
+    tty.master.write_all(b"v").unwrap();
+    tty.shows("Historical location: no match on the last read.");
+    tty.shows("> 2 - two");
+    tty.shows("words");
+    tty.master.write_all(b"y").unwrap();
+    tty.master.write_all(b"\x03").unwrap();
+    tty.hides("Feedback preview");
+    tty.shows("Notes · 1 to copy · 0 copied");
+    assert!(!tty.output().contains("\x1b]52;"), "the preview copied the note");
     tty.master.write_all(b"y").unwrap();
     tty.shows("Notes · 0 to copy · 1 copied");
-    // "Review note\n\napp.txt, removed line 2 (old numbering):\n> 2 - two\nq? pasted\nwords\n", in base64.
-    let copy = "\x1b]52;c;UmV2aWV3IG5vdGUKCmFwcC50eHQsIHJlbW92ZWQgbGluZSAyIChvbGQgbnVtYmVyaW5nKToKPiAyIC0gdHdvCnE/IHBhc3RlZAp3b3Jkcwo=\x1b\\";
+    let copy = concat!(
+        "\x1b]52;c;",
+        "UmV2aWV3IG5vdGUKCmFwcC50eHQsIHJlbW92ZWQgbGluZSAyIChvbGQgbnVtYmVyaW5nKToKSGlzdG9yaWNhbCBsb2NhdGlvbjog",
+        "bm8gbWF0Y2ggb24gdGhlIGxhc3QgcmVhZC4KPiAyIC0gdHdvCnE/IHBhc3RlZAp3b3Jkcwo=",
+        "\x1b\\",
+    );
     assert!(tty.output().contains(copy), "{:?}", tty.output());
     tty.master.write_all(b"qq").unwrap();
     assert!(tty.wait_for_exit().success());
     assert!(tty.restored());
-    assert_eq!(fs::read_to_string(root.join("app.txt")).unwrap(), now);
+    assert_eq!(fs::read_to_string(root.join("app.txt")).unwrap(), replacement);
     assert!(!project.0.join("state").exists() && !project.0.join("config").exists());
 }
 
