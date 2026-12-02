@@ -186,6 +186,7 @@ impl Reader {
             }
         } else {
             self.find = None;
+            self.goto = None;
         }
         if let Some(anchor) = anchor {
             self.set_source_top(self.source_row(anchor));

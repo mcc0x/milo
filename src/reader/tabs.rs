@@ -1346,6 +1346,87 @@ mod tests {
         assert!(rows[7].contains("60   line 60") && rows[8].starts_with(" Line 900"), "{rows:?}");
     }
 
+    #[test]
+    fn go_to_line_uses_the_files_own_numbers_in_each_tab_and_writes_nothing() {
+        let f = Fixture::new();
+        let numbered =
+            |skip: u32| -> String { (1..=60).filter(|n| *n != skip).map(|n| format!("line {n}\n")).collect() };
+        f.write("long.txt", &numbered(0));
+        f.write("b.txt", "second\n");
+        f.commit("first");
+        let mut repo = crate::git::Repo::open(&f.root).unwrap();
+        repo.read();
+        let hash = repo.history(1).unwrap()[0].hash.clone();
+        let original = numbered(0);
+        f.write("long.txt", &numbered(5).replace("line 6\n", "six\n"));
+        let mut tabs = opened(&f, &["long.txt", "b.txt"]);
+        let before = fs::read_to_string(f.root.join("long.txt")).unwrap();
+
+        // The working file lost a line above, so its line 40 reads "line 41"; the number is the file's own.
+        tabs.key(Key::Char(':'));
+        assert!(tabs.editing());
+        assert!(drawn(&mut tabs, 40, 9)[8].starts_with(" Line: "));
+        typed(&mut tabs, "4x0");
+        tabs.key(Key::Enter);
+        let rows = drawn(&mut tabs, 40, 9);
+        assert!(!tabs.editing());
+        assert!(rows.iter().any(|row| row.trim_start().starts_with("40   line 41")), "{rows:?}");
+        assert_eq!(rows[8], " Line 40 · ? help");
+
+        // Zero is refused in place; Backspace and Esc leave the view alone.
+        tabs.key(Key::Char(':'));
+        typed(&mut tabs, "0");
+        tabs.key(Key::Enter);
+        assert!(tabs.editing());
+        assert!(drawn(&mut tabs, 40, 9)[8].contains("Lines start at 1"));
+        tabs.key(Key::Backspace);
+        tabs.key(Key::Esc);
+        assert!(!tabs.editing());
+        assert!(drawn(&mut tabs, 40, 9).iter().any(|row| row.trim_start().starts_with("40   line 41")));
+
+        // Past the end shows the end, as the command line does, and says so.
+        tabs.key(Key::Char(':'));
+        typed(&mut tabs, "900");
+        tabs.key(Key::Enter);
+        let rows = drawn(&mut tabs, 40, 9);
+        assert!(rows[7].contains("59   line 60") && rows[8].starts_with(" Past the end"), "{rows:?}");
+
+        // Another tab keeps its own prompt state; a commit's snapshot keeps its own numbers.
+        tabs.key(Key::Char(':'));
+        typed(&mut tabs, "12");
+        tabs.key(Key::Ctrl(b'n'));
+        assert!(!tabs.editing());
+        tabs.key(Key::Char('/'));
+        assert!(drawn(&mut tabs, 34, 12)[11].contains("Find:"));
+        tabs.key(Key::Esc);
+        assert!(tabs.open(&Request { file: f.root.join("long.txt"), commit: Some(hash), spot: None }, Instant::now()));
+        tabs.key(Key::Char(':'));
+        typed(&mut tabs, "6");
+        tabs.key(Key::Enter);
+        let rows = drawn(&mut tabs, 28, 9);
+        assert!(rows.iter().any(|row| row.trim_start().starts_with("6 + line 6")), "{rows:?}");
+        assert_eq!(rows[8], " Line 6 · ? help");
+
+        // Slash does not start a search inside the prompt; Find's own key does not open Go to line.
+        tabs.key(Key::Char(':'));
+        tabs.key(Key::Char('/'));
+        assert!(tabs.reader().find.is_none());
+        tabs.key(Key::Esc);
+        tabs.key(Key::Char('/'));
+        tabs.key(Key::Char(':'));
+        assert!(tabs.reader().goto.is_none());
+        assert_eq!(tabs.reader().find.as_ref().map(|_| ()), Some(()));
+        tabs.key(Key::Esc);
+
+        tabs.key(Key::Char(':'));
+        typed(&mut tabs, "123456");
+        assert!(drawn(&mut tabs, 25, 9)[8].contains("Line: 123456"));
+        tabs.key(Key::Esc);
+
+        assert_eq!(fs::read_to_string(f.root.join("long.txt")).unwrap(), before);
+        assert_ne!(before, original);
+    }
+
     #[cfg(unix)]
     #[test]
     fn working_tabs_keep_directory_aliases_distinct_and_follow_retargets_when_shown() {
