@@ -81,9 +81,9 @@ impl Typed {
     /// The review these names mean now, worked out from the references and
     /// commits saved with the marks. Where a side could belong to several
     /// branches, those branches. None if Git could not say.
-    fn owner(&self, repo: &Repo, pins: &Pins) -> Option<Result<Key, Vec<String>>> {
-        let base = owning_side(repo, &self.base, &pins[0], &pins[2])?;
-        let tip = owning_side(repo, &self.tip, &pins[1], &pins[3])?;
+    fn owner(&self, holders: &mut Holders<'_>, pins: &Pins) -> Option<Result<Key, Vec<String>>> {
+        let base = owning_side(holders, &self.base, &pins[0], &pins[2])?;
+        let tip = owning_side(holders, &self.tip, &pins[1], &pins[3])?;
         Some(match (base, tip) {
             (Ok(base), Ok(tip)) => Ok(Key { worktree: self.worktree.clone(), base, tip }),
             (base, tip) => Err(base.err().into_iter().chain(tip.err()).flatten().collect()),
@@ -95,7 +95,12 @@ impl Typed {
 /// that followed the checkout, such as `HEAD`, belongs to the one local branch
 /// that holds that commit, or to the commit when no branch does. Where several
 /// hold it, none is chosen.
-fn owning_side(repo: &Repo, name: &str, reference: &str, commit: &str) -> Option<Result<Identity, Vec<String>>> {
+fn owning_side(
+    holders: &mut Holders<'_>,
+    name: &str,
+    reference: &str,
+    commit: &str,
+) -> Option<Result<Identity, Vec<String>>> {
     let walk = &name[stem(name).len()..];
     if !names_checkout(name) {
         return Some(Ok(match reference {
@@ -103,12 +108,25 @@ fn owning_side(repo: &Repo, name: &str, reference: &str, commit: &str) -> Option
             reference => Identity::Reference(format!("{}{walk}", unhex(reference)?)),
         }));
     }
-    let mut branches = repo.branches_containing(commit)?;
+    let mut branches = holders.of(commit)?;
     Some(match branches.len() {
         0 => Ok(Identity::Commit(commit.to_owned())),
         1 => Ok(Identity::Reference(format!("{}{walk}", branches.remove(0)))),
         _ => Err(branches),
     })
+}
+
+/// The local branches that hold each commit asked about, asked of Git once a commit.
+struct Holders<'a> {
+    repo: &'a Repo,
+    known: BTreeMap<String, Option<Vec<String>>>,
+}
+
+impl Holders<'_> {
+    fn of(&mut self, commit: &str) -> Option<Vec<String>> {
+        let repo = self.repo;
+        self.known.entry(commit.to_owned()).or_insert_with(|| repo.branches_containing(commit)).clone()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,7 +188,9 @@ impl Progress {
 }
 
 /// Earlier reviews that are one review now, taken in together. Where they
-/// marked a path differently, the review whose tip came after the others' wins.
+/// marked a file differently, the mark of the file as it still is at the latest
+/// of their tips wins; failing that, the mark of the review whose tip came after
+/// the others'.
 fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
     let tips: Vec<String> = reviews
         .iter()
@@ -181,9 +201,28 @@ fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
     let mut ordered: Vec<(usize, Progress)> =
         reviews.into_iter().enumerate().map(|(i, progress)| (after(i), progress)).collect();
     ordered.sort_by_key(|(after, _)| std::cmp::Reverse(*after));
+    let latest = ordered.first().and_then(|(_, progress)| Some(progress.pins.as_ref()?[3].clone()));
     let mut combined = Progress::default();
     for (_, progress) in ordered {
-        combined.absorb(progress);
+        if combined.pins.is_none() {
+            combined.pins.clone_from(&progress.pins);
+        }
+        for (path, change) in progress.marks {
+            let replace = match combined.marks.get(&path) {
+                None => true,
+                Some(kept) if *kept == change => false,
+                Some(kept) => {
+                    let now = latest.as_deref().and_then(|tip| repo.object_at(tip, &path));
+                    let current = |change: &Change| {
+                        now.as_ref().is_some_and(|now| change.new.as_ref().map(|b| &b.id) == now.as_ref())
+                    };
+                    !current(kept) && current(&change)
+                }
+            };
+            if replace {
+                combined.marks.insert(path, change);
+            }
+        }
     }
     combined
 }
@@ -248,8 +287,9 @@ impl Store {
         let mut owned: BTreeMap<Key, Vec<(Typed, Progress)>> = BTreeMap::new();
         let mut kept = Vec::new();
         let mut set_aside = Vec::new();
+        let mut holders = Holders { repo, known: BTreeMap::new() };
         for (typed, progress) in waiting {
-            match progress.pins.as_ref().and_then(|pins| typed.owner(repo, pins)) {
+            match progress.pins.as_ref().and_then(|pins| typed.owner(&mut holders, pins)) {
                 Some(Ok(key)) => owned.entry(key).or_default().push((typed, progress)),
                 Some(Err(branches)) => {
                     if self.could_own(&branches) {
@@ -260,6 +300,8 @@ impl Store {
                 None => kept.push((typed, progress)),
             }
         }
+        set_aside.sort();
+        set_aside.dedup();
         if owned.is_empty() {
             return Ok(set_aside);
         }
@@ -291,12 +333,16 @@ impl Store {
         })
     }
 
+    /// Marks `file` reviewed. Marks still waiting for this checkout are settled
+    /// first, as they may be this review's, and none is saved while they cannot be.
     pub(super) fn review(
         &self,
+        repo: &Repo,
         expected: &Progress,
         comparison: &Comparison,
         file: &ComparedFile,
     ) -> io::Result<Progress> {
+        self.settle(repo)?;
         self.locked(|| {
             let mut progress = read(&self.dir, &self.key)?.unwrap_or_default();
             let change = Change { from: file.from.clone(), old: file.old.clone(), new: file.new.clone() };
@@ -311,7 +357,9 @@ impl Store {
         })
     }
 
-    pub(super) fn clear(&self, expected: &Progress) -> io::Result<Progress> {
+    /// Clears the review's marks, after settling marks still waiting for this checkout.
+    pub(super) fn clear(&self, repo: &Repo, expected: &Progress) -> io::Result<Progress> {
+        self.settle(repo)?;
         self.locked(|| {
             if read(&self.dir, &self.key)?.is_some_and(|current| current != *expected) {
                 return Err(conflict());
@@ -347,12 +395,20 @@ impl Store {
         for (typed, progress) in reviews {
             checkouts.entry(typed.worktree.clone()).or_default().push((typed, progress));
         }
+        // Every waiting file is read, and must hold only its own checkout's
+        // reviews, before any is written.
+        let mut files = Vec::new();
         for (worktree, reviews) in checkouts {
             let path = self.dir.join(waiting_name(&worktree));
-            let mut waiting = match read_text(&path)? {
+            let waiting = match read_text(&path)? {
                 None => Vec::new(),
-                Some(text) => decode_earlier(&text).ok_or_else(|| invalid(&path))?,
+                Some(text) => decode_earlier(&text)
+                    .filter(|waiting| waiting.iter().all(|(typed, _)| typed.worktree == worktree))
+                    .ok_or_else(|| invalid(&path))?,
             };
+            files.push((path, waiting, reviews));
+        }
+        for (path, mut waiting, reviews) in files {
             for (typed, progress) in reviews {
                 waiting.retain(|(other, _)| *other != typed);
                 waiting.push((typed, progress));

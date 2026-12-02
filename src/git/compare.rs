@@ -202,6 +202,12 @@ impl Repo {
         self.resolve(revision).ok_or(Refusal::Git)?.ok_or_else(|| Refusal::Missing(name.to_owned()))
     }
 
+    /// The object at `path` in `commit`, or none if it has no such path. None if
+    /// Git could not say.
+    pub(crate) fn object_at(&self, commit: &str, path: &str) -> Option<Option<String>> {
+        self.resolve(&format!("{commit}:{path}"))
+    }
+
     /// Whether `ancestor` is in the history of `commit`. None if Git could not say,
     /// as for a commit this repository does not have.
     pub(crate) fn is_ancestor(&self, ancestor: &str, commit: &str) -> Option<bool> {

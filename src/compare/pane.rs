@@ -217,7 +217,7 @@ impl Compare {
             .store
             .as_ref()
             .map_err(ToString::to_string)
-            .and_then(|s| s.review(&self.progress, &self.comparison, file).map_err(|e| e.to_string()))
+            .and_then(|s| s.review(&self.repo, &self.progress, &self.comparison, file).map_err(|e| e.to_string()))
         {
             Ok(progress) => {
                 self.progress = progress;
@@ -233,7 +233,7 @@ impl Compare {
             .store
             .as_ref()
             .map_err(ToString::to_string)
-            .and_then(|s| s.clear(&self.progress).map_err(|e| e.to_string()))
+            .and_then(|s| s.clear(&self.repo, &self.progress).map_err(|e| e.to_string()))
         {
             Ok(progress) => {
                 self.progress = progress;
