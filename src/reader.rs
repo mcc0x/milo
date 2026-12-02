@@ -408,6 +408,10 @@ impl Reader {
         self.markdown_body().and(self.markdown_preview.as_deref())
     }
 
+    fn sections_open(&self) -> bool {
+        self.markdown_preview.as_deref().is_some_and(markdown::Preview::sections_open)
+    }
+
     fn pause_video(&mut self) {
         if let Body::Video(video) = &mut self.body {
             video.pause();
@@ -535,6 +539,9 @@ impl Reader {
 
     fn hide(&mut self) {
         self.actions = None;
+        if let Some(preview) = &mut self.markdown_preview {
+            preview.close_sections();
+        }
         self.clear_hits();
         self.cancel_text_refresh();
         self.park_media();
@@ -645,8 +652,16 @@ impl Reader {
             editor.go_to(spot);
             return;
         }
+        if matches!(self.source, Source::Committed { .. })
+            && !self.body.lines().iter().any(|line| line.kind != LineKind::Del)
+        {
+            return;
+        }
         self.find = None;
         self.spot = Some(spot);
+        if let Some(preview) = &mut self.markdown_preview {
+            preview.close_sections();
+        }
         self.placing = true;
         self.change_notice = Some((JumpNotice::Spot(spot), now + CHANGE_NOTICE));
     }
@@ -662,7 +677,13 @@ impl Reader {
             }
             return;
         }
-        let row = self.source_row(line);
+        let mut row = self.source_row(line);
+        if row == text.lines.len()
+            && matches!(self.source, Source::Committed { .. })
+            && let Some(last_source) = text.lines.iter().rposition(|line| line.kind != LineKind::Del)
+        {
+            row = last_source;
+        }
         if self.folds().hides(row) {
             // A line folded away among unchanged ones is shown in the full file.
             self.review.show_whole();
@@ -743,6 +764,9 @@ impl Pane for Reader {
         if let Some(editor) = &self.editor {
             return editor.help();
         }
+        if self.sections_open() {
+            return markdown::Preview::sections_help();
+        }
         if let Body::Video(video) = &self.body {
             let mut rows = media::help_rows(video);
             rows.extend(self.action_help());
@@ -762,6 +786,9 @@ impl Pane for Reader {
                 note("Scrolling stops follow."),
                 sample("!", Style::PLAIN.bold(), "recently changed"),
             ];
+            if matches!(self.markdown_body(), Some(MarkdownBody::Populated)) {
+                rows.insert(1, key("s    ", "jump to section"));
+            }
             rows.extend(self.action_help());
             rows.extend(self.native_help());
             if let Some(ReadOnly(why)) = self.read_only {
@@ -994,6 +1021,11 @@ impl Pane for Reader {
 
 impl Reader {
     fn input(&mut self, key: Key, now: Instant) -> After {
+        if let Some(preview) = &mut self.markdown_preview
+            && preview.sections_open()
+        {
+            return preview.section_key(key);
+        }
         if self.find.is_some() {
             return self.find_key(key);
         }
@@ -1054,6 +1086,11 @@ impl Reader {
                 return After::Stay;
             }
             if !self.markdown_source {
+                if key == markdown::SECTIONS_KEY && matches!(body, MarkdownBody::Populated) {
+                    preview.open_sections();
+                    self.clear_hits();
+                    return After::Stay;
+                }
                 if key == Key::Char('G') {
                     return if preview.follow_end() { After::Stay } else { After::Ignored };
                 }

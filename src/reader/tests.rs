@@ -1334,9 +1334,10 @@ fn panning_a_narrow_reader_does_not_skip_text_or_a_wide_character() {
     let f = Fixture::folder();
     f.write("page.txt", "abc界defghijk\n");
     let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
-    assert!(drawn(&mut reader, 10, 3)[1].ends_with("abc"));
+    assert!(drawn(&mut reader, 10, 3)[1].ends_with("abc ›"));
 
-    for (key, expected) in [(Key::Right, "界de"), (Key::Right, "efgh"), (Key::Right, "hijk"), (Key::Left, "efgh")] {
+    for (key, expected) in [(Key::Right, "界de›"), (Key::Right, "efgh›"), (Key::Right, "hijk"), (Key::Left, "efgh›")]
+    {
         assert!(matches!(reader.key(key), After::Stay));
         let rows = drawn(&mut reader, 10, 3);
         assert!(rows[1].ends_with(expected), "{rows:?}");
@@ -1348,7 +1349,7 @@ fn panning_left_after_batched_right_repeats_moves_from_the_right_edge() {
     let f = Fixture::folder();
     f.write("page.txt", "0123456789abcdefghijklmnopqrstuvwxyz");
     let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
-    assert!(drawn(&mut reader, 20, 3)[1].ends_with("0123456789abcd"));
+    assert!(drawn(&mut reader, 20, 3)[1].ends_with("0123456789abcd›"));
     for _ in 0..3 {
         assert!(matches!(reader.key(Key::Right), After::Stay));
     }
@@ -1358,7 +1359,7 @@ fn panning_left_after_batched_right_repeats_moves_from_the_right_edge() {
         assert!(matches!(reader.key(Key::Right), After::Ignored));
     }
     assert!(matches!(reader.key(Key::Left), After::Stay));
-    assert!(drawn(&mut reader, 20, 3)[1].ends_with("efghijklmnopqr"));
+    assert!(drawn(&mut reader, 20, 3)[1].ends_with("efghijklmnopqr›"));
 }
 
 #[cfg(unix)]
@@ -2275,6 +2276,132 @@ fn editing_a_markdown_preview_keeps_a_deleted_row_at_the_top_of_the_folded_sourc
 }
 
 #[test]
+fn markdown_sections_use_the_rendered_headings_and_jump_to_the_selected_duplicate() {
+    let f = Fixture::new();
+    let path = f.root.join("guide.md");
+    let tail: String = (1..=12).map(|i| format!("- Tail {i}\n")).collect();
+    f.write("guide.md", "# Removed heading\n");
+    f.commit("before");
+    f.write(
+        "guide.md",
+        &format!(
+            "# Start\n\n## Same **words**\n\n```md\n### Fenced example\nFake\n====\n```\n\nSame words\n----------\n\n###### Deep\n\n{tail}"
+        ),
+    );
+    let mut reader = Reader::open(&path).unwrap();
+    let wide = drawn(&mut reader, 120, 8);
+    assert!(wide[7].contains("s sections"), "{wide:?}");
+    let help = reader.help();
+    help.assert_rows_fit(26);
+    assert!(help.text().contains("jump to section"));
+
+    assert_eq!(reader.key(Key::Char('s')), After::Stay);
+    let rows = drawn(&mut reader, 34, 8);
+    assert_eq!(rows[0], "Jump to section");
+    assert!(rows[1].starts_with("› Start") && rows[1].ends_with("line 1"), "{rows:?}");
+    assert!(rows[2].starts_with("   Same words") && rows[2].ends_with("line 3"), "{rows:?}");
+    assert!(rows[3].starts_with("   Same words") && rows[3].ends_with("line 11"), "{rows:?}");
+    assert!(rows[4].starts_with("       Deep"), "{rows:?}");
+    assert_eq!(rows[5], "", "{rows:?}");
+    let help = reader.help();
+    help.assert_rows_fit(26);
+    assert!(help.text().contains("jump to heading") && help.text().contains("back (no jump)"));
+
+    reader.key(Key::PgDn);
+    assert!(drawn(&mut reader, 16, 4)[2].contains("Deep"));
+    reader.key(Key::Up);
+    let resized = drawn(&mut reader, 16, 4);
+    assert!(resized.iter().any(|row| row.starts_with("›  Same") && row.ends_with("11")), "{resized:?}");
+    assert_eq!(reader.key(Key::Enter), After::Stay);
+    assert_eq!(reader.markdown().unwrap().source_line(), 10);
+    assert!(drawn(&mut reader, 54, 7)[1].starts_with("Same words"));
+    assert_eq!(reader.key(Key::Char('m')), After::Stay);
+    assert_eq!(reader.key(Key::Char('s')), After::Ignored);
+
+    let mut repo = Repo::open(&f.root).unwrap();
+    repo.read();
+    let history = repo.history(1).unwrap();
+    let id = CommitId::parse(&history[0].hash).unwrap();
+    let mut committed = Reader::at_commit(&path, id).unwrap();
+    drawn(&mut committed, 90, 8);
+    assert_eq!(committed.key(Key::Char('s')), After::Ignored);
+}
+
+#[test]
+fn markdown_sections_cancel_preserves_the_wrapped_viewport_and_follow_end() {
+    let f = Fixture::folder();
+    let path = f.root.join("guide.md");
+    let passage = (0..100).map(|i| format!("w{i:04}")).collect::<Vec<_>>().join(" ");
+    f.write("guide.md", &format!("# Start\n\n{passage}\n\n## Finish\n"));
+    let mut reader = Reader::open(&path).unwrap();
+    drawn(&mut reader, 38, 6);
+    reader.key(Key::PgDn);
+    let before = drawn(&mut reader, 38, 6);
+    reader.key(Key::Char('s'));
+    reader.key(Key::End);
+    assert_eq!(reader.key(Key::Char('m')), After::Ignored);
+    drawn(&mut reader, 17, 3);
+    drawn(&mut reader, 68, 10);
+    drawn(&mut reader, 38, 6);
+    assert_eq!(reader.key(Key::Esc), After::Stay);
+    assert_eq!(drawn(&mut reader, 38, 6), before);
+
+    reader.key(Key::Char('G'));
+    let tail = drawn(&mut reader, 45, 6);
+    assert!(tail[0].contains("Following end"));
+    reader.key(Key::Char('s'));
+    reader.key(Key::Home);
+    reader.key(Key::Esc);
+    assert_eq!(drawn(&mut reader, 45, 6), tail);
+    reader.key(Key::Char('s'));
+    reader.key(Key::Home);
+    reader.key(Key::Enter);
+    let after = drawn(&mut reader, 45, 6);
+    assert!(!after[0].contains("Following") && after[1].starts_with("Start"), "{after:?}");
+}
+
+#[test]
+fn markdown_sections_retarget_a_moved_heading_and_never_jump_to_a_removed_one() {
+    let f = Fixture::folder();
+    let path = f.root.join("guide.md");
+    let tail: String = (1..=12).map(|i| format!("- Tail {i}\n")).collect();
+    f.write("guide.md", &format!("# Start\n\n## Move me\n\n## Repeated\n\n## Repeated\n\n{tail}"));
+    let mut reader = Reader::open(&path).unwrap();
+    drawn(&mut reader, 50, 7);
+    reader.key(Key::Char('s'));
+    reader.key(Key::Down);
+    f.write("guide.md", &format!("# Start\n\n## Repeated\n\n## Repeated\n\n## Move me\n\n{tail}"));
+    reader.check();
+    let moved = drawn(&mut reader, 50, 7);
+    assert!(moved[4].starts_with("›  Move me") && moved[4].ends_with("line 7"), "{moved:?}");
+    reader.key(Key::Enter);
+    assert!(drawn(&mut reader, 50, 7)[1].starts_with("Move me"));
+
+    reader.key(Key::Char('s'));
+    f.write("guide.md", &format!("# Start\n\n## Repeated\n\n## Repeated\n\n{tail}"));
+    reader.check();
+    let removed = drawn(&mut reader, 50, 7);
+    assert!(removed[6].contains("Choose again") && !removed.iter().any(|row| row.starts_with('›')), "{removed:?}");
+    assert_eq!(reader.key(Key::Enter), After::Ignored);
+    reader.key(Key::End);
+    f.write("guide.md", &format!("# Start\n\n## Repeated\n\n{tail}"));
+    reader.check();
+    assert_eq!(reader.key(Key::Enter), After::Ignored);
+    reader.key(Key::Home);
+    assert_eq!(reader.key(Key::Enter), After::Stay);
+    assert!(drawn(&mut reader, 50, 7)[1].starts_with("Start"));
+
+    reader.key(Key::Char('s'));
+    f.write("guide.md", &tail);
+    reader.check();
+    assert!(drawn(&mut reader, 50, 7)[1].contains("No headings"));
+    assert_eq!(reader.key(Key::Enter), After::Ignored);
+    f.write("guide.md", "");
+    reader.check();
+    assert!(drawn(&mut reader, 50, 7)[1].contains("No Markdown content"));
+}
+
+#[test]
 fn only_explicit_follow_tracks_the_end_of_working_markdown() {
     let f = Fixture::folder();
     f.write("log.markdown", "");
@@ -2408,4 +2535,58 @@ fn a_markdown_revision_and_a_handed_patch_do_not_follow_the_working_file() {
         );
         assert!(reader.next_frame().is_none());
     }
+}
+
+#[test]
+fn clipped_source_lines_show_a_cue_until_their_last_column_is_reached() {
+    let f = Fixture::new();
+    let long = format!("{:30}界{:8}\tend-of-long", "wide", "");
+    f.write("page.txt", &format!("short\n{long}\nshort\n"));
+    f.commit("before");
+    let path = f.root.join("page.txt");
+    let mut repo = Repo::open(&f.root).unwrap();
+    repo.read();
+    let history = repo.history(1).unwrap();
+    let old = CommitId::parse(&history[0].hash).unwrap();
+    f.write("page.txt", &format!("short\n{long}\nshort\nchanged\n"));
+    let cue = |rows: &[String], row: usize| rows[row].ends_with('›');
+
+    for (mut reader, name) in
+        [(Reader::open(&path).unwrap(), "working"), (Reader::at_commit(&path, old).unwrap(), "committed")]
+    {
+        let w = 24;
+        let mut seen_end = false;
+        for step in 0..40 {
+            let rows = drawn(&mut reader, w, 8);
+            assert!(!cue(&rows, 1) && !cue(&rows, 3), "{name} {step}: {rows:?}");
+            let more = cue(&rows, 2);
+            assert_eq!(more, reader.pan < reader.pan_limit, "{name} {step}: pan {} {rows:?}", reader.pan);
+            assert_eq!(
+                !more,
+                rows[2].ends_with("end-of-long") || rows[2].contains("end-of-long"),
+                "{name} {step}: {rows:?}"
+            );
+            seen_end |= !more;
+            reader.key(Key::Right);
+        }
+        assert!(seen_end, "{name} reached the end of the line");
+        reader.key(Key::Char('/'));
+        reader.paste(Some("end-of"));
+        reader.key(Key::Enter);
+        let rows = drawn(&mut reader, w, 8);
+        assert!(rows.iter().any(|row| row.contains("end")), "{name}: {rows:?}");
+        reader.key(Key::Esc);
+        assert!(drawn(&mut reader, 400, 8).iter().all(|row| !row.ends_with('›')), "{name} no overflow");
+    }
+}
+
+#[test]
+fn the_overflow_cue_goes_when_a_wide_character_pan_shows_the_last_column() {
+    let f = Fixture::folder();
+    f.write("page.txt", "ab界cdef\n");
+    let mut reader = Reader::open(&f.root.join("page.txt")).unwrap();
+    assert!(drawn(&mut reader, 10, 3)[1].ends_with('›'));
+    reader.key(Key::Right);
+    let rows = drawn(&mut reader, 10, 3);
+    assert!(rows[1].ends_with("cdef"), "{rows:?}");
 }
