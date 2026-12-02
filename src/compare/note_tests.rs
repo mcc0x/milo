@@ -180,6 +180,19 @@ fn a_noted_line_is_marked_while_the_comparison_holds_and_the_note_copies_whole()
 }
 
 #[test]
+fn typing_a_search_is_not_taken_for_note_keys() {
+    let f = diverged();
+    let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();
+    screen(&mut pane, 80, 20);
+    pane.key(Key::Char('/'));
+    assert!(pane.editing());
+    typed(&mut pane, "ip");
+    assert!(!pane.taking().active() && pane.taking().count() == 0);
+    let rows = screen(&mut pane, 80, 20);
+    assert!(rows.iter().any(|row| row.contains("ip")), "{rows:#?}");
+}
+
+#[test]
 fn closing_with_notes_that_were_never_copied_asks_first() {
     let f = diverged();
     let mut pane = Compare::open(&f.root, "main", CHECKOUT, Some("deep.txt")).unwrap();

@@ -339,6 +339,9 @@ impl Compare {
     }
 
     fn begin_note(&mut self, key: Key) -> Option<After> {
+        if self.reading.as_ref().is_some_and(|reading| reading.reader.editing()) {
+            return None;
+        }
         let mut reading = noting(&self.comparison, &self.files, &mut self.reading);
         match self.taking.begin(key, &mut reading) {
             Ok(false) => None,
