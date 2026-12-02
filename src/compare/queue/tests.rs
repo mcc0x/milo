@@ -571,6 +571,9 @@ fn earlier_head_marks_that_several_branches_could_own_are_set_aside() {
     let text = frame(&mut pane, 100);
     assert!(text.contains("Earlier HEAD marks could belong to topic-a or topic-a-copy"), "{text}");
     assert!(row_says(&text, "Unread", "a") && row_says(&text, "Unread", "b"), "{text}");
+    f.git(&["branch", "other-base", "main"]);
+    let mut unrelated = Compare::open_in_state(&f.root, "other-base", CHECKOUT, None, Some(&state)).unwrap();
+    assert!(!frame(&mut unrelated, 100).contains("Earlier HEAD marks"));
     pane.key(Key::Char('m'));
     pane.key(Key::Char('C'));
     pane.key(Key::Char('y'));
@@ -755,7 +758,7 @@ fn earlier_marks_for_other_names_of_the_checkout_are_kept_for_the_same_names() {
     let (shared_base, _, _) = store(&f.root, &state, "HEAD~2", CHECKOUT);
     let loaded = shared_base.loaded().unwrap();
     assert!(!loaded.progress.has_marks());
-    assert_eq!(loaded.set_aside, ["refs/heads/main", "refs/heads/topic-a", "refs/heads/topic-b"]);
+    assert_eq!(loaded.set_aside, ["refs/heads/main~2", "refs/heads/topic-a~2", "refs/heads/topic-b~2"]);
 }
 
 #[test]
@@ -831,6 +834,79 @@ fn a_read_only_review_is_not_cleared() {
     fs::set_permissions(&saved.record, fs::Permissions::from_mode(0o400)).unwrap();
     assert!(saved.cleared(&progress).is_err());
     assert_eq!(saved.progress(), progress);
+}
+
+#[test]
+fn combined_earlier_reviews_keep_a_mark_of_the_mode_as_it_still_is() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (_, _, first) = store(&f.root, &state, "main", "topic-a");
+    f.git(&["update-index", "--chmod=+x", "a"]);
+    f.git(&["commit", "-qm", "executable"]);
+    let (_, at_second, second) = store(&f.root, &state, "refs/heads/main", "topic-a");
+    f.write("b", "b changed again on topic a\n");
+    f.commit("third");
+    let (_, at_third, third) = store(&f.root, &state, "main", "topic-a");
+    let marks = state.join("branch-review").join("marks");
+    fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    let text = format!(
+        "milo branch reviews 1\n{}{}{}{}{}",
+        earlier_review(&f.root, "main", "topic-a", &at_third),
+        earlier_mark(file(&first, "a")),
+        earlier_mark(file(&third, "b")),
+        earlier_review(&f.root, "refs/heads/main", "topic-a", &at_second),
+        earlier_mark(file(&second, "a")),
+    );
+    fs::write(&marks, &text).unwrap();
+    let (saved, _, files) = store(&f.root, &state, "main", "topic-a");
+    assert_eq!(saved.progress().mark(file(&files, "a")), Mark::Reviewed);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_that_cannot_take_its_waiting_marks_cannot_be_changed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let (own, comparison, files) = store(&f.root, &state, "main", "topic-a");
+    let progress = own.reviewed(&own.progress(), &comparison, file(&files, "b")).unwrap();
+    fs::set_permissions(&own.record, fs::Permissions::from_mode(0o400)).unwrap();
+    let path = waiting(&state, &f.root);
+    let text = format!(
+        "milo branch reviews 1\n{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &comparison),
+        earlier_mark(file(&files, "a"))
+    );
+    fs::write(&path, &text).unwrap();
+    let error = own.loaded().err().unwrap().to_string();
+    assert!(error.contains("read-only"), "{error}");
+    assert!(own.cleared(&progress).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    fs::set_permissions(&own.record, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(own.progress().mark(file(&files, "a")), Mark::Reviewed);
+    assert!(!path.exists());
+}
+
+#[test]
+fn marks_that_arrive_to_wait_while_a_pane_is_open_refuse_its_changes() {
+    let f = two_topics();
+    let state = f.root.with_file_name("state");
+    let mut pane = Compare::open_in_state(&f.root, "main", CHECKOUT, None, Some(&state)).unwrap();
+    pane.key(Key::Char('m'));
+    let (_, on_a, files) = store(&f.root, &state, "main", CHECKOUT);
+    let marks = state.join("branch-review").join("marks");
+    let text = format!(
+        "milo branch reviews 1\n{}{}",
+        earlier_review(&f.root, "main", CHECKOUT, &on_a),
+        earlier_mark(file(&files, "b"))
+    );
+    fs::write(&marks, &text).unwrap();
+    pane.key(Key::Char('C'));
+    pane.key(Key::Char('y'));
+    assert!(frame(&mut pane, 80).contains("marks changed in another pane"));
+    pane.key(Key::Char('r'));
+    let shown = frame(&mut pane, 80);
+    assert!(row_says(&shown, "Reviewed", "a") && row_says(&shown, "Reviewed", "b"), "{shown}");
 }
 
 #[test]

@@ -78,29 +78,26 @@ struct Typed {
 }
 
 impl Typed {
-    /// The review these names mean now, worked out from the references and
-    /// commits saved with the marks. Where a side could belong to several
-    /// branches, those branches. None if Git could not say.
-    fn owner(&self, holders: &mut Holders<'_>, pins: &Pins) -> Option<Result<Key, Vec<String>>> {
-        let base = owning_side(holders, &self.base, &pins[0], &pins[2])?;
-        let tip = owning_side(holders, &self.tip, &pins[1], &pins[3])?;
-        Some(match (base, tip) {
-            (Ok(base), Ok(tip)) => Ok(Key { worktree: self.worktree.clone(), base, tip }),
-            (base, tip) => Err(base.err().into_iter().chain(tip.err()).flatten().collect()),
-        })
+    /// What each side of these names means now, worked out from the references
+    /// and commits saved with the marks: one identity, or the identities it
+    /// could have when several branches could own it. None if Git could not say.
+    fn sides(&self, holders: &mut Holders<'_>, pins: &Pins) -> Option<[Side; 2]> {
+        Some([
+            owning_side(holders, &self.base, &pins[0], &pins[2])?,
+            owning_side(holders, &self.tip, &pins[1], &pins[3])?,
+        ])
     }
 }
+
+/// A side of a review saved in the earlier format: what it is now, or what it
+/// could be.
+type Side = Result<Identity, Vec<Identity>>;
 
 /// A side saved with the reference it matched and the commit it led to. A name
 /// that followed the checkout, such as `HEAD`, belongs to the one local branch
 /// that holds that commit, or to the commit when no branch does. Where several
 /// hold it, none is chosen.
-fn owning_side(
-    holders: &mut Holders<'_>,
-    name: &str,
-    reference: &str,
-    commit: &str,
-) -> Option<Result<Identity, Vec<String>>> {
+fn owning_side(holders: &mut Holders<'_>, name: &str, reference: &str, commit: &str) -> Option<Side> {
     let walk = &name[stem(name).len()..];
     if !names_checkout(name) {
         return Some(Ok(match reference {
@@ -108,11 +105,12 @@ fn owning_side(
             reference => Identity::Reference(format!("{}{walk}", unhex(reference)?)),
         }));
     }
-    let mut branches = holders.of(commit)?;
-    Some(match branches.len() {
+    let branches = holders.of(commit)?;
+    let mut walks = branches.into_iter().map(|branch| Identity::Reference(format!("{branch}{walk}")));
+    Some(match walks.len() {
         0 => Ok(Identity::Commit(commit.to_owned())),
-        1 => Ok(Identity::Reference(format!("{}{walk}", branches.remove(0)))),
-        _ => Err(branches),
+        1 => Ok(walks.next().expect("one branch")),
+        _ => Err(walks.collect()),
     })
 }
 
@@ -153,6 +151,13 @@ struct Change {
     new: Option<Blob>,
 }
 
+impl Change {
+    /// The same change as `file`: both paths, and both blobs with their modes.
+    fn is(&self, file: &ComparedFile) -> bool {
+        self.from == file.from && self.old == file.old && self.new == file.new
+    }
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(super) struct Progress {
     pins: Option<Pins>,
@@ -163,7 +168,7 @@ impl Progress {
     pub(super) fn mark(&self, file: &ComparedFile) -> Mark {
         match self.marks.get(&file.path) {
             None => Mark::Unread,
-            Some(seen) if seen.from == file.from && seen.old == file.old && seen.new == file.new => Mark::Reviewed,
+            Some(seen) if seen.is(file) => Mark::Reviewed,
             Some(_) => Mark::ChangedAgain,
         }
     }
@@ -188,9 +193,9 @@ impl Progress {
 }
 
 /// Earlier reviews that are one review now, taken in together. Where they
-/// marked a file differently, the mark of the file as it still is at the latest
-/// of their tips wins; failing that, the mark of the review whose tip came after
-/// the others'.
+/// marked a file differently, the mark of the change as it still is in the
+/// latest of their comparisons wins; failing that, the mark of the review whose
+/// tip came after the others'.
 fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
     let tips: Vec<String> = reviews
         .iter()
@@ -201,7 +206,8 @@ fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
     let mut ordered: Vec<(usize, Progress)> =
         reviews.into_iter().enumerate().map(|(i, progress)| (after(i), progress)).collect();
     ordered.sort_by_key(|(after, _)| std::cmp::Reverse(*after));
-    let latest = ordered.first().and_then(|(_, progress)| Some(progress.pins.as_ref()?[3].clone()));
+    let latest = ordered.first().and_then(|(_, progress)| progress.pins.clone());
+    let mut latest_files = None;
     let mut combined = Progress::default();
     for (_, progress) in ordered {
         if combined.pins.is_none() {
@@ -212,10 +218,14 @@ fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
                 None => true,
                 Some(kept) if *kept == change => false,
                 Some(kept) => {
-                    let now = latest.as_deref().and_then(|tip| repo.object_at(tip, &path));
-                    let current = |change: &Change| {
-                        now.as_ref().is_some_and(|now| change.new.as_ref().map(|b| &b.id) == now.as_ref())
-                    };
+                    let files = latest_files.get_or_insert_with(|| {
+                        latest
+                            .as_ref()
+                            .and_then(|pins| repo.compared_files(&pins[4], &pins[3]))
+                            .map(|files| files.files)
+                    });
+                    let now = files.iter().flatten().find(|file| file.path == path);
+                    let current = |change: &Change| now.is_some_and(|file| change.is(file));
                     !current(kept) && current(&change)
                 }
             };
@@ -227,8 +237,16 @@ fn combine(repo: &Repo, reviews: Vec<Progress>) -> Progress {
     combined
 }
 
-/// A review's marks, and the branches that set-aside marks for its tip could
-/// belong to when more than one could.
+/// What settling a checkout's waiting reviews left: the branches that waiting
+/// marks which could be this review's could belong to, and the waiting file's text.
+#[derive(Default)]
+struct Settled {
+    set_aside: Vec<String>,
+    waiting: Option<String>,
+}
+
+/// A review's marks, and the branches that set-aside marks which could be this
+/// review's could belong to.
 pub(super) struct Loaded {
     pub(super) progress: Progress,
     pub(super) set_aside: Vec<String>,
@@ -268,19 +286,18 @@ impl Store {
         if fs::symlink_metadata(self.shared()).is_ok() {
             self.locked(|| Ok(()))?;
         }
-        let set_aside = self.settle(repo)?;
-        Ok(Loaded { progress: read(&self.dir, &self.key)?.unwrap_or_default(), set_aside })
+        let settled = self.settle(repo)?;
+        Ok(Loaded { progress: read(&self.dir, &self.key)?.unwrap_or_default(), set_aside: settled.set_aside })
     }
 
     /// Gives each waiting review of this checkout to the review that owns it now,
     /// whatever names this review was opened with, and keeps the rest waiting.
     /// The waiting file is rewritten only after their owners are saved, so marks
     /// are never in neither place; a review cleared meanwhile in another pane is
-    /// refused as changed. Gives the branches that could own waiting marks for
-    /// this review's tip.
-    fn settle(&self, repo: &Repo) -> io::Result<Vec<String>> {
-        let path = self.dir.join(waiting_name(&self.key.worktree));
-        let Some(text) = read_text(&path)? else { return Ok(Vec::new()) };
+    /// refused as changed. Fails if this review could not take its marks.
+    fn settle(&self, repo: &Repo) -> io::Result<Settled> {
+        let path = self.waiting();
+        let Some(text) = read_text(&path)? else { return Ok(Settled::default()) };
         let waiting = decode_earlier(&text)
             .filter(|reviews| reviews.iter().all(|(typed, _)| typed.worktree == self.key.worktree))
             .ok_or_else(|| invalid(&path))?;
@@ -289,11 +306,18 @@ impl Store {
         let mut set_aside = Vec::new();
         let mut holders = Holders { repo, known: BTreeMap::new() };
         for (typed, progress) in waiting {
-            match progress.pins.as_ref().and_then(|pins| typed.owner(&mut holders, pins)) {
-                Some(Ok(key)) => owned.entry(key).or_default().push((typed, progress)),
-                Some(Err(branches)) => {
-                    if self.could_own(&branches) {
-                        set_aside.extend(branches);
+            match progress.pins.as_ref().and_then(|pins| typed.sides(&mut holders, pins)) {
+                Some([Ok(base), Ok(tip)]) => {
+                    let key = Key { worktree: typed.worktree.clone(), base, tip };
+                    owned.entry(key).or_default().push((typed, progress));
+                }
+                Some(sides) => {
+                    if self.could_be(&sides) {
+                        let candidates = sides.into_iter().filter_map(Result::err).flatten();
+                        set_aside.extend(candidates.filter_map(|candidate| match candidate {
+                            Identity::Reference(name) => Some(name),
+                            Identity::Commit(_) => None,
+                        }));
                     }
                     kept.push((typed, progress));
                 }
@@ -303,38 +327,55 @@ impl Store {
         set_aside.sort();
         set_aside.dedup();
         if owned.is_empty() {
-            return Ok(set_aside);
+            return Ok(Settled { set_aside, waiting: Some(text) });
         }
-        self.locked(|| {
-            if read_text(&path)?.as_deref() != Some(text.as_str()) {
-                return Ok(());
+        let mut own_failed = None;
+        let waiting = self.locked(|| {
+            let now = read_text(&path)?;
+            if now.as_deref() != Some(text.as_str()) {
+                return Ok(now);
             }
             for (key, reviews) in owned {
-                let Ok(own) = read(&self.dir, &key) else {
-                    kept.extend(reviews);
-                    continue;
-                };
-                let mut own = own.unwrap_or_default();
-                own.absorb(combine(repo, reviews.iter().map(|(_, progress)| progress.clone()).collect()));
-                if write(&self.dir, &key, &own).is_err() {
+                let saved = read(&self.dir, &key).and_then(|own| {
+                    let mut own = own.unwrap_or_default();
+                    own.absorb(combine(repo, reviews.iter().map(|(_, progress)| progress.clone()).collect()));
+                    write(&self.dir, &key, &own)
+                });
+                if let Err(e) = saved {
+                    if key == self.key {
+                        own_failed = Some(e);
+                    }
                     kept.extend(reviews);
                 }
             }
-            if kept.is_empty() { remove_path(&path) } else { write_text(&self.dir, &path, &encode_earlier(&kept)) }
+            if kept.is_empty() {
+                remove_path(&path)?;
+                return Ok(None);
+            }
+            let text = encode_earlier(&kept);
+            write_text(&self.dir, &path, &text)?;
+            Ok(Some(text))
         })?;
-        Ok(set_aside)
+        match own_failed {
+            Some(e) => Err(e),
+            None => Ok(Settled { set_aside, waiting }),
+        }
     }
 
-    /// This review's tip is one of `branches`, or a walk from one.
-    fn could_own(&self, branches: &[String]) -> bool {
-        let Identity::Reference(tip) = &self.key.tip else { return false };
-        branches.iter().any(|branch| {
-            tip.strip_prefix(branch.as_str()).is_some_and(|walk| walk.is_empty() || walk.starts_with(['~', '^']))
+    /// Where this checkout's reviews in the earlier format wait.
+    fn waiting(&self) -> PathBuf {
+        self.dir.join(waiting_name(&self.key.worktree))
+    }
+
+    /// This review is one that `sides` could mean.
+    fn could_be(&self, sides: &[Side; 2]) -> bool {
+        [&self.key.base, &self.key.tip].into_iter().zip(sides).all(|(mine, side)| match side {
+            Ok(identity) => identity == mine,
+            Err(candidates) => candidates.contains(mine),
         })
     }
 
-    /// Marks `file` reviewed. Marks still waiting for this checkout are settled
-    /// first, as they may be this review's, and none is saved while they cannot be.
+    /// Marks `file` reviewed.
     pub(super) fn review(
         &self,
         repo: &Repo,
@@ -342,8 +383,7 @@ impl Store {
         comparison: &Comparison,
         file: &ComparedFile,
     ) -> io::Result<Progress> {
-        self.settle(repo)?;
-        self.locked(|| {
+        self.change(repo, || {
             let mut progress = read(&self.dir, &self.key)?.unwrap_or_default();
             let change = Change { from: file.from.clone(), old: file.old.clone(), new: file.new.clone() };
             let current = progress.marks.get(&file.path);
@@ -357,15 +397,26 @@ impl Store {
         })
     }
 
-    /// Clears the review's marks, after settling marks still waiting for this checkout.
     pub(super) fn clear(&self, repo: &Repo, expected: &Progress) -> io::Result<Progress> {
-        self.settle(repo)?;
-        self.locked(|| {
+        self.change(repo, || {
             if read(&self.dir, &self.key)?.is_some_and(|current| current != *expected) {
                 return Err(conflict());
             }
             remove_path(&self.record)?;
             Ok(Progress::default())
+        })
+    }
+
+    /// Runs `change` on this review's file once marks waiting for this checkout,
+    /// which may be this review's, are settled. Marks that came to wait since,
+    /// as from an earlier version of Milo, are refused as a change in another pane.
+    fn change<T>(&self, repo: &Repo, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let settled = self.settle(repo)?;
+        self.locked(|| {
+            if read_text(&self.waiting())? != settled.waiting {
+                return Err(conflict());
+            }
+            change()
         })
     }
 
