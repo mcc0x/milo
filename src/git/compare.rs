@@ -18,7 +18,8 @@ pub(crate) const SUBMODULE: u32 = 0o160000;
 pub struct Named {
     /// As it was typed.
     pub name: String,
-    /// The full name of the branch, tag or remote branch it matched, if any.
+    /// The full name of the branch, tag or remote branch it matched, or that a
+    /// suffix such as `~1` started from, if any.
     pub reference: Option<String>,
     /// The commit's full object name.
     pub hash: String,
@@ -141,9 +142,18 @@ impl Repo {
         if !usable(name) {
             return Err(Refusal::Unusable(name.to_owned()));
         }
-        let hash = self.resolve(&format!("{name}^{{commit}}")).ok_or(Refusal::Git)?;
-        let hash = hash.ok_or_else(|| Refusal::Missing(name.to_owned()))?;
-        let reference = self.reference_named(name, &hash)?;
+        // A suffix such as ~1, ^2 or @{u} walks on from a reference, so the
+        // reference it starts from must be one too, checked before Git walks from
+        // whichever it would take. No reference name holds these characters.
+        let stem = name.find(['~', '^', ':']).into_iter().chain(name.find("@{")).min().map_or(name, |at| &name[..at]);
+        let missing = || Refusal::Missing(name.to_owned());
+        let reference = if stem.is_empty() {
+            None
+        } else {
+            let start = self.resolve(&format!("{stem}^{{commit}}")).ok_or(Refusal::Git)?.ok_or_else(missing)?;
+            self.reference_named(stem, &start)?
+        };
+        let hash = self.resolve(&format!("{name}^{{commit}}")).ok_or(Refusal::Git)?.ok_or_else(missing)?;
         Ok(Named { name: name.to_owned(), reference, hash })
     }
 

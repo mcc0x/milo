@@ -63,7 +63,7 @@ Uncommitted work is never part of the comparison. It is listed apart, under **No
 Milo refuses, and says why, rather than compare something you did not ask for:
 
 - a name nothing in the repository has, such as a remote branch that was never fetched;
-- a name that could be a tag and a branch, or two other references, that lead to different commits (name one in full, such as `refs/heads/main`);
+- a name that could be a tag and a branch, or two other references, that lead to different commits, also when a suffix such as `~1` walks on from it (name one in full, such as `refs/heads/main`);
 - a range or an option where a name should be;
 - two commits with no history in common, or none this shallow clone holds;
 - criss-cross history, where the two have more than one merge base. The message lists them; name one as the base to compare from it.

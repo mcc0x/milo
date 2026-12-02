@@ -155,6 +155,12 @@ fn missing_unusable_and_ambiguous_names_are_refused_rather_than_guessed() {
     assert!(refused("main", CHECKOUT).to_string().contains("name one in full"));
     // Full names say which one is meant.
     assert_eq!(Comparison::pin(&repo, "refs/heads/main", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main"));
+    // A suffix walks on from a reference, which must be one reference too.
+    assert_eq!(
+        refused("main~1", CHECKOUT),
+        Refusal::Ambiguous { name: "main".into(), references: vec!["refs/tags/main".into(), "refs/heads/main".into()] }
+    );
+    assert_eq!(Comparison::pin(&repo, "refs/heads/main~1", CHECKOUT).unwrap().base.hash, rev(&f, "refs/heads/main~1"));
     // Two names for the same commit choose nothing.
     f.git(&["tag", "-d", "main"]);
     f.git(&["tag", "main", "refs/heads/main"]);
@@ -224,6 +230,33 @@ fn the_pane_lists_the_branchs_files_apart_from_uncommitted_work_and_reads_each_f
     assert_eq!(pane.key(Key::Char('q')), After::Stay);
     assert!(pane.reading.is_none());
     assert_eq!(pane.key(Key::Char('q')), After::Leave);
+}
+
+#[test]
+fn every_uncommitted_row_can_be_scrolled_to_with_or_without_files_to_compare() {
+    let f = diverged();
+    for n in 0..30 {
+        f.write(&format!("wip/{n:02}.txt"), "untracked\n");
+    }
+    for base in ["main", CHECKOUT] {
+        let mut pane = Compare::open(&f.root, base, CHECKOUT, None).unwrap();
+        screen(&mut pane, 80, 12);
+        for _ in 0..12 {
+            pane.key(Key::Down);
+            screen(&mut pane, 80, 12);
+        }
+        pane.key(Key::End);
+        let rows = screen(&mut pane, 80, 12);
+        assert!(rows.iter().any(|row| row.contains("wip/29.txt")), "{base}: {rows:#?}");
+        if base == "main" {
+            // Moving up selects files again and brings the selection back into view.
+            pane.key(Key::Up);
+            let rows = screen(&mut pane, 80, 12);
+            let selected = &pane.files.files[pane.cursor].path;
+            let name = selected.rsplit('/').next().unwrap();
+            assert!(rows.iter().any(|row| row.contains(name)), "{rows:#?}");
+        }
+    }
 }
 
 #[test]
