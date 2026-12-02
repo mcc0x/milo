@@ -52,6 +52,7 @@ Click a folder to open or close it, click a file to select it, or double-click a
 | `Enter` | Show or hide a commit's files, show the rest of a long file list, or read the selected file |
 | Left or `h` | From a file, return to its commit; from an open commit, close its file list |
 | Right or `l` | Open the selected commit's files. In a narrow focused pane, page through a long subject first. |
+| `c` | Copy the full ID of the selected commit or its selected file’s commit. |
 | `r` | Reload |
 | `q` | Quit |
 
@@ -64,10 +65,13 @@ Click a commit to toggle its files, click a file to select it, or double-click t
 | `b` / `Space` | Scroll a page up or down |
 | Left / Right or `h` / `l` | Scroll sideways |
 | `m` in a working Markdown file | Switch between rendered text and the source/diff |
+| `s` in rendered Markdown | Choose a section and press `Enter` to jump, or `Esc` to close the list |
 | `G` in rendered Markdown | Follow the end as the file changes. Any scroll stops following; `End` jumps once. |
 | `Space` in a video | Play or pause (always muted) |
 | Left / Right or `h` / `l` in a video | Seek back or forward five seconds |
 | `n` / `N` | Next or previous block of added or removed lines |
+| `/` in source | Find literal text. While Find is open, `n` / `N` visit matches instead. |
+| `:` in source | Enter a source line number and press `Enter` to jump in the current tab. |
 | `c` | Switch between the full diff and changes with nearby context |
 | `Tab`, then `Enter` | Select and expand a folded stretch of unchanged lines; clicking the fold expands it too |
 | `e` | Edit the file, or say why it is read-only |
@@ -78,6 +82,8 @@ Click a commit to toggle its files, click a file to select it, or double-click t
 The last row shows `e edit` when the file can be edited and the row has room. Help lists the reason when it cannot, and the formatter that would run.
 
 A [review of an agent's patch](panes.md#reviewing-an-agents-edits), opened by `milo review PATCH`, adds `]` and `[` for the next or previous file of the patch and `r` to read the files again. `i` writes a [note on a line or a range](panes.md#notes-on-the-patchs-lines) and `p` lists the notes to copy. It is always read-only.
+
+These keys follow main; check `?` in your installed pane. In the [branch review list](panes.md#keep-your-place-in-a-review), `m` marks a file reviewed, `n` opens the next unread or changed-again file, and `C` asks to clear the queue’s marks. Exact comparison has no marks or notes.
 
 ### Editing in the reader
 

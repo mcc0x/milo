@@ -27,6 +27,8 @@ The installers verify the binary against a pinned SHA-256 checksum. The same ste
 
 Linux and Windows are released for standalone use. The Rex column below describes what Milo adds in a supported Rex session, not new Rex support on Linux or Windows. The menu bar app and Finder actions are macOS-only. See [Reader media support](docs/panes.md#reading-pictures-video-and-markdown) and the [local browser fallback](docs/setup.md#browser-editor) for platform differences.
 
+The workflow guides below follow the main branch. The v0.1.10 downloads don’t include branch comparison or the newer Reader navigation keys. Run `milo --help` and press `?` in a pane to see what your installed build supports.
+
 From a shell in your project, run `milo` to pick a local pane, or `milo outline` to go straight to the file tree. Press `Enter` on a file to read it, `e` to edit working text, `Ctrl-S` to save, and `q` while reading to go back. No Rex installation, browser, account or setup is needed. In Rex, use `milo setup` if you want the panes arranged beside your shell.
 
 ## Workspace settings
@@ -91,6 +93,12 @@ Press `e` to edit a working text file where you are reading it. The edit is a dr
 
 To review an agent’s edits without mixing in your own uncommitted work, have it hand you its recorded patch and run `milo review PATCH`. In Rex, `--float` opens that [read-only review](docs/panes.md#reviewing-an-agents-edits) over the current tab. Milo checks that the patch still fits, not who wrote it. Press `i` to [write notes on its lines](docs/panes.md#notes-on-the-patchs-lines) and copy them, one now or all together, to paste back to the agent.
 
+On main, press `/` to find literal text in source, `:` to go to a line in the current tab, or `s` to jump to a section in rendered Markdown. See [Reader navigation](docs/panes.md#find-text-or-go-to-a-source-line) and [file diagnostics](docs/panes.md#when-reader-cannot-show-text).
+
+## Review a branch
+
+With a build from main, run `milo compare main topic` to [review what a branch changed from its merge base](docs/panes.md#reviewing-a-branch), without mixing in uncommitted work. Open a file at its first change, mark it reviewed, and copy feedback tied to the pinned commits. After a rewrite, use `milo compare --between OLD NEW` to [compare the two tips directly](docs/panes.md#comparing-two-exact-snapshots), without a queue or notes.
+
 ## Agent tasks
 
 In Rex, start a coding agent on a task without leaving your pane. `milo task new --branch fix/login --base origin/main --agent claude --prompt "Fix the login redirect"` adds a Git worktree for the branch and opens Claude Code, Codex, oh-my-pi or OpenCode there, in a new Rex session that starts in the background with the agent's full interactive screen. **Milo: New Agent Task…** in the command palette asks the same questions. Milo starts only the agent you name, never switches your checkout, and never pushes, merges or cleans up. See [starting an agent task](docs/setup.md#start-an-agent-task).
@@ -102,9 +110,10 @@ In Rex, start a coding agent on a task without leaving your pane. `milo task new
 | `milo` (Home) | Choose Outline, History, Usage or settings. No first-run guide on this path. Quit a pane to return to Home. | The existing settings and maintenance Home, with a first-run guide. |
 | `milo outline [DIR]` or `milo DIR` | Browse and search a plain folder or Git worktree; open a file in place. | Managed sidebar, floating reader tabs, optional shell-following and temporary outline peek. |
 | `milo history [DIR]` | Browse Git commits, expand a commit and read its file at that revision in place. | Managed sidebar and floating reader tabs. |
-| `milo view FILE` / `--edit` / `--line LINE` / `--commit ID` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to either to mark a source line. Edit and save working text files explicitly. | [Open a file named in a pane's output](docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
+| `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to mark a source line; using it with `--commit` is newer than v0.1.10. Edit and save working text files explicitly. | [Open a file named in a pane's output](docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
 | `milo review PATCH [--from NAME]` | Read a handed-over patch in place. | `--float` can open the review from a non-interactive caller in a Rex pane. |
-| `milo compare BASE [TIP]` / `--print` / `--first FILE` | [Review a branch](docs/panes.md#reviewing-a-branch) from its merge base with `BASE`, pinned to those commits, with uncommitted work listed apart. Read each file from its first change, or print where it is. | Runs in any Rex pane. |
+| `milo compare BASE [TIP]` (main) | [Review a branch](docs/panes.md#reviewing-a-branch) from the merge base. Mark reviewed files and copy notes tied to the pinned commits. | Runs in any Rex pane. |
+| `milo compare --between OLD NEW` (main) | [Compare exact commits](docs/panes.md#comparing-two-exact-snapshots), without marks or notes. Both forms support `--print`, `--first FILE` and `--open FILE`. | Runs in any Rex pane. |
 | `milo tabs [--last]` | Preview and reopen the tabs the reader last had open in this worktree, or a set of tabs you saved under a name. | **Milo: Reopen Last Reader Tabs…** and **Milo: Open a Reader Tab Set…** open the same lists in a floating pane. |
 | `milo usage` / `usage --menu-stream` | Show available local figures in a pane, or emit a stream for the menu app. No provider sign-in required. | Optional compact Usage rail. |
 | `milo setup` | Terminal settings, including icon, Git mark and usage choices. The explicit command offers a skippable first-run guide. | Try, save, repair or remove managed layouts. |
