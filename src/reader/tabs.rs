@@ -433,7 +433,10 @@ impl Tabs {
             return self.remove_shown();
         }
         self.closing = true;
-        if self.pass(Key::Esc) == After::Leave { After::Leave } else { After::Stay }
+        match self.pass(Key::Esc) {
+            after @ (After::Leave | After::LeaveFloat) => after,
+            _ => After::Stay,
+        }
     }
 
     fn remove_shown(&mut self) -> After {
@@ -1708,6 +1711,24 @@ mod tests {
         assert!(!tabs.holds_drafts());
         assert_eq!(fs::read_to_string(f.root.join("b.txt")).unwrap(), "second\n");
         assert!(kept_drafts(&f).is_empty());
+    }
+
+    #[test]
+    fn closing_the_last_clean_editor_in_a_float_requests_native_close() {
+        let f = Fixture::folder();
+        f.write("a.txt", "first\n");
+        for saved in [false, true] {
+            let mut tabs = opened(&f, &["a.txt"]);
+            tabs.close_float = true;
+            tabs.key(Key::Char('e'));
+            if saved {
+                typed(&mut tabs, "saved ");
+                tabs.key(Key::Ctrl(b's'));
+            }
+            assert!(tabs.editing());
+            assert!(!tabs.holds_drafts());
+            assert_eq!(tabs.key(Key::Ctrl(b'w')), After::LeaveFloat);
+        }
     }
 
     #[test]
