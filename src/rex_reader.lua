@@ -14,7 +14,7 @@ end
 local opened = rex.session.new_layer{
   window_id = info.block.window_id, bounds = {0.12, 0.08, 0.76, 0.84}, focus = true,
   layout = {block = {flavor = "com.superlogical.terminal.shell", label = a.label,
-    options = {command = command, shell = "none", cwd = a.cwd}}},
+    options = {command = command, shell = "none", login = false, cwd = a.cwd}}},
 }
 local block = opened and opened.block_ids and opened.block_ids[1]
 if not block then return end
