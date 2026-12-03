@@ -758,7 +758,7 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
             if let Some(spot) = spot {
                 reader.go_to(spot, std::time::Instant::now());
             }
-            Ok(Box::new(Tabs::new(reader)))
+            Ok(Box::new(Tabs::new(reader).with_owned_float()))
         }),
         Command::Edit(file) => run(Start::Reading(file_dir(Path::new(file))), &|| {
             let path = Path::new(file);

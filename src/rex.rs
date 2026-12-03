@@ -2,6 +2,8 @@
 
 mod attention;
 #[cfg(unix)]
+mod local;
+#[cfg(unix)]
 mod preview;
 mod server;
 pub(crate) mod task;
@@ -644,6 +646,44 @@ pub fn focus(block: &str, file: &Path) -> bool {
     let Some(target) = Target::current() else { return false };
     let args = format!(r#"{{"block":{},"label":{}}}"#, json(block), file_label(file));
     script(Some(&target), target.selector(), include_str!("rex_reader_show.lua"), ["--args", &args]).is_some()
+}
+
+#[cfg(unix)]
+fn reader_float(encoded: &str) -> Option<(&str, &str, &str)> {
+    let mut ids = encoded.split_ascii_whitespace();
+    let session = exact_id(OsStr::new(ids.next()?), "session:")?;
+    let tab = exact_id(OsStr::new(ids.next()?), "window:")?;
+    let origin = exact_block(OsStr::new(ids.next()?))?;
+    ids.next().is_none().then_some((session, tab, origin))
+}
+
+pub(crate) fn owns_reader_float() -> bool {
+    #[cfg(unix)]
+    {
+        term::host() == term::Host::Rex
+            && std::env::var("MILO_READER_FLOAT").ok().as_deref().and_then(reader_float).is_some()
+    }
+    #[cfg(windows)]
+    false
+}
+
+pub(crate) fn close_reader_float(directory: &Path) {
+    #[cfg(unix)]
+    let _ = (|| {
+        let encoded = std::env::var("MILO_READER_FLOAT").ok()?;
+        let (session, tab, origin) = reader_float(&encoded)?;
+        let mut rex = local::Rex::local(directory)?;
+        if rex.caller == origin || rex.session.as_deref().is_some_and(|id| id != session) {
+            return None;
+        }
+        rex.session = Some(session.to_owned());
+        let base = rex.arguments();
+        let pid = std::process::id();
+        let args = format!(r#"{base},"tab":"{tab}","origin":"{origin}","pid":{pid}}}"#);
+        rex.request(include_str!("rex_reader_close.lua"), &args)
+    })();
+    #[cfg(windows)]
+    let _ = directory;
 }
 
 /// The label of a reader showing `file`: the file's name.
