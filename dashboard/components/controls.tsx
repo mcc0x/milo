@@ -256,7 +256,7 @@ export function GroupCard({ group, title, actions, children }: {
         <div className="group-titleline">
           <h2 id={id} tabIndex={-1}>{title}</h2>
           <div className="scope-actions">
-            {settings.inherit ? (
+            {unavailable ? null : settings.inherit ? (
               <Disclosure id={`scope-${group}`} label={`${origin} ▾`} accessibleName={`${origin} options`}>
                 <button type="button" className="button text-button" id={`inherit-${group}`} disabled={paused}
                   onClick={() => {

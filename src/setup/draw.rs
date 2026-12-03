@@ -385,6 +385,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
                 None => "Alert settings unreadable",
                 Some(summary) => summary.health.label(),
             },
+            Panel::Health if !self.inside && cfg!(windows) => "Rex integration isn’t supported on Windows",
             Panel::Health if !self.inside => "Outside Rex",
             Panel::Health if self.saved.is_none() => "Rex settings unreadable",
             Panel::Health if self.installed => "Rex integration installed",
