@@ -24,6 +24,7 @@ pub enum After {
     Stay,
     Help,
     Leave,
+    LeaveFloat,
     Open(crate::home::Destination),
     OpenWeb,
 }
@@ -600,14 +601,28 @@ fn without_a_terminal() -> &'static str {
 enum Exit {
     Done,
     OpenWeb,
+    CloseFloat,
 }
 
 fn run_entered(start: Start<'_>, open: &Open<'_>, terminal: &mut Session) -> Result<(), String> {
+    let directory = match start {
+        Start::Reading(directory) => Some(directory),
+        _ => None,
+    };
     let mut screen = Screen::for_terminal(terminal.capabilities());
     let exit = pane_loop(start, open, terminal, &mut screen);
     screen.release_pictures(|bytes| terminal.finish(bytes));
     match exit? {
         Exit::Done => Ok(()),
+        Exit::CloseFloat => {
+            terminal.restore();
+            if let Some(directory) = directory
+                && !term::TERMINATED.load(Ordering::Relaxed)
+            {
+                crate::rex::close_reader_float(directory);
+            }
+            Ok(())
+        }
         Exit::OpenWeb => {
             terminal.restore();
             // Home has no port selector; a second worktree needs its own session.
@@ -816,6 +831,7 @@ fn pane_loop(start: Start<'_>, open: &Open<'_>, terminal: &mut Session, screen: 
                             changed_pane = true;
                         }
                         After::OpenWeb => return Ok(Exit::OpenWeb),
+                        After::LeaveFloat => return Ok(Exit::CloseFloat),
                         After::Help => {
                             if Page::fits(screen) {
                                 help = Some(pane.help());
@@ -1029,6 +1045,7 @@ mod tests {
                 let launched = match exit {
                     Ok(Exit::OpenWeb) => true,
                     Ok(Exit::Done) => false,
+                    Ok(Exit::CloseFloat) => panic!("an ordinary pane requested a floating Reader close"),
                     Err(error) => panic!("{error}"),
                 };
                 assert_eq!(launched, expected.is_some(), "{keys:?}");

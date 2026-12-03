@@ -7,11 +7,10 @@ use std::io::{Read as _, Seek as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
-use std::time::Duration;
 
-use super::{Target, exact_block, exact_id, json, parent_program, scripted, socket_path, uuid};
+use super::local::{Project, Rex};
+use super::{exact_block, exact_id, json, uuid};
 use crate::fs_ops;
 use crate::native::trusted;
 
@@ -19,7 +18,7 @@ const CONTEXT: &str = "Open Milo in a local Rex pane to preview Markdown.";
 const ANCHOR: &str = "Could not identify this tab's shell for Markdown preview.";
 const FAILED: &str = "Rex could not open Markdown preview.";
 const RECORD: &str = "Milo could not record the preview pane.";
-const WAIT: Duration = Duration::from_secs(3);
+const PREVIEW: &str = include_str!("preview.lua");
 const SOURCE: &str = "MILO_PREVIEW_SOURCE";
 static ANCHOR_ID: OnceLock<OsString> = OnceLock::new();
 
@@ -32,101 +31,9 @@ pub(super) fn anchor_argument() -> Option<&'static str> {
     ANCHOR_ID.get().map(|id| exact_block(id).unwrap_or("-"))
 }
 
-struct Project {
-    path: PathBuf,
-    device: u64,
-    inode: u64,
-}
-
-impl Project {
-    fn open(root: &Path) -> Option<Self> {
-        let path = root.canonicalize().ok()?;
-        let meta = path.metadata().ok()?;
-        Some(Self { path, device: meta.dev(), inode: meta.ino() })
-    }
-
-    /// Also reject aliases for the project on case-insensitive filesystems.
-    fn outside(&self, path: &Path) -> bool {
-        !path.starts_with(&self.path)
-            && !path.ancestors().any(|p| p.metadata().is_ok_and(|m| (m.dev(), m.ino()) == (self.device, self.inode)))
-    }
-}
-
-fn trusted_rex(root: &Path) -> Option<PathBuf> {
-    let cwd = Path::new(".");
-    let from_parent = parent_program();
-    let from_rex = std::env::var_os("REX_BIN_DIR").map(|dir| PathBuf::from(dir).join("rex"));
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    trusted::find("rex", Some(root), cwd, from_parent.as_deref(), OsStr::new(""))
-        .or_else(|| trusted::find("rex", Some(root), cwd, from_rex.as_deref(), &path))
-}
-
 fn executable(project: &Project, path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     trusted::find(name, Some(&project.path), Path::new("."), Some(path), OsStr::new(""))
-}
-
-struct Rex {
-    exe: PathBuf,
-    project: Project,
-    /// Known from the start only where an older Rex named it. Otherwise Rex says which
-    /// session holds the caller's block, in the same request that finds its tab.
-    session: Option<String>,
-    caller: String,
-    endpoint: Option<String>,
-    uid: u32,
-}
-
-impl Rex {
-    fn local(root: &Path) -> Option<Self> {
-        let target = Target::current()?;
-        let session = match &target.session {
-            Some(session) => Some(exact_id(session, "session:")?.to_owned()),
-            None => None,
-        };
-        let caller = exact_block(&target.block)?.to_owned();
-        let project = Project::open(root)?;
-        let exe = trusted_rex(root)?;
-        let endpoint = match std::env::var_os("REX_SERVER") {
-            Some(endpoint) if !endpoint.is_empty() && endpoint != "localhost" => {
-                let path = socket_path(endpoint.to_str()?)?.canonicalize().ok()?;
-                if !project.outside(&path) || super::socket_identity(path.to_str()?).is_none() {
-                    return None;
-                }
-                Some(path.to_str()?.to_owned())
-            }
-            _ => None,
-        };
-        // SAFETY: Getting our own effective user ID touches no memory.
-        let uid = unsafe { libc::geteuid() };
-        Some(Self { exe, project, session, caller, endpoint, uid })
-    }
-
-    fn request(&self, args: &str) -> Option<String> {
-        let mut command = Command::new(&self.exe);
-        command.env_clear().env("PATH", "/usr/bin:/bin").current_dir("/").arg("--autostart=false");
-        // Keep local socket discovery, not the project's loader, Lua, shell or Rex overrides.
-        for name in ["HOME", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
-            if let Some(dir) = std::env::var_os(name).map(PathBuf::from)
-                && dir.is_absolute()
-                && dir.canonicalize().is_ok_and(|path| self.project.outside(&path))
-            {
-                command.env(name, dir);
-            }
-        }
-        if let Some(endpoint) = &self.endpoint {
-            command.args(["-S", endpoint]);
-        }
-        // A whole block ID selects the session that holds it.
-        let session = self.session.as_deref().unwrap_or(&self.caller);
-        command.args(["--timeout", "1s", "do", "-", "-s", session, "-b", &self.caller, "--args", args]);
-        scripted(&mut command, include_str!("preview.lua"), WAIT)
-    }
-
-    fn arguments(&self) -> String {
-        let session = self.session.as_ref().map_or_else(String::new, |id| format!(r#""session":"{id}","#));
-        format!(r#"{{"uid":{},{session}"caller":"{}""#, self.uid, self.caller)
-    }
 }
 
 fn source(encoded: Option<&str>) -> Option<String> {
@@ -209,7 +116,7 @@ pub(crate) fn launch(root: &Path, tool: &Path, file: &Path) -> Result<(), &'stat
     let tool = executable(&rex.project, tool).ok_or("Could not find a trusted tkmp executable.")?;
     let env = executable(&rex.project, Path::new("/usr/bin/env")).ok_or(FAILED)?;
     let file = file.to_str().filter(|_| file.is_absolute()).ok_or(FAILED)?;
-    let reply = rex.request(&format!("{}}}", rex.arguments())).ok_or(CONTEXT)?;
+    let reply = rex.request(PREVIEW, &format!("{}}}", rex.arguments())).ok_or(CONTEXT)?;
     let tab = tab(&reply).ok_or(CONTEXT)?;
     let (instance, window) = (tab.instance, tab.window);
     if rex.session.as_deref().is_some_and(|session| session != tab.session) {
@@ -231,7 +138,7 @@ pub(crate) fn launch(root: &Path, tool: &Path, file: &Path) -> Result<(), &'stat
     let request = format!(
         r#"{base},"window":"{window}","instance":"{instance}","old":"{old}","anchor":{anchor},"source":{origin},"command":[{command}]}}"#
     );
-    let reply = rex.request(&request).ok_or(FAILED)?;
+    let reply = rex.request(PREVIEW, &request).ok_or(FAILED)?;
     let new = exact_block(OsStr::new(&reply)).ok_or(match reply.as_str() {
         "context" => CONTEXT,
         "zoomed" => "Unzoom this Rex tab before opening Markdown preview.",

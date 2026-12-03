@@ -78,6 +78,7 @@ pub struct Tabs {
     rescope: Cell<bool>,
     /// The shown tab closes once its edit has ended.
     closing: bool,
+    close_float: bool,
     /// Where the tabs are remembered, found when first needed: a reader that
     /// is only read looks nothing up until it closes.
     memory: OnceCell<Option<Memory>>,
@@ -193,9 +194,15 @@ impl Tabs {
             hits: Vec::new(),
             rescope: Cell::new(false),
             closing: false,
+            close_float: false,
             memory: OnceCell::new(),
             reopen: None,
         }
+    }
+
+    pub fn with_owned_float(mut self) -> Self {
+        self.close_float = rex::owns_reader_float();
+        self
     }
 
     /// A reader of the chosen tabs of a list, in their saved order, showing the one that
@@ -426,13 +433,16 @@ impl Tabs {
             return self.remove_shown();
         }
         self.closing = true;
-        if self.pass(Key::Esc) == After::Leave { After::Leave } else { After::Stay }
+        match self.pass(Key::Esc) {
+            after @ (After::Leave | After::LeaveFloat) => after,
+            _ => After::Stay,
+        }
     }
 
     fn remove_shown(&mut self) -> After {
         self.closing = false;
         if self.tabs.len() == 1 {
-            return After::Leave;
+            return if self.close_float { After::LeaveFloat } else { After::Leave };
         }
         self.tabs.remove(self.shown);
         self.shown = self.shown.min(self.tabs.len() - 1);
@@ -1675,6 +1685,50 @@ mod tests {
         assert!(rows[0].contains("c.txt") && rows[1].ends_with("third"), "{rows:?}");
         tabs.key(Key::Char('e'));
         assert_eq!(tabs.key(Key::Ctrl(b'w')), After::Leave);
+    }
+
+    #[test]
+    fn a_floating_reader_requests_native_close_only_after_its_last_tab_is_closed() {
+        let f = Fixture::folder();
+        f.write("a.txt", "first\n");
+        f.write("b.txt", "second\n");
+        let mut tabs = opened(&f, &["a.txt", "b.txt"]);
+        tabs.close_float = true;
+        assert_eq!(tabs.key(Key::Char('/')), After::Stay);
+        assert_eq!(tabs.key(Key::Esc), After::Stay);
+        assert_eq!(tabs.tabs.len(), 2);
+        assert_eq!(tabs.key(Key::Esc), After::Stay);
+        assert_eq!(tabs.tabs.len(), 1);
+
+        tabs.key(Key::Char('e'));
+        typed(&mut tabs, "draft ");
+        assert_eq!(tabs.key(Key::Ctrl(b'w')), After::Stay);
+        assert!(tabs.reader().asking());
+        assert_eq!(tabs.key(Key::Esc), After::Stay);
+        assert!(tabs.holds_drafts());
+        assert_eq!(tabs.key(Key::Ctrl(b'w')), After::Stay);
+        assert_eq!(tabs.key(Key::Char('d')), After::LeaveFloat);
+        assert!(!tabs.holds_drafts());
+        assert_eq!(fs::read_to_string(f.root.join("b.txt")).unwrap(), "second\n");
+        assert!(kept_drafts(&f).is_empty());
+    }
+
+    #[test]
+    fn closing_the_last_clean_editor_in_a_float_requests_native_close() {
+        let f = Fixture::folder();
+        f.write("a.txt", "first\n");
+        for saved in [false, true] {
+            let mut tabs = opened(&f, &["a.txt"]);
+            tabs.close_float = true;
+            tabs.key(Key::Char('e'));
+            if saved {
+                typed(&mut tabs, "saved ");
+                tabs.key(Key::Ctrl(b's'));
+            }
+            assert!(tabs.editing());
+            assert!(!tabs.holds_drafts());
+            assert_eq!(tabs.key(Key::Ctrl(b'w')), After::LeaveFloat);
+        }
     }
 
     #[test]

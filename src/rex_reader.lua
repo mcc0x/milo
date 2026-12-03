@@ -7,7 +7,8 @@ if a.preview_origin then
   -- Carry the originating tab and pane into a Reader, not the current focus.
   local origin = a.preview_origin == "" and "caller " .. rex.block_id or "shell " .. a.preview_origin
   local source = table.concat({rex.session_id, info.block.window_id, origin}, " ")
-  command = {"/usr/bin/env", "MILO_PREVIEW_SOURCE=" .. source}
+  local owner = table.concat({rex.session_id, info.block.window_id, rex.block_id}, " ")
+  command = {"/usr/bin/env", "MILO_PREVIEW_SOURCE=" .. source, "MILO_READER_FLOAT=" .. owner}
   for _, word in ipairs(a.command) do command[#command + 1] = word end
 end
 local opened = rex.session.new_layer{
