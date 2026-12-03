@@ -14,7 +14,7 @@ use crate::ui::{self, ADD, FAINT, HEADING};
 use crate::width::{char_width, str_width};
 
 use super::preview::{Preview, Rect, pane_label};
-use super::{Claude, Confirm, Panel, Row, SECTIONS, SaveKind, Scope, Setup, Side, TUNE};
+use super::{Claude, Confirm, Panel, Row, SECTIONS, SaveKind, Scope, Setup, Side, TUNE, UNSUPPORTED_LAYOUT};
 
 const ACCENT: Style = Style::fg(screen::CYAN);
 const UNSAVED: Style = Style::fg(screen::YELLOW).bold();
@@ -404,6 +404,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
 
     fn intro(&self) -> Option<&'static str> {
         Some(match self.panel {
+            Panel::Layout if !self.inside && cfg!(windows) => UNSUPPORTED_LAYOUT,
             Panel::Layout if !self.inside => {
                 "Open setup in Rex to arrange tabs. The panes work anywhere: milo outline, milo history, milo usage."
             }

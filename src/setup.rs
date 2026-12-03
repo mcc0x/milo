@@ -51,6 +51,7 @@ const PREFS_SAVE: &str = "Could not save Milo's pane preferences.";
 const PREFS_INHERIT: &str = "Could not clear this worktree's pane preferences.";
 const MAINTENANCE_DRAFT: &str = "Save or discard the layout and Claude Code edits before changing the integration.";
 const REOPEN_PANES: &str = "Reopen panes to apply.";
+const UNSUPPORTED_LAYOUT: &str = "Managed Rex layouts aren’t supported on Windows.";
 const NO_PREFS_CHANGES: &str = "No pane preference changes to save.";
 
 const PRESENCE_UNAVAILABLE: &str = "Could not find your settings folders.";
@@ -278,8 +279,8 @@ pub struct Setup<R = fn(&[&OsStr]) -> bool> {
 
 impl Setup {
     pub fn open() -> Self {
-        let inside = rex::inside();
-        let target = rex::Target::current();
+        let inside = rex::PaneContext::current().managed();
+        let target = inside.then(rex::Target::current).flatten();
         let store = Store::real();
         // For scoped settings use the caller's shell, never the focused pane.
         let (root, tab_size) = if inside {

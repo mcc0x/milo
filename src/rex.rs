@@ -580,6 +580,31 @@ pub fn inside() -> bool {
     inside_with(inherited_id("REX_SESSION"), inherited_id("REX_BLOCK"), term::host(), detached())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneContext {
+    Standalone,
+    TerminalOnly,
+    Managed,
+}
+
+impl PaneContext {
+    pub(crate) fn current() -> Self {
+        Self::from_capabilities(inside(), ASKS_REX)
+    }
+
+    fn from_capabilities(inside: bool, supported: bool) -> Self {
+        match (inside, supported) {
+            (false, _) => Self::Standalone,
+            (true, false) => Self::TerminalOnly,
+            (true, true) => Self::Managed,
+        }
+    }
+
+    pub(crate) fn managed(self) -> bool {
+        self == Self::Managed
+    }
+}
+
 fn inside_with(session: Option<OsString>, block: Option<OsString>, host: term::Host, detached: bool) -> bool {
     // Rex preview.23 and later name only the block, which then has to be enough for a target.
     let Some(session) = session else { return Target::inherited(None, block, host, detached).is_some() };
@@ -1061,8 +1086,8 @@ fn unhex(code: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Frame, ShellChange, ShellNews, Target, exact_block, finished, inside_with, json, layout_catalog, probe_output,
-        reader_command, reader_label, review_command, scripted, socket_path,
+        Frame, PaneContext, ShellChange, ShellNews, Target, exact_block, finished, inside_with, json, layout_catalog,
+        probe_output, reader_command, reader_label, review_command, scripted, socket_path,
     };
     use crate::term::Host;
     use std::ffi::OsStr;
@@ -1070,6 +1095,18 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn managing_panes_needs_both_a_rex_terminal_and_platform_support() {
+        use PaneContext::{Managed, Standalone, TerminalOnly};
+        for (inside, supported, expected) in
+            [(false, false, Standalone), (false, true, Standalone), (true, false, TerminalOnly), (true, true, Managed)]
+        {
+            let context = PaneContext::from_capabilities(inside, supported);
+            assert_eq!(context, expected);
+            assert_eq!(context.managed(), inside && supported);
+        }
+    }
 
     #[test]
     fn unix_socket_urls_decode_once_and_plain_paths_are_literal() {

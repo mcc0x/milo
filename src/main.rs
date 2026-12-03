@@ -723,7 +723,11 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
             }
             let result = run(Start::Reading(Path::new(".")), &|| {
                 Ok(workflow::project(open_repo(None)?, None, Role::Outline, |repo, prefs| {
-                    Box::new(Outline::with_preferences(repo, rex::inside(), prefs).into_peek().refreshing_away())
+                    Box::new(
+                        Outline::with_preferences(repo, rex::PaneContext::current().managed(), prefs)
+                            .into_peek()
+                            .refreshing_away(),
+                    )
                 }))
             });
             setup::return_from_peek(origin);
@@ -783,7 +787,7 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
             } else {
                 || Ok(Box::new(setup::Setup::open()))
             };
-            if (command == Command::Setup || rex::inside()) && setup::needs_welcome()? {
+            if (command == Command::Setup || rex::PaneContext::current().managed()) && setup::needs_welcome()? {
                 run(Start::Welcome(destination), &|| Ok(Box::new(setup::Welcome::open()?)))
             } else {
                 run(Start::Loaded, &destination)
@@ -864,12 +868,12 @@ fn open_history(path: Option<&OsStr>) -> Result<Box<dyn Pane>, String> {
 }
 
 fn outline(repo: Repo, prefs: &preferences::Preferences) -> Box<dyn Pane> {
-    Box::new(Outline::with_preferences(repo, rex::inside(), prefs).refreshing_away())
+    Box::new(Outline::with_preferences(repo, rex::PaneContext::current().managed(), prefs).refreshing_away())
 }
 
 fn history(repo: Repo, prefs: &preferences::Preferences) -> Box<dyn Pane> {
     Box::new(
-        History::new(repo, rex::inside())
+        History::new(repo, rex::PaneContext::current().managed())
             .refreshing_away()
             .with_follow_new(prefs.history_follow_new)
             .with_appearance(prefs.icons.effective(), prefs.text_git_marks),
