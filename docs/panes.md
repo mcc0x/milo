@@ -1,7 +1,5 @@
 # Using the panes
 
-This guide follows the main branch. Branch comparison (`milo compare`), Reader Find, go-to-line and Markdown sections are newer than the [v0.1.10 downloads](https://github.com/mcc0x/milo/releases/tag/v0.1.10). Check the installed binary’s `--help` and the pane’s `?` for available commands and keys.
-
 Use a UTF-8, xterm-compatible terminal that supports cursor positioning and an alternate screen, or Windows Terminal on native Windows. Both input and output must be terminals. Hardware VTs and the Linux text console are not supported; a non-`dumb` `TERM` alone does not establish compatibility. With redirected output, `TERM=dumb` or `TERM=linux`, use `milo doctor`, `milo COMMAND --help` or another text command instead. Standalone panes do not need Rex or a particular shell.
 
 Outline and History start in the current directory unless you give them a path. Inside a Git repository they use its root, even when you start in a subfolder. In a plain folder, Outline shows just the files and History says it is not a Git project. To outline a directory named like a command, give its path explicitly: `milo ./history`.

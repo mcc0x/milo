@@ -4,9 +4,7 @@
 
 ## Install
 
-Use the [v0.1.10 release](https://github.com/mcc0x/milo/releases/tag/v0.1.10) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.1.10/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
-
-The platform downloads below are pinned. The [workflow guide on main](https://github.com/mcc0x/milo/blob/main/docs/panes.md) describes source builds and may show commands or keys that the downloads don’t have.
+Use the [v0.2.0 release](https://github.com/mcc0x/milo/releases/tag/v0.2.0) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.2.0/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
 
 ### macOS
 
@@ -16,7 +14,7 @@ On Apple Silicon with macOS 13 or later, install from the Homebrew tap:
 brew install mcc0x/milo/milo
 ```
 
-Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.1.10/install.sh), check its hash and run it:
+Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.2.0/install.sh), check its hash and run it:
 
 ```sh
 shasum -a 256 install.sh
@@ -39,7 +37,7 @@ If Brew lists the expected version but the shell still finds a script- or source
 
 ### Linux
 
-On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.1.10/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.1.10/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
+On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.2.0/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.2.0/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
 
 ```sh
 sha256sum install-linux.sh milo-x86_64-unknown-linux-gnu
@@ -52,7 +50,7 @@ The release is qualified for standalone use on glibc x86-64, not musl, WSL or ot
 
 ### Windows
 
-On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.1.10/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.1.10/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
+On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.2.0/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.2.0/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -Path .\install-windows.ps1, .\milo-x86_64-pc-windows-msvc.exe
@@ -83,11 +81,11 @@ From the directory you want to browse, run `milo outline`, `milo history` or `mi
 
 Choose **Terminal settings** for local preferences; you do not need to arrange a layout to save them. To use the browser editor without launching anything externally, run `milo web --no-open` and open its private link yourself. Install Git if you want Git history and change marks; Outline can browse ordinary folders without it. See the [command and feature matrix](../README.md#what-works-in-each-terminal).
 
-On main, [branch review and exact comparison](panes.md#reviewing-a-branch) also run without Rex. Use `milo compare --help` to check whether your installed build includes them.
+[Branch review and exact comparison](panes.md#reviewing-a-branch) also run without Rex.
 
 ## Anonymous usage counts
 
-Counts are on by default in the v0.1.10 release binaries, including Homebrew. Ordinary source builds have no reporting endpoint. The first eligible interactive launch records only that Milo has opened on this installation and sends nothing. A later launch can report. To opt out before opening Milo, use `export MILO_TELEMETRY=0` in a macOS or Linux shell or `$env:MILO_TELEMETRY = '0'` in PowerShell before launching it from that shell. This overrides a saved On preference for that process. To save a choice for all your projects, run `milo web` and open **Integrations → Anonymous usage counts**. Neither a worktree preference nor a settings import can change this choice.
+Counts are on by default in the v0.2.0 release binaries, including Homebrew. Ordinary source builds have no reporting endpoint. The first eligible interactive launch records only that Milo has opened on this installation and sends nothing. A later launch can report. To opt out before opening Milo, use `export MILO_TELEMETRY=0` in a macOS or Linux shell or `$env:MILO_TELEMETRY = '0'` in PowerShell before launching it from that shell. This overrides a saved On preference for that process. To save a choice for all your projects, run `milo web` and open **Integrations → Anonymous usage counts**. Neither a worktree preference nor a settings import can change this choice.
 
 An active installation is a user-level Milo installation that opens an eligible interactive pane. Standalone pane launches count; in Rex only opening Home or terminal Settings counts, so automatically started sidebars don't. Milo can report once per UTC day; the report contains the date and two yes/no values: first reporting install, and first active day this calendar month. It contains no identifier, version, OS, repository, account, prompt or agent usage. CI, background helpers and noninteractive commands don't report. Leaving a pane open overnight doesn't count another day. The receiver keeps daily new and active totals and calendar-month active totals. Monthly active is **not** the sum of daily active.
 
@@ -133,7 +131,7 @@ rex.set("resume.trust.milo", {
 })
 ```
 
-After the server restarts, the sidebar's panes run Milo again in their folders at the saved width. Doctor then reports the live sidebar, **Milo: Arrange This Tab** leaves it as it is, and a divider you drag is remembered for that worktree as usual. With Homebrew's launcher this needs a Milo release after 0.1.10; 0.1.10 starts the panes but Doctor cannot verify them and Arrange stops without changing anything. Rex starts the panes through the launcher path, so after you upgrade Milo, run `milo setup --repair` while Rex is running, and the next restart starts the new version. Until then, a restarted pane that still runs a replaced version is reported as not verified, and Milo closes nothing. To turn it off, delete the rule and restart the Rex server: the sidebar comes back as shells and Arrange works as described above.
+After the server restarts, the sidebar's panes run Milo again in their folders at the saved width. Doctor then reports the live sidebar, **Milo: Arrange This Tab** leaves it as it is, and a divider you drag is remembered for that worktree as usual. With Homebrew's launcher, use Milo 0.2.0 or later so Doctor can verify the resumed panes. Rex starts the panes through the launcher path, so after you upgrade Milo, run `milo setup --repair` while Rex is running, and the next restart starts the new version. Until then, a restarted pane that still runs a replaced version is reported as not verified, and Milo closes nothing. To turn it off, delete the rule and restart the Rex server: the sidebar comes back as shells and Arrange works as described above.
 
 Rex decides whether a program resumes, so a rule that doesn't match how the panes were started, an older server, or a missing launcher leaves shells. The rule covers only Outline, History and Usage, and with `detect = true` Rex also restarts one of these commands that you ran by hand in a terminal. Homebrew's launcher is recognised on macOS 12.3 or later and on Linux with a standard `/usr/bin/readlink` and `/bin/test`; elsewhere Doctor cannot verify the panes. It restarts programs after the Rex server restarts, not after a machine reboot, and it does not bring back other programs or their state. [#162](https://github.com/mcc0x/milo/issues/162) tracks this feature.
 
@@ -197,7 +195,7 @@ The agent must be installed: its program is looked for by that name on your shel
 
 The agent runs with the environment of a new shell tab: your login shell's, with its interactive startup files read. An agent that starts and then exits within a moment is reported as a failure, and its session stays open so that you can read why.
 
-**If you interrupt a launch.** On main, Milo reports a worktree it already created without removing it. If interrupted while Git is still adding it, check `git worktree list`. If interrupted while waiting for Rex, check whether the session exists before retrying; Milo may not know whether Rex created it.
+**If you interrupt a launch.** Milo reports a worktree it already created without removing it. If interrupted while Git is still adding it, check `git worktree list`. If interrupted while waiting for Rex, check whether the session exists before retrying; Milo may not know whether Rex created it.
 
 **From the command palette.** **Milo: New Agent Task…** asks the same questions in Rex's own prompts and then runs the same `milo task new`. It uses the project of the shell you run it from. It lists the agents installed on that host and skips the question when only one is; it offers the project's worktrees and **New worktree…**, which asks for a branch and where it starts; then it asks for the task. Closing any question ends the action with nothing created. From `rex do` or a key binding, pass any of `agent`, `worktree`, `branch`, `base` and `prompt` to skip that question: `rex do milo_new_agent_task agent=codex branch=fix/typo base=main prompt="Fix the typo in the README"`. The action answers with the worktree and the session ID. Rex starts actions with a short system search path, so here the agents are looked for on the path your login shell sets up, including what `~/.zshrc` or its like adds.
 
@@ -205,7 +203,7 @@ The agent runs with the environment of a new shell tab: your login shell's, with
 
 ## Browser editor
 
-Run `milo web` from the project you want to configure, or choose **Open browser settings** from Milo Home. Milo opens the editor through a short-lived private file so it doesn’t pass the session key to the launcher. On Linux, builds from main use `/run/user/UID/snap.firefox` for that file when they detect Firefox Snap as the default browser, because that browser can’t read the ordinary `/tmp` file. If your browser can’t open the file, open the private link printed in the terminal instead. `milo web --no-open` prints that link without opening a browser. The link is printed at once; a page opened from it waits the moment Milo takes to read your settings. Keep the command running while you edit. The page is served by the Milo executable on this machine, not by usemilo.net. No account, network service, or separate frontend install is needed. Don’t share the link.
+Run `milo web` from the project you want to configure, or choose **Open browser settings** from Milo Home. Milo opens the editor through a short-lived private file so it doesn’t pass the session key to the launcher. On Linux, when Firefox Snap is the default browser, Milo uses `/run/user/UID/snap.firefox` for that file because the browser can’t read the ordinary `/tmp` file. If your browser can’t open the file, open the private link printed in the terminal instead. `milo web --no-open` prints that link without opening a browser. The link is printed at once; a page opened from it waits the moment Milo takes to read your settings. Keep the command running while you edit. The page is served by the Milo executable on this machine, not by usemilo.net. No account, network service, or separate frontend install is needed. Don’t share the link.
 
 ![The local editor’s Integrations page for an example worktree, with Rex automation, Discord presence and alert forwarding all off](img/web-settings.webp)
 
@@ -219,7 +217,7 @@ Use **Layout** for pane order and sizes, **Panes** for Outline, History and shar
 
 After saving, the confirmation names the destination: global defaults, the current worktree, or the active Claude profile. If open panes still use the old preferences, the browser keeps **Reopen panes to apply** in the project bar after the confirmation fades. Editing again clears the reminder.
 
-Terminal Settings and the browser editor check for intervening changes before saving preferences or removing a worktree override. If another editor saved first, review the current values rather than overwriting them. In the browser editor on main, discard the stale draft to reload the saved values; in terminal Settings, reopen Settings. In terminal Settings, save or discard layout and Claude drafts before repairing or removing integrations.
+Terminal Settings and the browser editor check for intervening changes before saving preferences or removing a worktree override. If another editor saved first, review the current values rather than overwriting them. In the browser editor, discard the stale draft to reload the saved values; in terminal Settings, reopen Settings. In terminal Settings, save or discard layout and Claude drafts before repairing or removing integrations.
 
 In **Health**, run a check of saved settings and the live layout. If the original Rex tab is no longer available, Health warns unless it finds a more serious issue. Saving settings or changing the live layout clears the old result; run the check again for an updated verdict.
 
@@ -246,7 +244,7 @@ Rex compatibility: checked with API 19. Milo’s checked revision is inside the 
 Rex apps: open on this computer
 ```
 
-Milo’s Rex files are checked against API revision 19 (Rex Server & CLI 0.1.0-preview.23). On main, Doctor and Health report the server’s API range. A newer range that still covers 19 is not a warning. A range that ends below or starts above 19 is a warning; if the server reports too little to tell, Milo says so. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
+Milo’s Rex files are checked against API revision 19 (Rex Server & CLI 0.1.0-preview.23). Doctor and Health report the server’s API range. A newer range that still covers 19 is not a warning. A range that ends below or starts above 19 is a warning; if the server reports too little to tell, Milo says so. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
 
 Milo acts on the pane it was run in, never on whichever pane has focus. It knows that pane from `REX_BLOCK`, which Rex sets in every terminal, and lets Rex find the session that holds it. Rex before preview.23 also set `REX_SESSION`; where a terminal still has it, Milo uses that session as before.
 
@@ -354,7 +352,7 @@ Saving installs these actions in the Rex command palette:
 | Milo: Reset Saved Layout… | `milo_reset_layout` |
 | Milo: Name Session from This Project | `milo_name_session` |
 | Milo: New Agent Task… | `milo_new_agent_task` |
-| Milo: Open Worktree in New Tab… (main) | `milo_open_worktree` |
+| Milo: Open Worktree in New Tab… | `milo_open_worktree` |
 | Milo: Open File from Terminal Output… | `milo_open_output` |
 
 Milo does not install key bindings. For an optional shortcut, check Rex's shortcut settings and `rex keymap` first; the latter lists config bindings, not every Mac app shortcut. If the chord is free, put a binding such as `rex.bind("cmd+shift+m", "milo_peek_outline")` in your own Rex `init.lua`. Actions also work directly in the palette without any binding.
@@ -475,7 +473,7 @@ If you set `XDG_STATE_HOME` when installing the integration, use the same value 
 
 Choose **Doctor** in Home or **Read diagnostics** in Settings to check the installation. Press `Esc` to go back without waiting for the checks to finish. For a report to copy from the shell, run `milo doctor`.
 
-**Linux installer receipt verification:** When replacing or uninstalling an existing installation, the Linux installer needs `cmp` (from `diffutils`) on `PATH` to check the receipt. If it is missing, install or restore it and retry the same installer with the same install directory. On main the installer template distinguishes missing `cmp` from a mismatched receipt; the v0.1.10 script can report a missing comparator as a receipt mismatch. If `cmp` is available and the receipt still doesn’t match, leave the binary in place until you can verify its provenance. Don’t delete the receipt or bypass the check.
+**Linux installer receipt verification:** When replacing or uninstalling an existing installation, the Linux installer needs `cmp` (from `diffutils`) on `PATH` to check the receipt. If it is missing, install or restore it and retry the same installer with the same install directory. The installer distinguishes a missing `cmp` from a mismatched receipt. If `cmp` is available and the receipt still doesn’t match, leave the binary in place until you can verify its provenance. Don’t delete the receipt or bypass the check.
 
 - **`milo` is not found:** for Homebrew, check that Homebrew is on `PATH`. The Mac and Linux scripts use `~/.local/bin` by default; add that directory to `PATH` or run Milo by its full path. On Windows, open a new terminal after installation to pick up the user PATH change. See [install locations](#install) if you set `MILO_BIN_DIR`.
 - **Doctor reports a Rex loader conflict, or setup says Milo's Rex lines were moved, copied or changed:** Milo leaves your Rex settings and listener alone. In the Rex settings file named by Doctor, restore a single copy of Milo's original two lines at the top, just after any interpreter line. Then run Doctor again.

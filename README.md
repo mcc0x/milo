@@ -15,7 +15,7 @@ Review agent edits in your terminal: a live Git file tree, diffs, commit history
 
 ## Install
 
-The [v0.1.10 release](https://github.com/mcc0x/milo/releases/tag/v0.1.10) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
+The [v0.2.0 release](https://github.com/mcc0x/milo/releases/tag/v0.2.0) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
 
 | Platform | Install |
 | --- | --- |
@@ -27,8 +27,6 @@ The installers verify the binary against a pinned SHA-256 checksum. The same ste
 
 Linux and Windows are released for standalone use. The Rex column below describes what Milo adds in a supported Rex session, not new Rex support on Linux or Windows. The menu bar app and Finder actions are macOS-only. See [Reader media support](docs/panes.md#reading-pictures-video-and-markdown) and the [local browser fallback](docs/setup.md#browser-editor) for platform differences.
 
-The workflow guides below follow the main branch. The v0.1.10 downloads don’t include branch comparison or the newer Reader navigation keys. Run `milo --help` and press `?` in a pane to see what your installed build supports.
-
 From a shell in your project, run `milo` to pick a local pane, or `milo outline` to go straight to the file tree. Press `Enter` on a file to read it, `e` to edit working text, `Ctrl-S` to save, and `q` while reading to go back. No Rex installation, browser, account or setup is needed. In Rex, use `milo setup` if you want the panes arranged beside your shell.
 
 ## Workspace settings
@@ -37,7 +35,7 @@ Run `milo web` in your project to open the [settings dashboard](docs/setup.md#br
 
 Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord or Telegram, or show Discord presence. To configure [another Rex host](docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
 
-**[Anonymous usage counts](docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.1.10 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
+**[Anonymous usage counts](docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.0 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
 
 [Alert forwarding](docs/setup.md#mirror-rex-alerts) reconnects when Rex returns, but an explicit pause stays paused. Lifecycle notices are optional for each destination. A separate opt-in adds a verified Rex session label to ordinary alerts. Both choices are off by default.
 
@@ -93,11 +91,11 @@ Press `e` to edit a working text file where you are reading it. The edit is a dr
 
 To review an agent’s edits without mixing in your own uncommitted work, have it hand you its recorded patch and run `milo review PATCH`. In Rex, `--float` opens that [read-only review](docs/panes.md#reviewing-an-agents-edits) over the current tab. Milo checks that the patch still fits, not who wrote it. Press `i` to [write notes on its lines](docs/panes.md#notes-on-the-patchs-lines) and copy them, one now or all together, to paste back to the agent.
 
-On main, press `/` to find literal text in source, `:` to go to a line in the current tab, or `s` to jump to a section in rendered Markdown. See [Reader navigation](docs/panes.md#find-text-or-go-to-a-source-line) and [file diagnostics](docs/panes.md#when-reader-cannot-show-text).
+Press `/` to find literal text in source, `:` to go to a line in the current tab, or `s` to jump to a section in rendered Markdown. See [Reader navigation](docs/panes.md#find-text-or-go-to-a-source-line) and [file diagnostics](docs/panes.md#when-reader-cannot-show-text).
 
 ## Review a branch
 
-With a build from main, run `milo compare main topic` to [review what a branch changed from its merge base](docs/panes.md#reviewing-a-branch), without mixing in uncommitted work. Open a file at its first change, mark it reviewed, and copy feedback tied to the pinned commits. After a rewrite, use `milo compare --between OLD NEW` to [compare the two tips directly](docs/panes.md#comparing-two-exact-snapshots), without a queue or notes.
+Run `milo compare main topic` to [review what a branch changed from its merge base](docs/panes.md#reviewing-a-branch), without mixing in uncommitted work. Open a file at its first change, mark it reviewed, and copy feedback tied to the pinned commits. After a rewrite, use `milo compare --between OLD NEW` to [compare the two tips directly](docs/panes.md#comparing-two-exact-snapshots), without a queue or notes.
 
 ## Agent tasks
 
@@ -110,10 +108,10 @@ In Rex, start a coding agent on a task without leaving your pane. `milo task new
 | `milo` (Home) | Choose Outline, History, Usage or settings. No first-run guide on this path. Quit a pane to return to Home. | The existing settings and maintenance Home, with a first-run guide. |
 | `milo outline [DIR]` or `milo DIR` | Browse and search a plain folder or Git worktree; open a file in place. | Managed sidebar, floating reader tabs, optional shell-following and temporary outline peek. |
 | `milo history [DIR]` | Browse Git commits, expand a commit and read its file at that revision in place. | Managed sidebar and floating reader tabs. |
-| `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to mark a source line; using it with `--commit` is newer than v0.1.10. Edit and save working text files explicitly. | [Open a file named in a pane's output](docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
+| `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to mark a source line. Edit and save working text files explicitly. | [Open a file named in a pane's output](docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
 | `milo review PATCH [--from NAME]` | Read a handed-over patch in place. | `--float` can open the review from a non-interactive caller in a Rex pane. |
-| `milo compare BASE [TIP]` (main) | [Review a branch](docs/panes.md#reviewing-a-branch) from the merge base. Mark reviewed files and copy notes tied to the pinned commits. | Runs in any Rex pane. |
-| `milo compare --between OLD NEW` (main) | [Compare exact commits](docs/panes.md#comparing-two-exact-snapshots), without marks or notes. Both forms support `--print`, `--first FILE` and `--open FILE`. | Runs in any Rex pane. |
+| `milo compare BASE [TIP]` | [Review a branch](docs/panes.md#reviewing-a-branch) from the merge base. Mark reviewed files and copy notes tied to the pinned commits. | Runs in any Rex pane. |
+| `milo compare --between OLD NEW` | [Compare exact commits](docs/panes.md#comparing-two-exact-snapshots), without marks or notes. Both forms support `--print`, `--first FILE` and `--open FILE`. | Runs in any Rex pane. |
 | `milo tabs [--last]` | Preview and reopen the tabs the reader last had open in this worktree, or a set of tabs you saved under a name. | **Milo: Reopen Last Reader Tabs…** and **Milo: Open a Reader Tab Set…** open the same lists in a floating pane. |
 | `milo usage` / `usage --menu-stream` | Show available local figures in a pane, or emit a stream for the menu app. No provider sign-in required. | Optional compact Usage rail. |
 | `milo setup` | Terminal settings, including icon, Git mark and usage choices. The explicit command offers a skippable first-run guide. | Try, save, repair or remove managed layouts. |

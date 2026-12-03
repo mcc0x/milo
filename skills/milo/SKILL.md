@@ -14,11 +14,10 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   usage sources without changing anything. In a supported Rex session,
   `rex actions` (without `-C` or `REX_CLIENT`) lists server actions such as
   `milo_layout`.
-- See [installation and platform limits](../../docs/setup.md#install) for v0.1.10.
+- See [installation and platform limits](../../docs/setup.md#install) for v0.2.0.
   The Linux and native Windows releases are for standalone use; use local pane
-  commands, not Rex actions, on these targets. The commands below follow main:
-  v0.1.10 does not have `milo compare` or the newer Reader navigation. Check the
-  installed binary’s command-specific `--help` and use `?` for pane keys. For the reporting default and opt-out, see
+  commands, not Rex actions, on these targets. Use the command-specific
+  `--help` and press `?` for pane keys. For the reporting default and opt-out, see
   [anonymous usage counts](../../docs/setup.md#anonymous-usage-counts).
 - Open `milo setup` for interactive configuration. Trying a layout is not
   permission to save it. Distinguish the global default from the override for
@@ -109,7 +108,7 @@ rex run -s "$session" -c "$project_dir" -- milo view "$file" --commit "$id"
 ```
 
 The user can press `n` or `N` to move between changed blocks and `q` or `Esc`
-to close the reader. On main, in full source, `/` finds literal text and `:`
+to close the reader. In full source, `/` finds literal text and `:`
 jumps to a source line in the same tab. For an encoding or binary refusal,
 report the reason shown rather than treating the file as empty or converting
 it in place. In Rex, opening a file from Outline or History also opens a
@@ -118,7 +117,7 @@ floating reader.
 Working images and Markdown open in Reader; see the [platform media
 matrix](../../docs/panes.md#reading-pictures-video-and-markdown) for supported
 formats and terminals. `m` switches Markdown between preview and source/diff;
-`s` opens the heading picker in rendered Markdown on main.
+`s` opens the heading picker in rendered Markdown.
 Supported MP4s on macOS and Linux start paused; `Space` plays or pauses without
 audio, and Left/Right seek five seconds. Committed versions still show
 source/diffs or a binary-file note, never today’s working file.
