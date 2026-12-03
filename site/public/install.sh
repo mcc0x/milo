@@ -73,9 +73,9 @@ major=${kernel%%.*}
 case "$major" in ''|*[!0-9]*) fail 'Could not determine the macOS version.' ;; esac
 [ "$major" -ge 22 ] || fail 'This release requires macOS 13 or later.'
 
-version=v0.1.10
+version=v0.2.0
 asset=milo-aarch64-apple-darwin
-expected=41023d570c78aaf672fb3a5a70dbe5ef0efc574ea034302efff48daaef8f9ef0
+expected=e52a67bd03bb742392067a3170b4a2f520bb9f0e6b7a347b4801a516808305da
 release=https://github.com/mcc0x/milo/releases/download/$version
 
 # Stage on the same filesystem so a verified download can replace milo by rename.
