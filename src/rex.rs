@@ -7,6 +7,8 @@ mod local;
 mod preview;
 mod server;
 pub(crate) mod task;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 #[cfg_attr(windows, allow(unused_imports))]
 pub(crate) use attention::{AttentionWatch, jump};
@@ -54,8 +56,8 @@ use std::time::{Duration, Instant};
 
 use crate::{fs_ops, interrupt, term};
 
-/// Milo's Rex integration is not ported to Windows, where a bare `rex` is also looked for beside
-/// milo.exe, so no Rex command is run there.
+/// Only Unix supports these managed operations. Windows Doctor has a separate read-only probe
+/// for the signed, installed CLI and never looks up a bare `rex`.
 const ASKS_REX: bool = cfg!(unix);
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// How long a script or a settings command may take before it is ended. Rex allows each

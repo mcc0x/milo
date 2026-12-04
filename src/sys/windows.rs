@@ -618,10 +618,14 @@ impl Local {
 }
 
 /// This process's user as a SID string, such as S-1-5-21-…-1001.
-fn user_sid() -> io::Result<String> {
+pub(crate) fn user_sid() -> io::Result<String> {
+    process_sid(GetCurrentProcess())
+}
+
+pub(crate) fn process_sid(process: *mut c_void) -> io::Result<String> {
     let mut token = std::ptr::null_mut();
-    // SAFETY: This process's pseudo handle needs no closing, and the token output is writable.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+    // SAFETY: The handle is only queried, and the token output is writable.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: The token was just opened for this call and is closed with the value.
