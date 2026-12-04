@@ -2,6 +2,9 @@
 
 #![cfg(unix)]
 
+#[path = "pane/outline_copy_paths.rs"]
+mod outline_copy_paths;
+
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};

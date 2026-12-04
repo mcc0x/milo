@@ -1008,6 +1008,16 @@ impl Repo {
             + self.status.unrepresented
     }
 
+    pub(crate) fn uncommitted_paths(&self) -> Result<impl Iterator<Item = &str>, &'static str> {
+        if !self.ok() || self.status.raw.is_empty() || self.busy() {
+            return Err("Git status unavailable");
+        }
+        if self.status.unrepresented != 0 {
+            return Err("Non-UTF-8 path; nothing copied");
+        }
+        Ok(self.status.tracked_uncommitted.iter().chain(&self.status.untracked).map(String::as_str))
+    }
+
     /// The full number ahead of the upstream, if this branch has one.
     fn upstream_ahead(&self) -> Option<u32> {
         self.status.upstream.as_ref().map(|_| self.status.ahead)
