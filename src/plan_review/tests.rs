@@ -270,6 +270,122 @@ fn diff_numbers_the_old_and_new_locations_without_moving_notes() {
 }
 
 #[test]
+fn jumps_follow_displayed_changes_and_leave_the_saved_snapshot_alone() {
+    let mut lab = Lab::new();
+    let gap: String = (1..=250).map(|i| format!("Unchanged checkpoint {i}.\n")).collect();
+    let old = format!("# Rollout\n## Verification\nRetire the old alarm.\n{gap}## Verification\n");
+    let new = format!(
+        "# Rollout\n## Verification\n{gap}## Verification\nProbe the read replica and record the peak latency.\n"
+    );
+    fs::write(lab.plan(), &old).unwrap();
+    let mut pane = lab.open();
+    lab.frame(&mut pane);
+    lab.keys(&mut pane, &[Key::Down, Key::Down, Key::Char('i')]);
+    pane.paste(Some("Keep the original alarm until rollout."));
+    lab.keys(&mut pane, &[Key::Enter, Key::Char('a'), Key::Char('c')]);
+    assert!(lab.packet().is_some());
+    let saved = pane.rounds.clone();
+    assert_eq!(saved[0].verdict, Some(Verdict::Approve));
+    let state = fs::read_dir(lab.state().join("plan-review"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "review"))
+        .unwrap();
+    let bytes = fs::read(&state).unwrap();
+    let modified = fs::metadata(&state).unwrap().modified().unwrap();
+
+    fs::write(lab.plan(), &new).unwrap();
+    lab.screen = Screen::sized(MIN_WIDTH, MIN_HEIGHT);
+    let frame = lab.keys(&mut pane, &[Key::Char('r')]);
+    assert!(frame.contains("Plan changes · 1/2"), "{frame}");
+    assert!(frame.contains(">− 3  Retire the old alarm"), "{frame}");
+    assert!(frame.contains("[ prev  ] next  Esc back"), "{frame}");
+    assert!(!frame.contains("Probe the read replica"), "{frame}");
+    let opened = pane.source.clone();
+
+    let frame = lab.keys(&mut pane, &[Key::Char('[')]);
+    assert!(frame.contains("First change"), "{frame}");
+    let frame = lab.keys(&mut pane, &[Key::Char(']')]);
+    assert!(frame.contains("Plan changes · 2/2"), "{frame}");
+    assert!(frame.contains(">+ 254  Probe the read"), "{frame}");
+    assert!(!frame.contains("First change"), "{frame}");
+    let frame = lab.keys(&mut pane, &[Key::Down]);
+    assert!(frame.contains(">replica and record"), "{frame}");
+    assert!(frame.contains("Plan changes · 2/2"), "{frame}");
+
+    lab.screen = Screen::sized(82, 23);
+    assert!(lab.frame(&mut pane).contains(">+ 254  Probe the read replica"));
+    lab.screen = Screen::sized(MIN_WIDTH, MIN_HEIGHT);
+    let frame = lab.frame(&mut pane);
+    assert!(frame.contains("Plan changes · 2/2"), "{frame}");
+    assert!(frame.contains(">+ 254  Probe the read"), "{frame}");
+
+    fs::write(lab.plan(), "# Concurrent edit\n").unwrap();
+    assert!(pane.check());
+    let frame = lab.keys(&mut pane, &[Key::Char(']')]);
+    assert!(frame.contains("Plan changed · r reload"), "{frame}");
+    assert!(frame.contains("Last change"), "{frame}");
+    assert_eq!(pane.source, opened);
+    let frame = lab.keys(&mut pane, &[Key::Char('[')]);
+    assert!(frame.contains(">− 3  Retire the old alarm"), "{frame}");
+    assert_eq!(lab.packet(), None);
+    lab.screen = Screen::sized(82, 23);
+    let frame = lab.frame(&mut pane);
+    assert!(frame.contains("Plan changes · 1/2"), "{frame}");
+    assert!(frame.contains(">− 3  Retire the old alarm."), "{frame}");
+    assert!(!frame.contains(">+ 254"), "{frame}");
+
+    for key in [Key::Char(']'), Key::Char('c'), Key::Char('a'), Key::Enter, Key::Char('r')] {
+        lab.keys(&mut pane, &[key]);
+        assert_eq!(lab.packet(), None);
+    }
+    assert_eq!(pane.source.as_ref().unwrap().text, "# Concurrent edit\n");
+    assert_eq!(fs::read_to_string(lab.plan()).unwrap(), "# Concurrent edit\n");
+    assert_eq!(fs::read(&state).unwrap(), bytes);
+    assert_eq!(fs::metadata(&state).unwrap().modified().unwrap(), modified);
+    assert_eq!(lab.open().rounds, saved);
+    let frame = lab.keys(&mut pane, &[Key::Esc, Key::Char('n')]);
+    assert!(frame.contains("Saved verdict: Approved"), "{frame}");
+    assert!(frame.contains("> Retire the old alarm."), "{frame}");
+}
+
+#[test]
+fn empty_plans_have_no_phantom_change_but_all_deleted_is_one_group() {
+    let mut lab = Lab::new();
+    fs::write(lab.plan(), "").unwrap();
+    let mut pane = lab.open();
+    lab.frame(&mut pane);
+    let frame = lab.keys(&mut pane, &[Key::Char('d')]);
+    assert!(frame.contains("No earlier snapshot to compare."), "{frame}");
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(lab.plan())
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
+    let frame = lab.keys(&mut pane, &[Key::Char('r')]);
+    assert!(frame.contains("Plan changes · None"), "{frame}");
+    assert!(frame.contains("Same text; the file was rewritten."), "{frame}");
+    assert_eq!(lab.keys(&mut pane, &[Key::Char('['), Key::Char(']')]), frame);
+
+    fs::write(lab.plan(), "One line.\nTwo lines.\n").unwrap();
+    let frame = lab.keys(&mut pane, &[Key::Char('r')]);
+    assert!(frame.contains("Plan changes · 1/1"), "{frame}");
+    assert!(frame.contains(">+ 1  One line."), "{frame}");
+    assert!(frame.contains(">+ 2  Two lines."), "{frame}");
+    fs::write(lab.plan(), "").unwrap();
+    let frame = lab.keys(&mut pane, &[Key::Char('r'), Key::Char(']')]);
+    assert!(frame.contains("Plan changes · 1/1"), "{frame}");
+    assert!(frame.contains(">− 1  One line."), "{frame}");
+    assert!(frame.contains(">− 2  Two lines."), "{frame}");
+    assert!(frame.contains("Last change"), "{frame}");
+    assert_eq!(lab.packet(), None);
+    assert!(!lab.state().exists());
+    assert_eq!(fs::read(lab.plan()).unwrap(), b"");
+}
+
+#[test]
 fn opening_a_non_text_or_unbounded_plan_does_not_create_review_state() {
     let lab = Lab::new();
     let bad_path = lab.fixture.root.join("plan.txt");

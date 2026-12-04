@@ -60,3 +60,39 @@ while [ ! -f "$root/exited" ]; do
     n=$((n + 1)); [ "$n" -lt 200 ] || { echo 'Outline did not exit successfully' >&2; exit 1; }; sleep 0.05
 done
 printf 'Standalone outline → reader → save → outline passed (%s)\n' "$("$server" -V)"
+
+{
+    printf '# Rollout\nFirst pass uses the old checks on the replica.\n'
+    i=1
+    while [ "$i" -le 250 ]; do
+        printf 'Unchanged checkpoint %s.\n' "$i"
+        i=$((i + 1))
+    done
+    printf '## Verification\nRetire the alarm.\n'
+} > "$root/project/rollout.md"
+sed -e 's/old checks/new checks/' -e '/^Retire the alarm\.$/d' \
+    "$root/project/rollout.md" > "$root/updated"
+mux new-session -d -s lab -x 80 -y 24 -c "$root/project" \
+    '"$MILO" plan-review rollout.md && : > "$HOME/plan-exited"'
+see 'Source · Line 1'
+mux resize-window -t lab -x 28 -y 8
+cp "$root/updated" "$root/project/rollout.md"
+mux send-keys -t lab r
+see 'Plan changes · 1/2' 4
+see '>− 2  First pass' 5
+mux send-keys -t lab ']'
+see 'Plan changes · 2/2' 4
+see '>− 254  Retire the alarm.' 5
+mux send-keys -t lab ']'
+see 'Last change' 6
+mux send-keys -t lab '['
+see '>− 2  First pass' 5
+mux send-keys -t lab Escape
+see 'Source · Line 1'
+cmp "$root/updated" "$root/project/rollout.md"
+mux send-keys -t lab q
+n=0
+while [ ! -f "$root/plan-exited" ]; do
+    n=$((n + 1)); [ "$n" -lt 200 ] || { echo 'Plan review did not exit successfully' >&2; exit 1; }; sleep 0.05
+done
+printf 'Standalone Plan changes → next → previous → source passed at 28×8 (%s)\n' "$("$server" -V)"
