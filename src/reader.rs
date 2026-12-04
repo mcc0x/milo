@@ -24,6 +24,7 @@ mod tabs;
 mod tests;
 mod video;
 pub(crate) mod working_path;
+mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -146,6 +147,7 @@ pub struct Reader {
     columns: usize,
     /// Furthest horizontal offset of the last drawn viewport.
     pan_limit: usize,
+    wrap: wrap::Wrap,
     /// Why the file cannot be edited, as far as can be told without opening it.
     read_only: Option<ReadOnly>,
     /// The draft, while the file is being edited.
@@ -352,6 +354,8 @@ struct Text {
     digits: usize,
     added: u32,
     removed: u32,
+    widest: usize,
+    wrapped: Option<wrap::Layout>,
 }
 
 impl Text {
@@ -364,10 +368,12 @@ impl Text {
         let mut folds = Folds::default();
         let mut state = State::default();
         let (mut last, mut added, mut removed) = (1, 0, 0);
+        let mut widest = 0;
         let mut previous = LineKind::Same;
         let mut end_of_change = None;
         for (i, line) in lines.iter().enumerate() {
             last = last.max(line.number);
+            widest = widest.max(line.width);
             match line.kind {
                 LineKind::Add => added += 1,
                 LineKind::Del => removed += 1,
@@ -393,7 +399,19 @@ impl Text {
         if let Some(end) = end_of_change.filter(|_| previous == LineKind::Same) {
             folds.push(end + LEAD, lines.len());
         }
-        Self { lines, markdown: None, lang, starts, changes, folds, digits: last.ilog10() as usize + 1, added, removed }
+        Self {
+            lines,
+            markdown: None,
+            lang,
+            starts,
+            changes,
+            folds,
+            digits: last.ilog10() as usize + 1,
+            added,
+            removed,
+            widest,
+            wrapped: None,
+        }
     }
 }
 
@@ -599,6 +617,7 @@ impl Reader {
             rows: 0,
             columns: 0,
             pan_limit: 0,
+            wrap: wrap::Wrap::default(),
             read_only: None,
             editor: None,
             find: None,
@@ -636,6 +655,9 @@ impl Reader {
     }
 
     fn last_top(&self) -> usize {
+        if self.wrapping() {
+            return self.body.lines().len() - 1;
+        }
         self.folds().row_count(self.body.lines().len()).saturating_sub(self.rows.max(1))
     }
 
@@ -695,7 +717,11 @@ impl Reader {
         self.opening = false;
         self.current_change = None;
         self.pan = 0;
-        self.set_source_top(row.saturating_sub(self.lead()));
+        if self.wrapping() {
+            self.reveal_wrapped(row, 0..0);
+        } else {
+            self.set_source_top(row.saturating_sub(self.lead()));
+        }
     }
 
     fn scroll(&mut self, delta: isize) {
@@ -835,6 +861,9 @@ impl Pane for Reader {
             key("n N  ", "next/prev change"),
             key("←→   ", "scroll (h l)"),
         ]);
+        if self.wrap_available() {
+            rows.push(key("w    ", "wrap / unwrap"));
+        }
         if self.markdown().is_some() {
             rows.push(key("m    ", "render Markdown"));
         }
@@ -1058,6 +1087,7 @@ impl Reader {
         {
             return match hint {
                 Hint::Actions => self.show_actions(now),
+                Hint::Wrap => self.toggle_wrap(),
                 Hint::Help => {
                     self.cover();
                     After::Help
@@ -1123,7 +1153,7 @@ impl Reader {
             // The old document is not visible, but manual navigation still disarms follow.
             preview.stop_follow();
         }
-        let before = (self.top, self.pan);
+        let before = (self.top, self.pan, self.wrap.column);
         match key {
             Key::Char('/') if self.find_available() => {
                 self.find = Some(find::Find::default());
@@ -1135,21 +1165,26 @@ impl Reader {
             }
             Key::Char('q') | Key::Esc => return After::Leave,
             Key::Char('e') => return self.edit(now),
+            Key::Char('w') => return self.toggle_wrap(),
             Key::Char('n') => return self.jump(Direction::Next, now),
             Key::Char('N') => return self.jump(Direction::Previous, now),
             Key::Char('c') => return self.toggle_changes(),
             Key::Ctrl(b'i') => return self.next_fold(),
             Key::Enter => return self.expand_fold(self.focused_fold()),
             Key::Click(x, y) => return self.click_fold(x, y),
-            Key::Char('l') | Key::Right => self.pan(Direction::Next),
-            Key::Char('h') | Key::Left => self.pan(Direction::Previous),
+            Key::Char('l') | Key::Right if !self.wrapping() => self.pan(Direction::Next),
+            Key::Char('h') | Key::Left if !self.wrapping() => self.pan(Direction::Previous),
             _ => {
                 if let Some(rows) = key.rows(self.rows) {
-                    self.scroll(rows);
+                    if self.wrapping() {
+                        self.scroll_wrap(rows);
+                    } else {
+                        self.scroll(rows);
+                    }
                 }
             }
         }
-        if (self.top, self.pan) == before { After::Ignored } else { After::Stay }
+        if (self.top, self.pan, self.wrap.column) == before { After::Ignored } else { After::Stay }
     }
 
     /// Starts editing the file, or says why it is read-only.

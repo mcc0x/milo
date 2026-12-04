@@ -172,10 +172,15 @@ impl Reader {
             (true, Key::Enter) if find.hit().is_some() => {
                 let hit = find.hit().expect("checked above");
                 let row = hit.row;
+                let columns = hit.columns.clone();
                 let pan = hit.pan(self.pan, self.columns);
                 let top = row.saturating_sub(self.lead()).min(self.last_top());
                 self.find = None;
-                self.top = top;
+                if self.wrapping() {
+                    self.reveal_wrapped(row, columns);
+                } else {
+                    self.top = top;
+                }
                 self.pan = pan;
                 self.review.moved();
                 self.clear_change();
