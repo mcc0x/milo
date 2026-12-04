@@ -119,6 +119,7 @@ In Rex, start a coding agent on a task without leaving your pane. `milo task new
 | `milo view FILE [--edit \| [--commit ID] [--line LINE[:COLUMN]]]` | Read a working file or a read-only snapshot in the current terminal. Add `--line` to mark a source line. Edit and save working text files explicitly. | [Open a file named in a pane's output](https://github.com/mcc0x/milo/blob/main/docs/panes.md#opening-a-file-from-a-terminals-output), at its line, from the command palette. |
 | `milo review PATCH [--from NAME]` | Read a handed-over patch in place. | `--float` can open the review from a non-interactive caller in a Rex pane. |
 | `milo compare BASE [TIP]` | [Review a branch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-a-branch) from the merge base. Mark reviewed files and copy notes tied to the pinned commits. | Runs in any Rex pane. |
+| `milo worktrees` | Pick a [local worktree](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-another-worktrees-changes) by branch and path and read its uncommitted changes without switching checkouts. | Same standalone terminal picker; no shell tab needed. |
 | `milo compare --between OLD NEW` | [Compare exact commits](https://github.com/mcc0x/milo/blob/main/docs/panes.md#comparing-two-exact-snapshots), without marks or notes. Both forms support `--print`, `--first FILE` and `--open FILE`. | Runs in any Rex pane. |
 | `milo tabs [--last]` | Preview and reopen the tabs the reader last had open in this worktree, or a set of tabs you saved under a name. | **Milo: Reopen Last Reader Tabs…** and **Milo: Open a Reader Tab Set…** open the same lists in a floating pane. |
 | `milo usage` / `usage --menu-stream` | Show available local figures in a pane, or emit a stream for the menu app. No provider sign-in required. | Optional compact Usage rail. |
@@ -959,6 +960,12 @@ The reader also labels hidden differences next to the text: `[tab]` versus `[4 s
 Press `n` or `N` to jump to the next or previous change. The Reader briefly shows your position (for example, `Change 2 of 5`) or `No changes` if there is nothing to jump to. Navigation wraps in both directions.
 
 Press `c` to fold long unchanged stretches, leaving a little context around each change. Click a folded row to read just that stretch, or use `Tab` and `Enter`. Press `c` again to see the full file. [See the same diff in both views.](https://github.com/mcc0x/milo/blob/main/docs/img/pane-reader-comparison.webp)
+
+## Reviewing another worktree’s changes
+
+From anywhere inside a checkout, run `milo worktrees`. Pick a branch and path with the arrow keys and press Enter. Only that checkout’s changes are loaded. Press Enter on a file to read it; Esc goes back to the changes, then back to the worktrees. Press `r` to refresh either list or `?` for keys. No Rex session is needed.
+
+Staged rows compare the index with HEAD; unstaged rows compare the files with the index. A file can appear twice. Untracked text is shown as added, deleted text as removed, and moves as a deletion and an addition. The Reader is a read-only snapshot. A clean checkout says so; Milo does not descend into submodules to review their working files. Locked, missing and detached checkouts cannot be opened. If the checkout moves or its branch changes, refresh the picker and choose again.
 
 ## Reviewing an agent's edits
 

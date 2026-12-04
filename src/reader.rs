@@ -201,6 +201,7 @@ enum Source {
     },
     /// The working file as it was when read, marked with a handed-over patch's edits.
     Handed(Handed),
+    WorktreeChange,
 }
 
 impl Source {
@@ -210,6 +211,7 @@ impl Source {
             Self::Working(work) => Ok(work),
             Self::Committed { .. } => Err(ReadOnly::COMMIT),
             Self::Handed(_) => Err(ReadOnly::HANDED),
+            Self::WorktreeChange => Err(ReadOnly("worktree review")),
         }
     }
 }
@@ -591,7 +593,7 @@ impl Reader {
         match &self.source {
             Source::Working(work) => Some(&work.repo.root),
             Source::Committed { project, .. } => Some(project),
-            Source::Handed(_) => None,
+            Source::Handed(_) | Source::WorktreeChange => None,
         }
     }
 
@@ -888,6 +890,7 @@ impl Pane for Reader {
         }
         match &self.source {
             Source::Working(_) => {}
+            Source::WorktreeChange => rows.insert(1, note("Worktree change")),
             Source::Committed { since: None, .. } => rows.insert(1, note("As of a commit")),
             Source::Committed { since: Some(_), .. } => {
                 rows.splice(1..1, [note("Compared at two"), note("commits, with their"), note("changes marked")]);
@@ -999,7 +1002,7 @@ impl Pane for Reader {
         }
         let force = match &mut self.source {
             Source::Working(work) => std::mem::take(&mut work.notified),
-            Source::Committed { .. } | Source::Handed(_) => false,
+            Source::Committed { .. } | Source::Handed(_) | Source::WorktreeChange => false,
         };
         self.refresh(force);
         self.top = self.top.min(self.last_top());

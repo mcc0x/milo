@@ -111,7 +111,7 @@ fn root_of(reader: &Reader) -> Option<&Path> {
     match &reader.source {
         Source::Working(work) => Some(&work.repo.root),
         Source::Committed { project, .. } => Some(project),
-        Source::Handed(_) => None,
+        Source::Handed(_) | Source::WorktreeChange => None,
     }
 }
 
@@ -506,7 +506,7 @@ impl Tabs {
     fn commit(&self, tab: usize) -> Option<&str> {
         match &self.tabs[tab].source {
             Source::Committed { hash, .. } => Some(super::short_commit_id(hash)),
-            Source::Working(_) | Source::Handed(_) => None,
+            Source::Working(_) | Source::Handed(_) | Source::WorktreeChange => None,
         }
     }
 
