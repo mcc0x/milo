@@ -668,7 +668,7 @@ impl Reader {
             let space = " · ";
             let room = right.saturating_sub(NAME_ROOM);
             let width = bare.len() + short_id.len();
-            if width + str_width(space) + age.width() + ago.len() <= room {
+            if *time != 0 && width + str_width(space) + age.width() + ago.len() <= room {
                 right -= s.put_right(right, 0, ago, FAINT);
                 right -= ui::age_right(s, right, 0, age);
                 right -= s.put_right(right, 0, space, FAINT);

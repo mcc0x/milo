@@ -60,6 +60,10 @@ impl Preview {
     }
 
     pub fn draw(&mut self, s: &mut Screen) {
+        self.draw_as(s, "Feedback preview", &["PgUp/PgDn", "? help"]);
+    }
+
+    pub(crate) fn draw_as(&mut self, s: &mut Screen, title: &str, hints: &[&str]) {
         s.clear();
         if s.w == 0 || s.h == 0 {
             return;
@@ -73,7 +77,7 @@ impl Preview {
             self.wrap(width);
         }
         self.top = self.top.min(self.last_top());
-        let used = s.put_fit(margin, 0, width, "Feedback preview", HEADING);
+        let used = s.put_fit(margin, 0, width, title, HEADING);
         if self.height > 0 {
             let end = (self.top + self.height).min(self.rows.len());
             let place = format!("{}–{end} of {}", self.top + 1, self.rows.len());
@@ -88,7 +92,7 @@ impl Preview {
             s.put(margin, body + y, width, &self.text[row.clone()], Style::PLAIN);
         }
         if s.h >= 2 {
-            help::draw_hint(s, "↑↓ scroll", &["PgUp/PgDn", "? help"], "Esc notes");
+            help::draw_hint(s, "↑↓ scroll", hints, "Esc notes");
         }
     }
 }

@@ -53,7 +53,7 @@ pub struct Viewed {
     pan: usize,
 }
 
-fn quoted(line: &Line) -> PickedLine {
+pub(super) fn quoted(line: &Line) -> PickedLine {
     let mut text: String = line.text.chars().take(QUOTE_WIDTH).collect();
     if text.len() < line.text.len() {
         text.push('…');

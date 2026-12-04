@@ -83,6 +83,10 @@ impl Note {
         for line in &self.context {
             let _ = writeln!(out, "{line}");
         }
+        self.write_excerpt(out);
+    }
+
+    pub(crate) fn write_excerpt(&self, out: &mut String) {
         let width = self.lines.iter().map(|line| line.number).max().unwrap_or(1).ilog10() as usize + 1;
         for line in &self.lines {
             let sign = match line.kind {

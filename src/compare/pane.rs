@@ -893,7 +893,7 @@ impl Pane for Compare {
     }
 
     fn next_frame(&self) -> Option<std::time::Duration> {
-        self.reading.as_ref().and_then(|reading| reading.reader.next_frame())
+        self.taking.next_frame().or_else(|| self.reading.as_ref().and_then(|reading| reading.reader.next_frame()))
     }
 
     fn key(&mut self, key: Key) -> After {
@@ -902,7 +902,7 @@ impl Pane for Compare {
         }
         if self.taking.active() {
             let reading = noting(&self.comparison, &self.files, &mut self.reading);
-            return self.taking.key(key, reading);
+            return self.taking.key(key, reading, &self.repo);
         }
         if self.reading.is_some() {
             return self.reading_key(key);
