@@ -6,7 +6,7 @@
 //! been: the project, the agent's program, the worktree's branch and folder,
 //! and the Rex server. After that a worktree is added if a new one was asked
 //! for, then the session. Nothing made is ever removed again, and a failure
-//! names what exists.
+//! reports what Milo can confirm.
 //!
 //! The launcher creates a session and shows none: it selects, focuses and
 //! renames nothing, and the person's pane stays where it was. It never
@@ -38,7 +38,7 @@ AGENT is claude (Claude Code), codex (Codex), omp (oh-my-pi) or opencode (OpenCo
 --project DIR names the project; the current folder otherwise.
 --host HOST starts the task on another Rex host: a label from `rex hosts` or a server address, as for `rex -S`. --project, --worktree and --path are then folders on that host, written in full, and the host needs this version of milo on the search path of its login shell.
 
-On success two lines are printed, `worktree DIR` and `session ID`, with `host HOST` after them for another host. Everything is checked before anything is created. If a step fails after that, or Ctrl-C ends the wait for Rex, the message says what exists; Milo removes nothing, and never pushes, merges or cleans up.
+On success two lines are printed, `worktree DIR` and `session ID`, with `host HOST` after them for another host. Everything is checked before anything is created. If Rex doesn't confirm the launch, check its sessions before trying again; the task may already be running. Milo removes nothing, and never pushes, merges or cleans up.
 
 In Rex, the action Milo: New Agent Task… asks for the same choices in the command palette and starts the task the same way.";
 
@@ -228,6 +228,7 @@ pub(crate) fn command(request: &Request<'_>) -> Result<String, String> {
 
 fn launch(request: &Request<'_>, search: &SearchPath) -> Result<String, String> {
     const UNTOUCHED: &str = "nothing was created";
+    const CHECK_SESSIONS: &str = "Check Rex sessions before trying again; the task may already be running.";
     let harness = Harness::named(request.agent).ok_or("unknown agent")?;
     let args = harness.arguments(request.prompt)?;
     let dir = request.project.map_or(Path::new("."), Path::new);
@@ -270,14 +271,11 @@ fn launch(request: &Request<'_>, search: &SearchPath) -> Result<String, String> 
                 started.session,
                 plan.made()
             ),
-            None => format!(
-                "Interrupted while waiting for Rex. {} Rex may have started a session; Milo did not check.",
-                plan.made()
-            ),
+            None => format!("Interrupted while waiting for Rex. {CHECK_SESSIONS} {}", plan.made()),
         });
     }
     let Some(started) = started else {
-        return Err(format!("Rex started no session. {}", plan.made()));
+        return Err(format!("Could not confirm that Rex started the task. {CHECK_SESSIONS} {}", plan.made()));
     };
     let exited = started.exited_at_once();
     if interrupt::raised() {
