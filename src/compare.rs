@@ -7,6 +7,8 @@
 //! fetched or checked out. Review marks are kept separately in Milo's local state.
 
 #[cfg(test)]
+mod checkpoint_tests;
+#[cfg(test)]
 mod note_tests;
 mod notes;
 mod pane;

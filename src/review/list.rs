@@ -72,13 +72,25 @@ impl List {
     }
 
     pub fn draw(&mut self, s: &mut Screen, notes: &[Note]) {
+        self.draw_earlier(s, notes, &[]);
+    }
+
+    pub(crate) fn draw_earlier(&mut self, s: &mut Screen, notes: &[Note], earlier: &[bool]) {
         s.clear();
         if s.w < 2 || s.h == 0 {
             return;
         }
         let width = s.w - 2;
         let waits = waiting(notes);
-        let x = 1 + s.put_fit(1, 0, width, "Notes", HEADING);
+        let past = earlier.iter().filter(|e| **e).count();
+        let title = if past == 0 {
+            "Notes".to_owned()
+        } else if past == notes.len() {
+            "Earlier notes".to_owned()
+        } else {
+            format!("Notes · Earlier notes: {past}")
+        };
+        let x = 1 + s.put_fit(1, 0, width, &title, HEADING);
         let counts = format!(" · {waits} to copy · {} copied", notes.len() - waits);
         s.put_fit(x, 0, (width + 1).saturating_sub(x), &counts, FAINT);
         let entries: Vec<Chosen> = Self::entries(notes).collect();
@@ -89,7 +101,7 @@ impl List {
         self.top = self.top.clamp((at + 1).saturating_sub(rows.max(1)), at);
         for (i, entry) in entries.iter().enumerate().skip(self.top).take(rows) {
             let y = 1 + i - self.top;
-            draw_entry(s, y, *entry, notes, waits);
+            draw_entry(s, y, *entry, notes, waits, earlier);
             if *entry == self.chosen {
                 s.wash(0, y, s.w, Wash::Bar);
                 s.put(0, y, 1, "›", Style::PLAIN.bold());
@@ -138,7 +150,7 @@ impl List {
     }
 }
 
-fn draw_entry(s: &mut Screen, y: usize, entry: Chosen, notes: &[Note], waits: usize) {
+fn draw_entry(s: &mut Screen, y: usize, entry: Chosen, notes: &[Note], waits: usize, earlier: &[bool]) {
     let width = s.w - 2;
     match entry {
         Chosen::Waiting => {
@@ -153,7 +165,13 @@ fn draw_entry(s: &mut Screen, y: usize, entry: Chosen, notes: &[Note], waits: us
             let state = if note.copied { "copied" } else { "to copy" };
             let state_at = (s.w - 1).saturating_sub(state.len());
             let room = state_at.saturating_sub(4);
-            let label = if note.historical { "Historical · " } else { "" };
+            let label = if earlier.get(at) == Some(&true) {
+                "Earlier · "
+            } else if note.historical {
+                "Historical · "
+            } else {
+                ""
+            };
             let lead = format!("{}. {label}", at + 1);
             let mut x = 2 + put_place(s, (2, y), room, &lead, &note.path, &note.place(), Style::PLAIN);
             if x + 4 < state_at {

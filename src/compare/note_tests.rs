@@ -13,7 +13,7 @@ fn typed(pane: &mut Compare, text: &str) {
 }
 
 /// Picks from where the cursor starts, writes the words and keeps the note.
-fn note(pane: &mut Compare, text: &str) {
+pub(super) fn note(pane: &mut Compare, text: &str) {
     screen(pane, 80, 20);
     pane.key(Key::Char('i'));
     pane.key(Key::Enter);
@@ -22,7 +22,7 @@ fn note(pane: &mut Compare, text: &str) {
 }
 
 /// Picks the line with these words, holds a range down to the one with 'to' and writes the words.
-fn note_lines(pane: &mut Compare, from: &str, to: &str, text: &str) {
+pub(super) fn note_lines(pane: &mut Compare, from: &str, to: &str, text: &str) {
     screen(pane, 80, 40);
     pane.key(Key::Char('i'));
     let at = |pane: &mut Compare, words: &str| {
@@ -52,7 +52,7 @@ fn git_show(f: &Fixture, spec: &str) -> Vec<String> {
 }
 
 /// A branch that renames a file and rewrites a line of it, a line shifting every line after it.
-fn renamed() -> Fixture {
+pub(super) fn renamed() -> Fixture {
     let f = Fixture::new();
     f.write("src/old_name.rs", &numbered(1..=30, &[(3, "fn old_three() {}")]));
     f.commit("start");

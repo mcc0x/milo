@@ -728,6 +728,9 @@ Use these keys in the **file list**. Reading a file does not mark it.
 | `m` | Mark the selected file reviewed. |
 | `n` | Open the next unread or changed-again file, wrapping at the end. In the file reader, `n` instead moves between changed blocks. |
 | `C` | Ask to clear this review’s marks. Press `y` to clear or `Esc` to keep them. |
+| `s` | Save the displayed branch tip and notes as this comparison’s local checkpoint, replacing the previous round. |
+| `v` | Switch between **Branch changes** and **Since saved review**. |
+| `X` | Ask to clear the checkpoint and all notes. File marks stay. |
 
 Milo saves marks per worktree and resolved base and tip identities, not per spelling. With `topic` checked out, `milo compare main` and `milo compare main topic` share marks. Switching to another branch gets a different queue even if both branches point to the same commit. A raw commit ID or detached `HEAD` identifies a commit rather than a branch.
 
@@ -735,7 +738,9 @@ Refresh with `r` or reopen the review after the branch moves. A mark remains **R
 
 ### Give feedback on a pinned branch
 
-While reading a file, press `i`, choose a line or press `v` to select a range, then press `Enter` to write. Press `p` from the reader or list to preview and copy notes; the [patch note controls](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines) also apply here. Notes live only in this open review. They are copied, not sent or saved with the queue.
+While reading a file, press `i`, choose a line or press `v` to select a range, then press `Enter` to write. Press `p` from the reader or list to preview and copy notes; the [patch note controls](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines) also apply here. Notes stay in the pane unless you save a checkpoint with `s` in the branch file list. Saving does not copy or send feedback.
+
+After another commit or a rewrite, reopen the same comparison. **Branch changes** still starts at the merge base. **Since saved review** compares the saved tip’s tree directly to the current pinned tip, so it includes dropped edits and can include upstream changes from a rebase. It does not say who made a change or whether a note was resolved. Press `p` in either view to see the notes, including **Earlier notes** from other revisions. Nothing advances the checkpoint until you press `s` again. Milo writes no Git ref to keep the commit alive: if Git prunes it, the delta is unavailable, but the saved quotes remain readable.
 
 A branch note quotes the original lines and includes the full IDs of the pinned tip, merge base and base. New-side lines name the path and line at the tip; removed lines name the old path and line at the merge base, including the old path of a renamed file. After `r` changes the pinned comparison, the note stays copyable with its original locations and stops marking the new lines. A surviving review mark does not re-anchor a note. Unlike a [patch note’s historical location](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines), a branch note points to committed snapshots, not to a formerly matching line in the working file.
 

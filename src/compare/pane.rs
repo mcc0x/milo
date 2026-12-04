@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::notes::{Reading as Noting, Taking};
-use super::queue::{Mark, Progress, Store};
+use super::queue::{Checkpoint, Mark, Progress, Store, same_review};
 use super::{Comparison, Mode, Place, Side, first_change, letter, plain, project, short};
 use crate::git::compare::ComparedFiles;
 use crate::git::{PendingFile, Repo};
@@ -43,7 +43,18 @@ pub struct Compare {
     store: Option<std::io::Result<Store>>,
     progress: Progress,
     queue_error: Option<String>,
-    clearing: bool,
+    confirm: Option<Confirm>,
+    checkpoint: Checkpoint,
+    checkpoint_error: Option<String>,
+    /// The branch list to return to from the saved-tip delta.
+    branch: Option<(Comparison, ComparedFiles, usize)>,
+    delta_error: Option<String>,
+}
+
+enum Confirm {
+    ClearMarks,
+    ClearRound,
+    Reload,
 }
 
 /// A file of the comparison being read, and where its first change was found.
@@ -127,13 +138,22 @@ impl Compare {
             store,
             progress: Progress::default(),
             queue_error: None,
-            clearing: false,
+            confirm: None,
+            checkpoint: Checkpoint::default(),
+            checkpoint_error: None,
+            branch: None,
+            delta_error: None,
         };
         let set_aside = compare.reload_marks();
+        if let Some(store) = compare.store.take() {
+            compare.load_round(&store, true, false);
+            compare.store = Some(store);
+        }
         if !set_aside.is_empty() {
             compare.said = Some(set_aside_note(&set_aside));
         } else if compare.progress.different_pins(&compare.comparison) {
-            compare.said = Some("Comparison differs from saved review. Exact file changes keep their marks.".into());
+            compare.said =
+                Some("Comparison differs from saved review marks. Identical changes keep their marks.".into());
         }
         if let Some(path) = path {
             let at = compare
@@ -165,9 +185,11 @@ impl Compare {
     }
 
     /// Resolves the names again. A comparison that cannot be made keeps the last one.
-    fn compare_again(&mut self) {
+    fn compare_again(&mut self, discard: bool) {
+        let since = self.branch.is_some();
+        let previous = self.branch.as_ref().map_or(&self.comparison, |(c, _, _)| c);
         let [base, tip] = &self.asked;
-        let mode = self.comparison.mode;
+        let mode = previous.mode;
         let pinned = Comparison::pin(&self.repo, base, tip, mode).and_then(|comparison| {
             let files = comparison.files(&self.repo)?;
             Ok((comparison, files))
@@ -179,14 +201,21 @@ impl Compare {
                 return;
             }
         };
-        let moved = comparison != self.comparison;
+        let moved = comparison != *previous;
+        if mode == Mode::Branch {
+            let same = same_review(previous, &comparison);
+            let store = Store::new(self.state.as_deref(), &self.repo, &comparison);
+            if !self.load_round(&store, same, discard) {
+                return;
+            }
+            self.store = Some(store);
+        }
+        self.return_to_branch();
         let selected = self.files.files.get(self.cursor).map(|file| &file.path);
         self.cursor = selected
             .and_then(|path| files.files.iter().position(|file| &file.path == path))
             .unwrap_or_else(|| self.cursor.min(files.files.len().saturating_sub(1)));
         self.reading = None;
-        // A tip named by HEAD may now be another branch, and so another review.
-        self.store = (mode == Mode::Branch).then(|| Store::new(self.state.as_deref(), &self.repo, &comparison));
         self.comparison = comparison;
         self.files = files;
         self.uncommitted = self.repo.read_uncommitted();
@@ -204,6 +233,106 @@ impl Compare {
             detached => format!("{detached} notes keep the commits they were written on. {moved}"),
         };
         self.said = Some(said);
+        if since {
+            self.since_checkpoint();
+        }
+    }
+
+    fn load_round(&mut self, store: &std::io::Result<Store>, same: bool, discard: bool) -> bool {
+        let saved = store.as_ref().map_err(ToString::to_string).and_then(|s| s.checkpoint().map_err(|e| e.to_string()));
+        let changed = !same || saved.as_ref().is_ok_and(|(round, _)| round.generation != self.checkpoint.generation);
+        if changed && self.taking.dirty && !discard {
+            self.confirm = Some(Confirm::Reload);
+            self.said = Some("Reload review and discard unsaved note changes? y reload · Esc keep".into());
+            return false;
+        }
+        match saved {
+            Ok((round, taking)) => {
+                if changed || discard {
+                    self.taking = taking;
+                }
+                self.checkpoint = round;
+                self.checkpoint_error = None;
+            }
+            Err(e) => {
+                self.checkpoint_error = Some(format!("Can't load saved review: {}", plain(&e)));
+                if !same {
+                    self.checkpoint = Checkpoint::default();
+                    self.taking = Taking::new();
+                }
+            }
+        }
+
+        true
+    }
+
+    fn save_round(&mut self, clear: bool) {
+        let Some(store) = &self.store else { return };
+        if let Some(error) = &self.checkpoint_error {
+            self.said = Some(format!("{error}; refresh with r"));
+            return;
+        }
+        match store.as_ref().map_err(ToString::to_string).and_then(|s| {
+            s.save_checkpoint(self.checkpoint.generation, (!clear).then_some((&self.comparison, &self.taking)))
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(round) => {
+                self.checkpoint = round;
+                self.taking.dirty = false;
+                self.said = Some(if clear {
+                    self.taking = Taking::new();
+                    "Cleared checkpoint and notes. File marks kept.".into()
+                } else {
+                    let count = self.taking.count();
+                    let noun = if count == 1 { "note" } else { "notes" };
+                    format!("Saved review at {} with {count} {noun}. v changes since", short(&self.comparison.tip.hash))
+                });
+            }
+            Err(e) => {
+                self.said = Some(format!("Couldn't {} review: {}", if clear { "clear" } else { "save" }, plain(&e)))
+            }
+        }
+    }
+
+    fn since_checkpoint(&mut self) {
+        let Some(saved) = &self.checkpoint.pins else {
+            self.said = Some("No saved review. s saves this tip and its notes.".into());
+            return;
+        };
+        let delta = Comparison {
+            base: saved.tip.clone(),
+            old: saved.tip.hash.clone(),
+            tip: self.comparison.tip.clone(),
+            mode: Mode::Exact,
+        };
+        let files = delta.files(&self.repo);
+        self.delta_error = files.as_ref().err().map(|_| {
+            format!(
+                "Delta unavailable: cannot read saved {} and current {} locally.",
+                short(&delta.old),
+                short(&delta.tip.hash)
+            )
+        });
+        self.branch = Some((
+            std::mem::replace(&mut self.comparison, delta),
+            std::mem::replace(&mut self.files, files.unwrap_or_default()),
+            self.cursor,
+        ));
+        self.cursor = 0;
+        self.top = 0;
+        self.scrolled = false;
+        self.said = None;
+    }
+
+    fn return_to_branch(&mut self) {
+        if let Some((comparison, files, cursor)) = self.branch.take() {
+            self.comparison = comparison;
+            self.files = files;
+            self.cursor = cursor;
+            self.top = 0;
+            self.scrolled = false;
+            self.delta_error = None;
+        }
     }
 
     /// Loads this review's marks, and gives the branches that earlier marks for
@@ -263,7 +392,7 @@ impl Compare {
     fn rows(&self) -> Vec<Row<'_>> {
         let mut rows: Vec<Row<'_>> = (0..self.files.files.len()).map(Row::File).collect();
         if rows.is_empty() && self.files.unrepresented == 0 {
-            rows.push(Row::Note(self.comparison.empty_message()));
+            rows.push(Row::Note(self.delta_error.clone().unwrap_or_else(|| self.comparison.empty_message())));
         }
         if self.files.unrepresented > 0 {
             rows.push(Row::Note(format!("{} more with names Milo cannot show.", self.files.unrepresented)));
@@ -281,6 +410,14 @@ impl Compare {
 
     fn draw_heading(&self, s: &mut Screen) {
         let room = s.w.saturating_sub(2);
+        if self.branch.is_some() {
+            let title =
+                format!("Since saved review · {} → {}", short(&self.comparison.old), short(&self.comparison.tip.hash));
+            s.put_fit(1, 0, room, &title, HEADING);
+            s.put_fit(1, 1, room, "Net tree changes · may include upstream changes", FAINT);
+            s.put_fit(1, 2, room, "v Branch changes · p notes · r refresh", FAINT);
+            return;
+        }
         if self.comparison.mode == Mode::Exact {
             for (y, label, endpoint) in [(0, "Old", &self.comparison.base), (1, "New", &self.comparison.tip)] {
                 let text = format!("{label} {} · {}", short(&endpoint.hash), endpoint.name);
@@ -289,7 +426,7 @@ impl Compare {
             s.put_fit(1, 2, room, "Exact · r refresh · no marks or notes", FAINT);
             return;
         }
-        let mut x = 1 + s.put_fit(1, 0, room, &self.repo.name, HEADING);
+        let mut x = 1 + s.put_fit(1, 0, room, "Branch changes", HEADING);
         let (tip, base) = (&self.comparison.tip.name, &self.comparison.base.name);
         if x + 2 < room {
             x += 2 + s.put_fit(x + 2, 0, room - x - 1, tip, Style::PLAIN.bold());
@@ -307,7 +444,13 @@ impl Compare {
             s.put_fit(1, 1, room, &pins, FAINT);
         }
         if s.h > 2 {
-            let text = self.queue_error.as_deref().unwrap_or("r refresh · C clear review marks");
+            let hint = match &self.checkpoint.pins {
+                Some(saved) => {
+                    format!("v Since saved review ({}) · s save checkpoint · p notes", short(&saved.tip.hash))
+                }
+                None => "s save review checkpoint · p notes · r refresh".into(),
+            };
+            let text = self.queue_error.as_deref().or(self.checkpoint_error.as_deref()).unwrap_or(&hint);
             s.put_fit(1, 2, room, text, FAINT);
         }
     }
@@ -470,12 +613,13 @@ impl Compare {
     }
 
     fn list_key(&mut self, key: Key) -> After {
-        if self.clearing {
-            self.clearing = false;
-            if key == Key::Char('y') {
-                self.clear_marks();
-            } else {
-                self.said = Some("Kept review marks.".into());
+        if let Some(confirm) = self.confirm.take() {
+            match (confirm, key) {
+                (Confirm::ClearMarks, Key::Char('y')) => self.clear_marks(),
+                (Confirm::ClearMarks, _) => self.said = Some("Kept review marks.".into()),
+                (Confirm::ClearRound, Key::Char('y')) => self.save_round(true),
+                (Confirm::Reload, Key::Char('y')) => self.compare_again(true),
+                _ => self.said = Some("Kept review and notes.".into()),
             }
             return After::Stay;
         }
@@ -500,7 +644,28 @@ impl Compare {
                 After::Stay
             }
             Key::Char('r') => {
-                self.compare_again();
+                self.compare_again(false);
+                After::Stay
+            }
+            Key::Char('v') if self.store.is_some() => {
+                if self.branch.is_some() {
+                    self.return_to_branch();
+                } else {
+                    self.since_checkpoint();
+                }
+                After::Stay
+            }
+            Key::Char('s') if self.comparison.mode == Mode::Branch => {
+                self.save_round(false);
+                After::Stay
+            }
+            Key::Char('X') if self.comparison.mode == Mode::Branch => {
+                if self.checkpoint.pins.is_some() {
+                    self.confirm = Some(Confirm::ClearRound);
+                    self.said = Some("Clear checkpoint AND all notes? y clear · Esc keep (file marks stay)".into());
+                } else {
+                    self.said = Some("No saved review to clear.".into());
+                }
                 After::Stay
             }
             Key::Char('m' | 'n' | 'C') if self.comparison.mode == Mode::Exact => {
@@ -530,7 +695,7 @@ impl Compare {
             Key::Char('C') => {
                 self.said = Some(
                     if self.progress.has_marks() {
-                        self.clearing = true;
+                        self.confirm = Some(Confirm::ClearMarks);
                         "Clear marks? y clear · Esc cancel"
                     } else {
                         "No loaded review marks to clear."
@@ -539,7 +704,9 @@ impl Compare {
                 );
                 After::Stay
             }
-            Key::Char('q') | Key::Esc | Key::Ctrl(b'c') if self.taking.may_leave() => After::Leave,
+            Key::Char('q') | Key::Esc | Key::Ctrl(b'c') if self.taking.may_leave(self.checkpoint.pins.is_some()) => {
+                After::Leave
+            }
             Key::Char('q') | Key::Esc | Key::Ctrl(b'c') => After::Stay,
             _ => self.begin_note(key).unwrap_or(After::Ignored),
         }
@@ -554,7 +721,7 @@ impl Compare {
         if self.reading.as_ref().is_some_and(|reading| reading.reader.editing()) {
             return None;
         }
-        if self.comparison.mode == Mode::Exact {
+        if self.comparison.mode == Mode::Exact && !(self.branch.is_some() && key == Key::Char('p')) {
             if matches!(key, Key::Char('i' | 'p')) {
                 let message = "Notes are only in branch review.";
                 match &mut self.reading {
@@ -619,7 +786,9 @@ impl Pane for Compare {
             }
         }
         let reader = self.reading.as_mut().map(|reading| &mut reading.reader);
-        self.taking.draw(s, reader);
+        let (comparison, files) =
+            self.branch.as_ref().map(|(c, f, _)| (c, f)).unwrap_or((&self.comparison, &self.files));
+        self.taking.draw(s, reader, self.checkpoint.pins.is_some(), comparison, files);
     }
 
     fn help(&self) -> Page {
@@ -638,6 +807,17 @@ impl Pane for Compare {
             lead.extend([key("q    ", "back to the files"), HelpRow::new()]);
             page.lead(lead);
             return page;
+        }
+        if self.branch.is_some() {
+            return Page::new(vec![
+                heading("Since saved review"),
+                key("v", "Branch changes"),
+                key("p", "the notes"),
+                key("r", "refresh"),
+                note("Saved tip → current tip."),
+                note("May include upstream changes."),
+                note("No file marks in this view."),
+            ]);
         }
         if self.comparison.mode == Mode::Exact {
             return Page::new(vec![
@@ -665,6 +845,9 @@ impl Pane for Compare {
             key("n    ", "open next unread"),
             key("C    ", "clear marks"),
             key("p    ", "the notes"),
+            key("s    ", "save tip and notes"),
+            key("v    ", "since saved review"),
+            key("X    ", "clear tip and notes"),
             key("q Esc", "quit"),
             HelpRow::new(),
             note(". unread  * reviewed"),
@@ -693,7 +876,8 @@ impl Pane for Compare {
     }
 
     fn holds_drafts(&self) -> bool {
-        self.taking.waiting() > 0 || self.taking.active()
+        self.taking.active()
+            || if self.checkpoint.pins.is_some() { self.taking.dirty } else { self.taking.waiting() > 0 }
     }
 
     fn paste(&mut self, text: Option<&str>) -> After {
