@@ -4,14 +4,26 @@ use crate::actions::CopyText;
 use crate::keys::{DOUBLE_CLICK, Key};
 use crate::pane::After;
 use crate::reader::ReadFile;
+use crate::width::{CellWidth, cell_width};
 
-use super::{COPY_HINT, Click, FILE_PREVIEW, History, TimelineRow};
+use super::{COPY_HINT, Click, Commit, CommitCopy, FILE_PREVIEW, History, REFERENCE_HINT, TimelineRow};
 
 impl History {
     pub(super) fn input(&mut self, key: Key, now: Instant) -> After {
-        if key == Key::Char('c') || matches!(key, Key::Click(x, y) if self.hints.item_at(x, y) == Some(COPY_HINT)) {
-            let Some(id) = self.selected_commit_id() else { return After::Ignored };
-            self.copy = Some(CopyText::new(id.to_owned()));
+        let hint = match key {
+            Key::Char('c') => Some(COPY_HINT),
+            Key::Char('C') => Some(REFERENCE_HINT),
+            Key::Click(x, y) => self.hints.item_at(x, y),
+            _ => None,
+        };
+        if let Some(hint @ (COPY_HINT | REFERENCE_HINT)) = hint {
+            let Some(commit) = self.selected_commit() else { return After::Ignored };
+            let (text, title) = if hint == COPY_HINT {
+                (commit.hash.clone(), "Commit ID")
+            } else {
+                (commit_reference(commit), "Commit reference")
+            };
+            self.copy = Some(CommitCopy { preview: CopyText::new(text), title });
             return After::Stay;
         }
         let unclicked = !matches!(key, Key::Click(..)) && self.clicked.take().is_some();
@@ -161,4 +173,17 @@ impl History {
         }
         self.top = self.top.min(self.rows.len().saturating_sub(self.shown));
     }
+}
+
+fn commit_reference(commit: &Commit) -> String {
+    let subject: String = commit
+        .subject
+        .chars()
+        .filter_map(|ch| match cell_width(ch) {
+            CellWidth::Skip => ch.is_whitespace().then_some(' '),
+            _ => Some(ch),
+        })
+        .collect();
+    let subject = subject.trim();
+    if subject.is_empty() { commit.short_hash.clone() } else { format!("{} {subject}", commit.short_hash) }
 }

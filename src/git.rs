@@ -183,6 +183,7 @@ pub struct CommitVersion {
 /// One commit on the current branch.
 pub struct Commit {
     pub hash: String,
+    pub short_hash: String,
     pub subject: String,
     /// When it was committed, in seconds since the epoch.
     pub time: i64,
@@ -1095,7 +1096,7 @@ impl Repo {
             "--no-patch",
             "-z",
             "--encoding=UTF-8",
-            "--format=%H%x00%ct%x00%P%x00%s",
+            "--format=%H%x00%h%x00%ct%x00%P%x00%s",
             "--end-of-options",
             tip,
             "--",

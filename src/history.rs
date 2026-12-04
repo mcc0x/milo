@@ -35,6 +35,7 @@ const LIMIT: usize = 300;
 /// Show the first few files without losing the commit or the next row.
 const FILE_PREVIEW: usize = 8;
 const COPY_HINT: &str = "c Copy ID";
+const REFERENCE_HINT: &str = "C Copy ref";
 /// How long a key waits for Git to list a commit's files before the pane
 /// says it is reading them and takes the next key. Most commits are listed
 /// within it, and then show no such note.
@@ -60,6 +61,11 @@ struct Entry {
     fresh: bool,
     /// File lists stay cached while their commit is in the timeline.
     files: Option<DiffFiles>,
+}
+
+struct CommitCopy {
+    preview: CopyText,
+    title: &'static str,
 }
 
 /// Rows the cursor can point at, with the guides between them.
@@ -189,7 +195,7 @@ pub struct History {
     opener: OpenReader,
     reading: Option<Reader>,
     read_error: Option<&'static str>,
-    copy: Option<CopyText>,
+    copy: Option<CommitCopy>,
     hints: HintHits<'static>,
 }
 
@@ -353,13 +359,13 @@ impl History {
         self.rows.get(self.cursor)
     }
 
-    fn selected_commit_id(&self) -> Option<&str> {
+    fn selected_commit(&self) -> Option<&Commit> {
         let index = match self.selected()? {
             TimelineRow::Commit(index) => index,
             TimelineRow::File(_) => self.open_index()?,
             _ => return None,
         };
-        Some(&self.entries.get(index)?.commit.hash)
+        Some(&self.entries.get(index)?.commit)
     }
 
     fn open_index(&self) -> Option<usize> {
@@ -507,11 +513,13 @@ impl Pane for History {
     }
 
     fn tracks_hover(&self) -> bool {
-        self.reading.is_none() && (self.copy.is_some() || self.selected_commit_id().is_some())
+        self.reading.is_none() && (self.copy.is_some() || self.selected_commit().is_some())
     }
 
     fn hover_span(&self, x: usize, y: usize) -> Option<Range<usize>> {
-        self.hints.hit(x, y).and_then(|(_, label, span)| matches!(label, COPY_HINT | "Esc back").then_some(span))
+        self.hints
+            .hit(x, y)
+            .and_then(|(_, label, span)| matches!(label, COPY_HINT | REFERENCE_HINT | "Esc back").then_some(span))
     }
 
     /// While a commit's files are read, the next frame looks for them: this
@@ -599,7 +607,7 @@ impl Pane for History {
             {
                 self.copy = None;
             } else {
-                copy.scroll(key);
+                copy.preview.scroll(key);
             }
             After::Stay
         } else if key == Key::Char('q') {

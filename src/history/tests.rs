@@ -319,6 +319,7 @@ fn enter_hints_follow_the_selected_row_and_disappear_where_enter_does_nothing() 
     assert!(!history.tracks_hover());
     assert!(!uncommitted[11].contains(COPY_HINT));
     assert_eq!(history.key(Key::Char('c')), After::Ignored);
+    assert_eq!(history.key(Key::Char('C')), After::Ignored);
     assert!(!draw(&mut history, 65, 12).emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
     history.key(Key::Enter);
     assert_eq!(draw(&mut history, 65, 12).text(), uncommitted);
@@ -377,6 +378,54 @@ fn copy_uses_the_selected_revision_and_keeps_the_timeline_position() {
                 history.key(Key::Down);
             }
         }
+    }
+}
+
+#[test]
+fn a_commit_reference_copies_git_abbreviation_and_clean_subject_from_the_selected_row() {
+    let f = Fixture::new();
+    f.git(&["config", "core.abbrev", "12"]);
+    f.write("older.txt", "older\n");
+    f.git(&["add", "older.txt"]);
+    let message = f.root.with_file_name("message.txt");
+    std::fs::write(&message, "Fix\tβ e\u{301}  `[x]`\x07\u{202e}\u{2028}here\nsecond line\n\nNot the subject").unwrap();
+    f.git(&["commit", "-q", "-F", message.to_str().unwrap()]);
+    commit(&f, "latest");
+    let mut git = Command::new(&*crate::git::run::GIT);
+    crate::fixture::isolate_git(&mut git);
+    let out = git.current_dir(&f.root).args(["rev-parse", "--short=12", "HEAD^"]).output().unwrap();
+    assert!(out.status.success());
+    let id = String::from_utf8(out.stdout).unwrap();
+    let expected = format!("{} Fix β e\u{301}  `[x]` here second line", id.trim());
+    let mut request = b"\x1b]52;c;".to_vec();
+    crate::picture::append_base64(expected.as_bytes(), &mut request);
+    request.extend_from_slice(b"\x1b\\");
+
+    for width in [34, 85] {
+        let mut history = open(&f);
+        draw(&mut history, width, 16);
+        assert_eq!(history.key(Key::Down), After::Stay);
+        let before = draw(&mut history, width, 16).text();
+        let footer = &before[15];
+        assert!(footer.contains(COPY_HINT) && footer.contains("? help"));
+        let key = if width == 34 {
+            assert!(!footer.contains(REFERENCE_HINT));
+            Key::Char('C')
+        } else {
+            let x = crate::width::str_width(footer.split_once(REFERENCE_HINT).unwrap().0);
+            assert_eq!(history.hover_span(x, 15), Some(x..x + REFERENCE_HINT.len()));
+            Key::Click(x, 15)
+        };
+        assert_eq!(history.key(key), After::Stay);
+        let mut copied = draw(&mut history, width, 16);
+        assert!(copied.emitted().windows(request.len()).any(|bytes| bytes == request));
+        assert!(copied.text()[0].contains("Commit reference"));
+        assert_eq!(copied.text()[15].contains("Join lines"), width == 34);
+        let mut redraw = draw(&mut history, width, 16);
+        assert!(!redraw.emitted().windows(5).any(|bytes| bytes == b"\x1b]52;"));
+        assert_eq!(history.key(Key::Esc), After::Stay);
+        assert_eq!(draw(&mut history, width, 16).text(), before);
+        assert_eq!(history.selected(), Some(TimelineRow::Commit(1)));
     }
 }
 

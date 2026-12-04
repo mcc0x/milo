@@ -7,7 +7,7 @@ use crate::ui::{self, FAINT};
 use crate::when;
 use crate::width::{char_width, str_width};
 
-use super::{COPY_HINT, Entry, FILE_PREVIEW, History, Painted, TimelineRow};
+use super::{COPY_HINT, Entry, FILE_PREVIEW, History, Painted, REFERENCE_HINT, TimelineRow};
 
 const HEADING_ROWS: usize = 4;
 const DOT_ROWS: usize = 8;
@@ -42,6 +42,7 @@ impl History {
             key("← h  ", "parent or close"),
             key("→ l  ", "open or page text"),
             key("c    ", "copy commit ID"),
+            key("C    ", "copy commit ref"),
             key("r    ", "reload"),
             key("q    ", "quit"),
             HelpRow::new(),
@@ -62,7 +63,7 @@ impl History {
         }
         s.clear();
         if let Some(copy) = &mut self.copy {
-            self.hints = copy.draw(s, "Commit ID");
+            self.hints = copy.preview.draw(s, copy.title);
             return;
         }
         if s.w < 8 || s.h == 0 {
@@ -359,15 +360,15 @@ impl History {
             Some(TimelineRow::More) => "Enter show all",
             _ => "",
         };
-        self.hints = if self.selected_commit_id().is_some() {
+        self.hints = if self.selected_commit().is_some() {
             let compact = s.w < 39;
             let middle: &[_] = match (self.selected(), compact) {
-                (Some(TimelineRow::File(_)), _) => &["↑↓ move", "r reload", "q quit", "Enter read"],
-                (_, true) => &["↑↓ move", "r reload", "q quit", "Enter files"],
+                (Some(TimelineRow::File(_)), _) => &["↑↓ move", "r reload", "q quit", REFERENCE_HINT, "Enter read"],
+                (_, true) => &["↑↓ move", "r reload", "q quit", REFERENCE_HINT, "Enter files"],
                 (Some(TimelineRow::Commit(i)), false) if self.open_index() == Some(i) => {
-                    &["↑↓ move", "r reload", "q quit", "Enter hide files"]
+                    &["↑↓ move", "r reload", "q quit", REFERENCE_HINT, "Enter hide files"]
                 }
-                _ => &["↑↓ move", "r reload", "q quit", "Enter show files"],
+                _ => &["↑↓ move", "r reload", "q quit", REFERENCE_HINT, "Enter show files"],
             };
             let draw = if compact { help::draw_compact_hint } else { help::draw_hint };
             draw(s, COPY_HINT, middle, "? help")
