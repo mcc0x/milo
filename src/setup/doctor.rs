@@ -162,7 +162,10 @@ fn inspect(store: &Store, root: Option<&Path>) -> Result<(String, Shown), String
         discovered.as_ref().map(|root| root.as_deref()).map_err(|&note| note)
     };
     let host = Host::probe(false, rex::viewers);
-    report_with_worktree(store, worktree, target.as_ref(), host.as_ref()).map(|(report, _, tools)| (report, tools))
+    let (report, _, tools) = report_with_worktree(store, worktree, target.as_ref(), host.as_ref())?;
+    #[cfg(windows)]
+    let report = format!("{report}\n{}", rex::windows::diagnose(worktree));
+    Ok((report, tools))
 }
 
 pub(super) fn health_anchored(
@@ -1235,7 +1238,7 @@ mod windows_tests {
         let (report, health, _) = report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host)).unwrap();
         assert!(
             report.starts_with(
-                "Milo doctor\nHost: studio\nRex server: not supported on Windows yet; the panes work without it\nWorktree: "
+                "Milo doctor\nHost: studio\nManaged Rex panes: not supported on Windows; standalone panes are available\nWorktree: "
             ),
             "{report}"
         );
