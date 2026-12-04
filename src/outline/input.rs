@@ -95,6 +95,13 @@ impl Outline {
             }
             return After::Stay;
         }
+        if self.repo.git
+            && (key == Key::Char('Y') || matches!(key, Key::Click(x, y) if self.painted.copy_paths_at(x, y)))
+        {
+            self.clicked = None;
+            self.request_changed_paths(now);
+            return After::Stay;
+        }
         if key == Key::Char('/') || matches!(key, Key::Click(x, y) if self.painted.find_at(x, y)) {
             self.start_search();
             return After::Stay;

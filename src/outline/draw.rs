@@ -25,6 +25,7 @@ const WIDE_COLS: usize = 52;
 const GIT_ERROR: &str = "git did not answer";
 const FIND: &str = "/ find";
 const HELP: &str = "? help";
+const COPY_PATHS: &str = "Y copy uncommitted paths";
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -42,6 +43,7 @@ pub(super) struct Layout {
     footer_y: Option<usize>,
     find: Range<usize>,
     actions: Range<usize>,
+    copy_paths: Range<usize>,
     partial: bool,
 }
 
@@ -82,11 +84,17 @@ impl Layout {
         self.footer_y == Some(y) && self.actions.contains(&x)
     }
 
+    pub(super) fn copy_paths_at(&self, x: usize, y: usize) -> bool {
+        self.footer_y == Some(y) && self.copy_paths.contains(&x)
+    }
+
     pub(super) fn hover_span(&self, x: usize, y: usize) -> Option<Range<usize>> {
         if self.actions_at(x, y) {
             Some(self.actions.clone())
         } else if self.find_at(x, y) {
             Some(self.find.clone())
+        } else if self.copy_paths_at(x, y) {
+            Some(self.copy_paths.clone())
         } else {
             None
         }
@@ -261,11 +269,21 @@ impl Outline {
         let folders = if self.folds.all() { "e undo open all" } else { "e open all" };
         // Keep Find, the Git filter and Actions visible before advertising the two native shortcuts.
         let native_width = FIND.len() + "c changed only".len() + NATIVE_HINT.len() + ACTIONS_HINT.len() + HELP.len();
-        let last = if cfg!(target_os = "macos") && s.w >= native_width + 4 * 3 + 2 { NATIVE_HINT } else { "q quit" };
+        let native = cfg!(target_os = "macos") && s.w >= native_width + 4 * 3 + 2;
+        let last = if native { NATIVE_HINT } else { "q quit" };
         let filter = if self.pending_only { "c all files" } else { "c changed only" };
         let first = if self.pending.is_empty() { "Enter open" } else { "n next change" };
         let actions_width = FIND.len() + ACTIONS_HINT.len() + HELP.len() + 2;
-        let git = [first, folders, filter, last, ACTIONS_HINT];
+        let copy = if s.w >= 74 && (!native || s.w >= native_width + COPY_PATHS.len() + 5 * 3 + 2) {
+            COPY_PATHS
+        } else {
+            "Y copy paths"
+        };
+        let (git, copy_index) = if native {
+            ([first, folders, copy, filter, last, ACTIONS_HINT], 3)
+        } else {
+            ([first, folders, last, copy, filter, ACTIONS_HINT], 4)
+        };
         let folder = [first, folders, last, ACTIONS_HINT];
         let middle = if self.repo.git { git.as_slice() } else { folder.as_slice() };
         let can_act = layout.tree_rows.contains(&self.sel);
@@ -277,6 +295,9 @@ impl Outline {
         };
         layout.footer_y = Some(s.h - 1);
         layout.find = hits.span(0).unwrap_or_default();
+        if self.repo.git {
+            layout.copy_paths = hits.span(copy_index).unwrap_or_default();
+        }
         if can_act {
             layout.actions = hits.span(middle.len()).unwrap_or_default();
         }

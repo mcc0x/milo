@@ -2,6 +2,9 @@
 
 #![cfg(unix)]
 
+#[path = "pane/outline_copy_paths.rs"]
+mod outline_copy_paths;
+
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -1705,7 +1708,7 @@ fn panes_keep_global_preferences_when_a_worktree_override_is_invalid() {
     let mut outline = Terminal::run(command().arg("outline"));
     outline.until("c changed only");
     outline.master.write_all(b"c").unwrap();
-    outline.until("all files");
+    outline.shows("c all files");
     outline.master.write_all(b"q").unwrap();
     assert!(outline.wait_for_exit().success());
 

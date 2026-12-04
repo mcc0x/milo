@@ -1,6 +1,7 @@
 //! Keeps the outline's tree, pending files and recent marks up to date.
 
 mod attention;
+mod copy;
 mod draw;
 mod input;
 mod refresh;
@@ -46,6 +47,7 @@ struct Actions {
 enum Note {
     Tree(String),
     StripFind,
+    Copy(&'static str),
 }
 
 enum NativeSelection {
@@ -115,6 +117,7 @@ pub struct Outline {
     search_walk: Option<std::thread::JoinHandle<walk::Listing>>,
     /// Something to say in place of the key hint, and when it was said.
     note: Option<(Note, Instant)>,
+    copy_request: Option<String>,
     /// A file being read here, in place of the outline, outside Rex.
     reading: Option<Reader>,
     /// Checks refresh away from the pane loop, which then takes them in when they finish.
@@ -187,6 +190,7 @@ impl Outline {
             actions: None,
             search_walk: None,
             note: None,
+            copy_request: None,
             reading: None,
             refresh_away: false,
             refresh: None,
@@ -464,6 +468,7 @@ impl Outline {
         match (&self.note, strip) {
             (Some((Note::Tree(text), _)), false) => Some(text),
             (Some((Note::StripFind, _)), true) => Some("Use / to choose a file"),
+            (Some((Note::Copy(text), _)), _) => Some(text),
             _ => None,
         }
     }
@@ -479,6 +484,9 @@ impl Outline {
         }
         if let Some(actions) = &mut self.actions {
             actions.menu.draw(screen, &actions.path);
+        }
+        if let Some(text) = self.copy_request.take() {
+            screen.copy(&text);
         }
     }
 }
@@ -676,7 +684,17 @@ impl Pane for Outline {
             key("e    ", "open all/restore"),
         ]);
         if self.repo.git {
-            rows.extend([key("n N  ", "next/prev change"), key("c    ", "changed only")]);
+            rows.extend([
+                key("n N  ", "next/prev change"),
+                key("c    ", "changed only"),
+                key("Y", "copy uncommitted list"),
+                help::note("Last read of Git status"),
+                help::note("Staged, unstaged and new"),
+                help::note("No ignored or committed"),
+                help::note("Git rename: both paths"),
+                help::note("One relative path / line"),
+                help::note("Terminal may block copy"),
+            ]);
         }
         rows.extend([key("r    ", "reload"), key("q    ", "quit")]);
         rows.extend([
@@ -1041,6 +1059,9 @@ mod tests {
         o.key(Key::Char('e'));
         let rows = draw(&mut o, 100, 12).text();
         assert_eq!(rows[11].contains(NATIVE_HINT), cfg!(target_os = "macos"));
+        if cfg!(target_os = "macos") {
+            assert!(rows[11].contains("Y copy paths"));
+        }
         let mut name_rows = rows.iter().enumerate().filter_map(|(y, row)| row.contains("same name.txt").then_some(y));
         let y = name_rows.nth(1).unwrap();
         o.key(Key::Click(4, y));
