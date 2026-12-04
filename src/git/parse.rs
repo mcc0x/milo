@@ -292,12 +292,14 @@ pub(super) fn parse_history(log: &[u8], unpushed: &[u8]) -> Option<Vec<Commit>> 
         let mut fields = log.strip_suffix(b"\0")?.split(|&b| b == 0);
         while let Some(hash) = fields.next() {
             let name = std::str::from_utf8(hash).ok()?;
+            let short_hash = std::str::from_utf8(fields.next()?).ok()?;
             let time = commit_time(fields.next()?)?;
             let parents = fields.next()?;
             let title = fields.next()?;
             commits.push(Commit {
                 unpushed: unpushed.contains(hash),
                 hash: name.to_owned(),
+                short_hash: short_hash.to_owned(),
                 subject: subject(title),
                 time,
                 day: when::local_day(time),
@@ -466,18 +468,22 @@ mod tests {
 
     #[test]
     fn history_fields_are_nul_delimited() {
-        let commits = parse_history(b"aaaa\x0017\0\0first\nline\0bbbb\x0018\0aaaa cccc\0\0", b"bbbb\n").unwrap();
+        let commits =
+            parse_history(b"aaaa\0aa\x0017\0\0first\nline\0bbbb\0bb\x0018\0aaaa cccc\0\0", b"bbbb\n").unwrap();
         assert_eq!(commits.len(), 2);
+        assert_eq!((&*commits[0].hash, &*commits[0].short_hash), ("aaaa", "aa"));
         assert_eq!((commits[0].subject.as_str(), commits[0].time), ("first\nline", 17));
         assert!(commits[1].subject.is_empty() && commits[1].unpushed && commits[1].merge);
-        assert!(parse_history(b"aaaa\0invalid\0\0subject\0", b"").is_none());
+        assert!(parse_history(b"aaaa\0aa\0invalid\0\0subject\0", b"").is_none());
     }
 
     #[test]
     fn a_commit_without_a_usable_date_keeps_its_place_in_history() {
         // Git prints no digits for a commit that records no date, and all of them for one out of range.
-        let commits =
-            parse_history(b"aaaa\x0017\0\0newer\0bbbb\0\0aaaa\0undated\0cccc\x0099999999999999999999\0\0huge\0", b"");
+        let commits = parse_history(
+            b"aaaa\0aa\x0017\0\0newer\0bbbb\0bb\0\0aaaa\0undated\0cccc\0cc\x0099999999999999999999\0\0huge\0",
+            b"",
+        );
         let times: Vec<_> = commits.unwrap().iter().map(|c| (c.subject.clone(), c.time)).collect();
         assert_eq!(times, [("newer".to_owned(), 17), ("undated".to_owned(), 0), ("huge".to_owned(), 0)]);
         assert_eq!(commit_version(b"bbbb\0\n", CommitId::parse("bbbb").unwrap()).map(|c| c.time), Some(0));
@@ -486,7 +492,7 @@ mod tests {
 
     #[test]
     fn a_subject_longer_than_the_panes_measure_is_cut_at_a_character_and_says_so() {
-        let log = |subject: &str| format!("aaaa\x0017\0\0{subject}\0").into_bytes();
+        let log = |subject: &str| format!("aaaa\0aa\x0017\0\0{subject}\0").into_bytes();
         let kept = |subject: &str| parse_history(&log(subject), b"").unwrap().remove(0).subject;
         let whole = "a".repeat(SUBJECT_LIMIT);
         assert_eq!(kept(&whole), whole);
