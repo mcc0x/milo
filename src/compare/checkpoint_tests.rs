@@ -23,7 +23,7 @@ fn keys(pane: &mut Compare, chars: &str) {
 }
 
 fn record(state: &Path) -> PathBuf {
-    fs::read_dir(state.join("branch-review"))
+    fs::read_dir(state.join(if cfg!(unix) { "branch-checkpoints" } else { "branch-review" }))
         .unwrap()
         .flatten()
         .map(|e| e.path())
@@ -269,4 +269,73 @@ fn checkpoint_is_private_and_a_link_cannot_redirect_a_save_into_the_checkout() {
     assert!(frame(&mut pane).contains("Couldn't save review"));
     assert!(fs::symlink_metadata(path).unwrap().is_symlink());
     assert_eq!(fs::read(target).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkpoint_after_file_marks_leaves_the_marks_and_their_permissions_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = renamed();
+    let state = f.root.with_file_name("state");
+    let mut pane = open(&f.root, "HEAD", &state, None);
+    keys(&mut pane, "m");
+    let marks = state.join("branch-review");
+    fs::set_permissions(&marks, fs::Permissions::from_mode(0o775)).unwrap();
+    let mark = fs::read_dir(&marks).unwrap().next().unwrap().unwrap().path();
+    let bytes = fs::read(&mark).unwrap();
+    let mut pane = open(&f.root, "HEAD", &state, Some("src/new_name.rs"));
+    note(&mut pane, "keep the original quote");
+    keys(&mut pane, "qs");
+    assert!(frame(&mut pane).contains("with 1 note"));
+    let path = record(&state);
+    assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&marks).unwrap().permissions().mode() & 0o777, 0o775);
+    assert_eq!(fs::read(&mark).unwrap(), bytes);
+    let mut pane = open(&f.root, "HEAD", &state, None);
+    assert!(frame(&mut pane).contains("Reviewed"));
+    assert!(pane.taking().text().unwrap().contains("keep the original quote"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_shared_or_linked_checkpoint_directory_is_not_used_or_repermissioned() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let f = renamed();
+    let state = f.root.with_file_name("state");
+    let dir = state.join("branch-checkpoints");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+    let mut pane = open(&f.root, "HEAD", &state, None);
+    keys(&mut pane, "s");
+    assert!(frame(&mut pane).contains("writable by other users"));
+    assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o775);
+    let empty = state.join("empty");
+    fs::rename(&dir, &empty).unwrap();
+    symlink(&empty, &dir).unwrap();
+    keys(&mut pane, "s");
+    assert!(frame(&mut pane).contains("Couldn't save review"));
+    assert_eq!(empty.read_dir().unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_private_checkpoint_keeps_its_location_and_generation() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = renamed();
+    let state = f.root.with_file_name("state");
+    let mut pane = open(&f.root, "HEAD", &state, None);
+    keys(&mut pane, "sm");
+    let path = record(&state);
+    let marks = state.join("branch-review");
+    fs::set_permissions(&marks, fs::Permissions::from_mode(0o700)).unwrap();
+    let original = marks.join(path.file_name().unwrap());
+    fs::rename(&path, &original).unwrap();
+    let mut first = open(&f.root, "HEAD", &state, None);
+    let mut stale = open(&f.root, "HEAD", &state, None);
+    assert!(frame(&mut first).contains("Since saved review"));
+    keys(&mut first, "Xy");
+    keys(&mut stale, "s");
+    assert!(frame(&mut stale).contains("another pane"));
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(original).unwrap().lines().count(), 2);
 }

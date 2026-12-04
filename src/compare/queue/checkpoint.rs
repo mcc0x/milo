@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{self, Read as _};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::path::{Path, PathBuf};
 
 use super::{Store, blob, fields, hex, object, object_id, optional_text, unhex};
 use crate::compare::notes::{Anchor, Taking};
@@ -27,23 +28,42 @@ pub(in crate::compare) struct Checkpoint {
 }
 
 impl Store {
+    fn checkpoint_path(&self) -> io::Result<PathBuf> {
+        let original = self.record.with_extension("checkpoint");
+        self.check_folder(&self.dir)?;
+        #[cfg(unix)]
+        {
+            let dir = self.dir.with_file_name("branch-checkpoints");
+            self.check_folder(&dir)?;
+            let path = dir.join(original.file_name().expect("review has a file name"));
+            if entry_exists(&path)? || !entry_exists(&original)? {
+                return Ok(path);
+            }
+        }
+        Ok(original)
+    }
+
     fn checkpoint_header(&self) -> String {
         format!("milo checkpoint 1 {} {} {}", self.key.worktree, self.key.base.token(), self.key.tip.token())
     }
 
     pub(in crate::compare) fn checkpoint(&self) -> io::Result<(Checkpoint, Taking)> {
-        self.check_folder()?;
-        let path = self.record.with_extension("checkpoint");
+        self.read_checkpoint(&self.checkpoint_path()?)
+    }
+
+    fn read_checkpoint(&self, path: &Path) -> io::Result<(Checkpoint, Taking)> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("invalid saved review; move {} aside, then refresh", path.display()),
             )
         };
-        let file = match fs_ops::open_read(&path) {
+        let file = match fs_ops::open_read(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Checkpoint::default(), Taking::new())),
             other => other?,
         };
+        #[cfg(unix)]
+        private_folder(path.parent().expect("review has a folder"))?;
         let info = file.metadata()?;
         #[cfg(unix)]
         // SAFETY: geteuid takes no arguments and cannot fail.
@@ -92,25 +112,38 @@ impl Store {
                 }
             }
         }
-        self.check_folder()?;
+        let path = self.checkpoint_path()?;
         #[cfg(unix)]
-        fs::DirBuilder::new().mode(0o700).recursive(true).create(&self.dir)?;
-        preferences::locked(&self.record, |dir| {
+        fs::DirBuilder::new().mode(0o700).recursive(true).create(path.parent().expect("review has a folder"))?;
+        preferences::locked(&path, |dir| {
             #[cfg(unix)]
-            {
-                let info = fs::symlink_metadata(dir)?;
-                // SAFETY: geteuid takes no arguments and cannot fail.
-                if info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o022 != 0 {
-                    return Err(io::Error::other("review folder must not be writable by other users"));
-                }
-            }
-            if self.checkpoint()?.0.generation != expected {
+            private_folder(dir)?;
+            if self.checkpoint_path()? != path || self.read_checkpoint(&path)?.0.generation != expected {
                 return Err(io::Error::other("saved review changed in another pane; refresh with r"));
             }
-            preferences::replace(dir, &self.record.with_extension("checkpoint"), &text)
+            preferences::replace(dir, &path, &text)
         })?;
         Ok(Checkpoint { generation, pins: round.map(|(comparison, _)| comparison.clone()) })
     }
+}
+
+#[cfg(unix)]
+fn entry_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(unix)]
+fn private_folder(dir: &Path) -> io::Result<()> {
+    let info = fs_ops::open_dir(dir)?.metadata()?;
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o022 != 0 {
+        return Err(io::Error::other("review folder must not be writable by other users"));
+    }
+    Ok(())
 }
 
 fn encode_pins(out: &mut String, c: &Comparison) {
