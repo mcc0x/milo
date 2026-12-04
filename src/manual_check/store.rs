@@ -42,7 +42,7 @@ impl Store {
     pub fn new(state: &Path, worktree: &Worktree) -> Result<Self, String> {
         let dir = state.join("manual-checks");
         let ancestor = existing_ancestor(&dir)?;
-        for folder in [&worktree.root, &worktree.git_dir] {
+        for folder in [&worktree.root, &worktree.git_dir, &worktree.common_dir] {
             if ancestor.starts_with(folder.canonicalize().map_err(state_error)?) {
                 return Err("Milo's manual check state must be outside the Git worktree and its Git folder.".into());
             }

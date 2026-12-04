@@ -77,6 +77,9 @@ fn subdirectories_share_a_check_but_linked_worktrees_do_not() {
     assert!(Store::new(state, &linked).unwrap().load().unwrap().is_none());
     assert!(Store::new(&fixture.root.join("local-state"), &worktree).is_err());
     assert!(Store::new(&worktree.git_dir, &worktree).is_err());
+    let shared_metadata = worktree.git_dir.join("local-state");
+    assert!(Store::new(&shared_metadata, &linked).is_err());
+    assert!(!shared_metadata.exists());
 }
 
 #[test]
