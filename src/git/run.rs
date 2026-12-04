@@ -209,6 +209,21 @@ fn exact_pathspec(path: &str) -> String {
     spec
 }
 
+pub(super) fn checkout_output(
+    repo: &super::Repo,
+    guard: &[String],
+    args: &[&str],
+    file: Option<&str>,
+    limit: u64,
+) -> Result<Vec<u8>, OutputError> {
+    let mut cmd = command(&repo.root, guard, args);
+    cmd.env("GIT_DIR", repo.git_dir.as_ref().ok_or(OutputError::Failed)?).env("GIT_WORK_TREE", &repo.root);
+    if let Some(path) = file {
+        cmd.args(WHOLE_FILE).arg("--").env_remove("GIT_LITERAL_PATHSPECS").arg(exact_pathspec(path));
+    }
+    checked_output(cmd, limit, None)
+}
+
 /// Count lines for the named paths, or the whole tree when there are none.
 pub(super) fn diff_counts<'a>(
     root: &Path,

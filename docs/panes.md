@@ -319,6 +319,12 @@ Press `n` or `N` to jump to the next or previous change. The Reader briefly show
 
 Press `c` to fold long unchanged stretches, leaving a little context around each change. Click a folded row to read just that stretch, or use `Tab` and `Enter`. Press `c` again to see the full file. [See the same diff in both views.](img/pane-reader-comparison.webp)
 
+## Reviewing another worktree’s changes
+
+From anywhere inside a checkout, run `milo worktrees`. Pick a branch and path with the arrow keys and press Enter. Only that checkout’s changes are loaded. Press Enter on a file to read it; Esc goes back to the changes, then back to the worktrees. Press `r` to refresh either list or `?` for keys. No Rex session is needed.
+
+Staged rows compare the index with HEAD; unstaged rows compare the files with the index. A file can appear twice. Untracked text is shown as added, deleted text as removed, and moves as a deletion and an addition. The Reader is a read-only snapshot. A clean checkout says so; Milo does not descend into submodules to review their working files. Locked, missing and detached checkouts cannot be opened. If the checkout moves or its branch changes, refresh the picker and choose again.
+
 ## Reviewing an agent's edits
 
 `milo review PATCH` shows what a coding agent says it changed, and nothing else. `PATCH` is a unified diff made from a record of the agent’s own edits, not a diff of the whole worktree. The agent *hands it over*; Milo does not work it out.

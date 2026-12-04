@@ -57,6 +57,7 @@ mod web;
 mod when;
 mod width;
 mod workflow;
+mod worktree_review;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -75,6 +76,7 @@ milo — file, history, usage, and reader panes for your terminal
 
 Usage: milo
        milo outline [PATH]
+       milo worktrees
        milo history [PATH]
        milo usage [--menu-stream]
        milo menubar install | uninstall
@@ -241,6 +243,9 @@ https://usemilo.net
 fn command_help(name: &str) -> Option<&'static str> {
     Some(match name {
         "outline" => "Usage: milo outline [PATH]\n\nBrowse files and changes. PATH defaults to the current directory.",
+        "worktrees" => {
+            "Usage: milo worktrees\n\nPick a local checkout by branch and path. Enter shows its staged, unstaged and untracked changes; Enter again reads a snapshot of one change. Esc goes back, r refreshes the list, and ? shows keys. Locked, missing and detached worktrees cannot be opened. No shell or Rex needed; nothing is checked out or written."
+        }
         "history" => "Usage: milo history [PATH]\n\nBrowse recent commits. PATH defaults to the current directory.",
         "usage" => {
             "Usage: milo usage [--menu-stream]\n\nSee Codex and Claude Code limits and OpenCode activity.\n--menu-stream prints one JSON snapshot per line using global preferences. It refreshes about every 30 seconds or on a newline from stdin, and exits at EOF."
@@ -295,9 +300,9 @@ In branch review, m marks a file reviewed, n opens the next unread or changed-ag
 --open FILE starts reading FILE from its first change.";
 
 /// Every word `command_help` knows, in the order `--help` lists them.
-const COMMANDS: [&str; 20] = [
-    "outline", "history", "usage", "menubar", "setup", "web", "settings", "doctor", "presence", "view", "review",
-    "plan-review", "compare", "tabs", "manual-check", "task", "ssh", "listen", "alerts", "claude-status",
+const COMMANDS: [&str; 21] = [
+    "outline", "worktrees", "history", "usage", "menubar", "setup", "web", "settings", "doctor", "presence", "view",
+    "review", "plan-review", "compare", "tabs", "manual-check", "task", "ssh", "listen", "alerts", "claude-status",
 ];
 const OPTIONS: [&str; 3] = ["--help", "--version", "--skip-onboarding"];
 
@@ -385,6 +390,7 @@ fn open_repo(path: Option<&OsStr>) -> Result<Repo, String> {
 #[derive(Debug, PartialEq, Eq)]
 enum Command<'a> {
     Outline(Option<&'a OsStr>),
+    Worktrees,
     History(Option<&'a OsStr>),
     ShellOutline(&'a OsStr),
     ShellHistory(&'a OsStr),
@@ -526,6 +532,8 @@ fn command<'a>(
             _ => return Err("see milo menubar --help for commands".into()),
         },
         (Some("outline"), path) => Command::Outline(path),
+        (Some("worktrees"), None) => Command::Worktrees,
+        (Some("worktrees"), _) => return Err("see milo worktrees --help".into()),
         (Some("history"), path) => Command::History(path),
         (Some("view"), Some(file)) => {
             const EXPECTED: &str = "expected milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]";
@@ -699,6 +707,9 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
         }
         Command::MenuAttention(command) => menubar::attention(command),
         Command::Outline(path) => run(Start::Reading(project_path(path)), &|| open_outline(path)),
+        Command::Worktrees => {
+            run(Start::Reading(Path::new(".")), &|| Ok(Box::new(worktree_review::Picker::open(Path::new("."))?)))
+        }
         Command::Path(path) => run(Start::Reading(Path::new(path)), &|| {
             open_outline(Some(path)).map_err(|why| match instead_of(path) {
                 Some(instead) => format!("{why}; {instead}"),

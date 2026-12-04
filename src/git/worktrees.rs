@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::run;
+pub(crate) mod review;
 
 /// More worktrees than this are not listed; a picker could not show them.
 const LIST_LIMIT: u64 = 4 << 20;
@@ -25,8 +26,22 @@ pub(crate) struct Worktree {
 /// The repository's worktrees that have files: a bare repository's own
 /// folder and a worktree whose folder is gone are left out.
 pub(crate) fn list(root: &Path) -> Option<Vec<Worktree>> {
-    let raw = run::limited_output(root, &[], &["worktree", "list", "--porcelain", "-z"], LIST_LIMIT).ok()?;
-    Some(parse(&raw))
+    Some(parse(&raw_list(root)?))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Record {
+    tree: Worktree,
+    locked: bool,
+    prunable: bool,
+}
+
+fn raw_list(root: &Path) -> Option<Vec<u8>> {
+    run::limited_output(root, &[], &["worktree", "list", "--porcelain", "-z"], LIST_LIMIT).ok()
+}
+
+fn parse(raw: &[u8]) -> Vec<Worktree> {
+    records(raw).into_iter().filter(|row| !row.prunable).map(|row| row.tree).collect()
 }
 
 pub(crate) fn options(args: &[OsString]) -> i32 {
@@ -94,21 +109,27 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 /// Records end with an empty field, and each field is a word and its value.
-fn parse(raw: &[u8]) -> Vec<Worktree> {
+fn records(raw: &[u8]) -> Vec<Record> {
     let mut found = Vec::new();
     let (mut path, mut branch, mut unusable) = (None, None, false);
+    let (mut locked, mut prunable) = (false, false);
     for field in raw.split(|&b| b == 0) {
         if field.is_empty() {
             if let Some(path) = path.take().filter(|_| !unusable) {
-                found.push(Worktree { path, branch: branch.take() });
+                found.push(Record { tree: Worktree { path, branch: branch.take() }, locked, prunable });
             }
             (branch, unusable) = (None, false);
+            (locked, prunable) = (false, false);
         } else if let Some(folder) = field.strip_prefix(b"worktree ") {
             path = crate::sys::os_str(folder).map(PathBuf::from);
             unusable = path.is_none();
         } else if let Some(name) = field.strip_prefix(b"branch refs/heads/") {
             branch = String::from_utf8(name.to_vec()).ok();
-        } else if field == b"bare" || field.starts_with(b"prunable") {
+        } else if field == b"locked" || field.starts_with(b"locked ") {
+            locked = true;
+        } else if field == b"prunable" || field.starts_with(b"prunable ") {
+            prunable = true;
+        } else if field == b"bare" {
             unusable = true;
         }
     }

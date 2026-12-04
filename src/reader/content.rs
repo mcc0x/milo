@@ -441,6 +441,34 @@ impl MediaCheck {
 }
 
 impl Reader {
+    pub(crate) fn worktree_change(
+        repo: &Repo,
+        change: &crate::git::worktrees::review::Change,
+    ) -> Result<Self, &'static str> {
+        use crate::git::worktrees::review::Layer;
+        change.check(repo)?;
+        let lines = match change.layer {
+            Layer::Untracked => untracked_lines(repo, &change.path),
+            Layer::Conflict => Err("Unresolved conflict; no single patch to show."),
+            Layer::Staged | Layer::Unstaged => change.patch(repo).and_then(|raw| {
+                let patch = diff::parse(&raw);
+                if patch.binary {
+                    Err(NO_TEXT_DIFF)
+                } else if patch.lines.is_empty() {
+                    Err("No changed text lines.")
+                } else {
+                    Ok(patch.lines)
+                }
+            }),
+        };
+        let (icons, note) = Self::appearance_for(repo);
+        let mut reader = Self::new(change.path.clone(), Source::WorktreeChange, icons, note);
+        reader.body = Body::from_lines(lines, syntax::for_file(&change.path));
+        reader.read_only = reader.edit_refusal();
+        reader.reveal_first_change();
+        Ok(reader)
+    }
+
     pub(super) fn start_text_refresh(&mut self) -> Option<bool> {
         let Source::Working(work) = &mut self.source else { return None };
         if self.editor.is_some() || work.media.is_some() || Format::at(&self.path, &work.relative).is_some() {
@@ -894,6 +922,21 @@ fn byte_lines(bytes: &[u8], kind: LineKind) -> Result<Vec<Line>, &'static str> {
     }
     let text = text(bytes)?;
     Ok((1..).zip(text.lines()).map(|(no, line)| Line::new(kind, no, line)).collect())
+}
+
+fn untracked_lines(repo: &Repo, path: &str) -> Result<Vec<Line>, &'static str> {
+    const UNREADABLE: &str = "Cannot read this untracked file.";
+    let root = Root::open(&repo.root).map_err(|_| UNREADABLE)?;
+    let mut links = 0;
+    let entry = root.entry(&repo.root, Path::new(path), &mut links).map_err(|_| UNREADABLE)?;
+    if links != 0 || !entry.is_regular() {
+        return Err("Not a regular file inside this worktree.");
+    }
+    match entry.read(LIMIT) {
+        Content::Bytes(bytes) => byte_lines(&bytes, LineKind::Add),
+        Content::TooLarge => Err("Too large to show."),
+        _ => Err(UNREADABLE),
+    }
 }
 
 fn file_diff(repo: &mut Repo, path: &str) -> Option<FileDiff> {
