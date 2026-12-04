@@ -19,7 +19,7 @@ use crate::ui::{self, FAINT, HEADING};
 use crate::watch::Scope;
 use crate::width::{byte_at_col, str_width};
 use model::{NOTE_BYTES, NOTE_COUNT, Note, Round, Snapshot, Store, Verdict};
-use view::TextView;
+use view::{ChangesView, TextView};
 
 pub const USAGE: &str = "\
 Usage: milo plan-review FILE
@@ -28,6 +28,7 @@ Review one local UTF-8 .md or .markdown file without editing it.
 Move with ↑/↓, use v to extend a line selection, and i to comment.
 Enter saves the comment against the snapshot shown when you began typing.
 r reloads the plan, d shows changes, and n shows saved notes and verdicts.
+In Changes, [ jumps to the previous group and ] jumps to the next.
 p previews revision feedback and a previews approval. Press c in the
 preview to copy; Milo will refuse if the file changed before copying.
 C then Enter clears this plan's two saved snapshots and their notes
@@ -58,7 +59,7 @@ struct Receipt {
 
 enum Mode {
     Source,
-    Changes(TextView),
+    Changes(ChangesView),
     Notes(TextView),
     Write(Writing),
     Preview(Receipt),
@@ -452,7 +453,11 @@ impl Pane for PlanReview {
             }
             Mode::Changes(view) => {
                 view.draw(screen, BODY, self.height);
-                ("Plan changes".into(), "↑↓ scroll   Esc source", "r reload")
+                if let Some((at, total)) = view.position() {
+                    (format!("Plan changes · {at}/{total}"), "[ prev  ] next  Esc back", "↑↓ scroll r reload ? help")
+                } else {
+                    ("Plan changes · None".into(), "↑↓ scroll   Esc source", "r reload   ? help")
+                }
             }
             Mode::Notes(view) => {
                 view.draw(screen, BODY, self.height);
@@ -491,6 +496,19 @@ impl Pane for PlanReview {
     }
 
     fn help(&self) -> Page {
+        if matches!(self.mode, Mode::Changes(_)) {
+            return Page::new(vec![
+                help::heading("Plan changes"),
+                help::key("[", "previous change"),
+                help::key("]", "next change"),
+                help::key("↑↓", "scroll changes"),
+                help::key("Home", "comparison details"),
+                help::key("r", "reload the plan"),
+                help::key("Esc", "return to source"),
+                help::note("> current change"),
+                help::note("− old line, + open line"),
+            ]);
+        }
         Page::new(vec![
             help::heading("Plan review"),
             help::key("↑↓", "choose a line"),
@@ -552,10 +570,20 @@ impl Pane for PlanReview {
             }
             _ if key == Key::Esc || key == Key::Char('q') => self.show(Mode::Source),
             Mode::Changes(_) if key == Key::Char('r') => self.reload(),
+            Mode::Changes(view) => {
+                if matches!(key, Key::Char('[' | ']')) {
+                    let Some(message) = view.jump(key == Key::Char(']')) else { return After::Ignored };
+                    self.message = message.into();
+                } else if view.scroll(key) {
+                    self.message.clear();
+                } else {
+                    return After::Ignored;
+                }
+            }
             mode => {
                 let view = match mode {
                     Mode::Preview(receipt) => &mut receipt.view,
-                    Mode::Notes(view) | Mode::Changes(view) => view,
+                    Mode::Notes(view) => view,
                     _ => return After::Ignored,
                 };
                 if !view.scroll(key) {

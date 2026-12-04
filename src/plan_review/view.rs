@@ -6,7 +6,7 @@ use crate::diff::matches;
 use crate::keys::Key;
 use crate::review::compose;
 use crate::screen::{Screen, Style};
-use crate::ui::{ADD, DEL, FAINT};
+use crate::ui::{ADD, DEL, FAINT, HEADING};
 
 pub(super) struct TextView {
     lines: Vec<(String, Style)>,
@@ -26,7 +26,11 @@ impl TextView {
     }
 
     pub fn draw(&mut self, screen: &mut Screen, y: usize, height: usize) {
-        let width = screen.w.saturating_sub(2).max(1);
+        self.layout(screen.w.saturating_sub(2).max(1), height);
+        self.paint(screen, y, None);
+    }
+
+    fn layout(&mut self, width: usize, height: usize) {
         if self.width != width {
             let anchor = self.wrapped.get(self.top).map_or((0, 0), |(line, span)| (*line, span.start));
             self.wrapped.clear();
@@ -38,11 +42,31 @@ impl TextView {
         }
         self.shown = height;
         self.top = self.top.min(self.last_top());
-        for (offset, (line, span)) in self.wrapped.iter().skip(self.top).take(height).enumerate() {
+    }
+
+    fn visible(&self) -> &[(usize, Range<usize>)] {
+        &self.wrapped[self.top..(self.top + self.shown).min(self.wrapped.len())]
+    }
+
+    fn shows(&self, group: &Range<usize>) -> bool {
+        let visible = self.visible();
+        matches!((visible.first(), visible.last()), (Some((first, _)), Some((last, _)))
+            if *last >= group.start && *first < group.end)
+    }
+
+    fn paint(&self, screen: &mut Screen, y: usize, marked: Option<&Range<usize>>) {
+        for (offset, (line, span)) in self.visible().iter().enumerate() {
             let (text, style) = &self.lines[*line];
-            screen.put(1, y + offset, width, &text[span.clone()], *style);
+            if marked.is_some_and(|group| group.contains(line)) {
+                screen.put(0, y + offset, 1, ">", HEADING);
+            }
+            screen.put(1, y + offset, self.width, &text[span.clone()], *style);
         }
-        crate::ui::thumb(screen, screen.w - 1, y, height, self.wrapped.len(), self.top);
+        crate::ui::thumb(screen, screen.w - 1, y, self.shown, self.wrapped.len(), self.top);
+    }
+
+    fn seek(&mut self, line: usize) {
+        self.top = self.wrapped.partition_point(|(i, _)| *i < line).min(self.last_top());
     }
 
     fn last_top(&self) -> usize {
@@ -61,6 +85,60 @@ impl TextView {
         let moved = self.top != top;
         self.top = top;
         moved
+    }
+}
+
+pub(super) struct ChangesView {
+    view: TextView,
+    groups: Vec<Range<usize>>,
+    active: usize,
+    opened: bool,
+}
+
+impl ChangesView {
+    pub fn draw(&mut self, screen: &mut Screen, y: usize, height: usize) {
+        let keep_active = self.groups.get(self.active).is_some_and(|group| self.view.shows(group));
+        self.view.layout(screen.w.saturating_sub(2).max(1), height);
+        if !self.opened {
+            if let Some(first) = self.groups.first() {
+                self.view.seek(first.start);
+            }
+            self.opened = true;
+        }
+        if let Some(group) = self.groups.get(self.active)
+            && !self.view.shows(group)
+        {
+            if keep_active {
+                self.view.seek(group.start);
+            } else if let Some((first, _)) = self.view.visible().first() {
+                let next_visible = self.groups.partition_point(|group| group.end <= *first);
+                if self.groups.get(next_visible).is_some_and(|group| self.view.shows(group)) {
+                    self.active = next_visible;
+                }
+            }
+        }
+        self.view.paint(screen, y, self.groups.get(self.active));
+    }
+
+    pub fn position(&self) -> Option<(usize, usize)> {
+        (!self.groups.is_empty()).then_some((self.active + 1, self.groups.len()))
+    }
+
+    pub fn jump(&mut self, next: bool) -> Option<&'static str> {
+        if self.groups.is_empty() || !self.opened {
+            return None;
+        }
+        let target = if next { Some(self.active + 1) } else { self.active.checked_sub(1) };
+        let Some((i, group)) = target.and_then(|i| self.groups.get(i).map(|group| (i, group))) else {
+            return Some(if next { "Last change" } else { "First change" });
+        };
+        self.active = i;
+        self.view.seek(group.start);
+        Some("")
+    }
+
+    pub fn scroll(&mut self, key: Key) -> bool {
+        self.view.scroll(key)
     }
 }
 
@@ -88,7 +166,7 @@ pub(super) fn note(out: &mut String, snapshot: &Snapshot, note: &Note) {
     let _ = writeln!(out, "\n{}\n", note.text);
 }
 
-pub(super) fn changes(old: &Snapshot, new: &Snapshot, label: &str) -> TextView {
+pub(super) fn changes(old: &Snapshot, new: &Snapshot, label: &str) -> ChangesView {
     let mut display = vec![
         (format!("{label}  {}", old.id()), DEL),
         (format!("Open   {}", new.id()), ADD),
@@ -97,7 +175,7 @@ pub(super) fn changes(old: &Snapshot, new: &Snapshot, label: &str) -> TextView {
     ];
     if old.text == new.text {
         display.push(("Same text; the file was rewritten.".to_owned(), Style::PLAIN));
-        return TextView::new(display);
+        return ChangesView { view: TextView::new(display), groups: Vec::new(), active: 0, opened: false };
     }
 
     let old: Vec<_> = old.text.split_inclusive('\n').collect();
@@ -108,8 +186,17 @@ pub(super) fn changes(old: &Snapshot, new: &Snapshot, label: &str) -> TextView {
     let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
     let middle = matches(old_end - prefix, new_end - prefix, |x, y| (old[prefix + x], new[prefix + y]));
     let (mut x, mut y) = (prefix, prefix);
+    let mut groups = Vec::new();
     for (a, b, same) in middle.into_iter().rev().chain([(old_end - prefix, new_end - prefix, 0)]) {
         let (a, b) = (a + prefix, b + prefix);
+        if x == a && y == b {
+            (x, y) = (a + same, b + same);
+            continue;
+        }
+        if !groups.is_empty() {
+            display.push((String::new(), FAINT));
+        }
+        let start = display.len();
         for (sign, source, range, style) in [('−', &old, x..a, DEL), ('+', &new, y..b, ADD)] {
             for i in range {
                 let raw = source[i];
@@ -123,7 +210,8 @@ pub(super) fn changes(old: &Snapshot, new: &Snapshot, label: &str) -> TextView {
                 display.push((format!("{sign} {}  {}{ending}", i + 1, shown_line(raw)), style));
             }
         }
+        groups.push(start..display.len());
         (x, y) = (a + same, b + same);
     }
-    TextView::new(display)
+    ChangesView { view: TextView::new(display), groups, active: 0, opened: false }
 }
