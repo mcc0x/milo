@@ -30,6 +30,7 @@ mod output;
 mod pane;
 mod paths;
 mod picture;
+mod plan_review;
 mod preferences;
 mod presence;
 mod preview;
@@ -89,6 +90,7 @@ Usage: milo
        milo presence details DETAILS | application ID
        milo view FILE [--edit | [--commit ID] [--line LINE[:COLUMN]]]
        milo review PATCH [--from NAME] [--float]
+       milo plan-review FILE
        milo compare BASE [TIP] [--print | --first FILE | --open FILE]
        milo compare --between OLD NEW [--print | --first FILE | --open FILE]
        milo tabs [--last]
@@ -252,6 +254,7 @@ fn command_help(name: &str) -> Option<&'static str> {
         "review" => {
             "Usage: milo review PATCH [--from NAME] [--float]\n\nRead the edits in PATCH, a unified diff that a coding agent wrote of its own edits. Each file is shown as it is now with only those edits marked; other uncommitted work reads as unchanged. Milo checks that the file still holds the patch's lines, not who wrote them. A file that no longer holds them shows no diff.\n--from NAME shows whose patch it is said to be.\n--float opens the review in a floating Rex pane and prints what it shows, for a program with no terminal of its own."
         }
+        "plan-review" => plan_review::USAGE,
         "compare" => COMPARE_HELP,
         "manual-check" => manual_check::HELP,
         "tabs" => {
@@ -292,9 +295,9 @@ In branch review, m marks a file reviewed, n opens the next unread or changed-ag
 --open FILE starts reading FILE from its first change.";
 
 /// Every word `command_help` knows, in the order `--help` lists them.
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 20] = [
     "outline", "history", "usage", "menubar", "setup", "web", "settings", "doctor", "presence", "view", "review",
-    "compare", "tabs", "manual-check", "task", "ssh", "listen", "alerts", "claude-status",
+    "plan-review", "compare", "tabs", "manual-check", "task", "ssh", "listen", "alerts", "claude-status",
 ];
 const OPTIONS: [&str; 3] = ["--help", "--version", "--skip-onboarding"];
 
@@ -391,6 +394,7 @@ enum Command<'a> {
     PeekOutline { origin: &'a OsStr, shell: Option<&'a OsStr> },
     View { file: &'a OsStr, commit: Option<CommitId<'a>>, spot: Option<Spot> },
     Review { patch: &'a OsStr, from: Option<&'a str>, float: bool },
+    PlanReview(&'a OsStr),
     Compare { base: &'a str, tip: &'a str, mode: compare::Mode, then: CompareThen<'a> },
     Edit(&'a OsStr),
     Tabs { last: bool },
@@ -565,6 +569,8 @@ fn command<'a>(
         (Some("review"), None) => {
             return Err("missing patch; use milo review PATCH [--from NAME] [--float]".to_string());
         }
+        (Some("plan-review"), Some(file)) => Command::PlanReview(file),
+        (Some("plan-review"), None) => return Err("expected milo plan-review FILE".to_string()),
         (Some("compare"), Some(base)) => compare_command(base, rest)?,
         (Some("compare"), None) => {
             return Err("missing base; use milo compare BASE [TIP] or milo compare --between OLD NEW".to_string());
@@ -743,6 +749,9 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
         }
         Command::Review { patch, from, float: false } => run(Start::Reading(Path::new(".")), &|| {
             Ok(Box::new(review::Review::open(Path::new("."), Path::new(patch), from)?))
+        }),
+        Command::PlanReview(file) => run(Start::Reading(file_dir(Path::new(file))), &|| {
+            Ok(Box::new(plan_review::PlanReview::open(Path::new(file))?))
         }),
         Command::Compare { base, tip, mode, then: CompareThen::Print } => {
             print_report(compare::print(Path::new("."), base, tip, mode))

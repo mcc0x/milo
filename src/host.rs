@@ -159,7 +159,7 @@ impl Host {
         let Some(rex) = &self.rex else {
             writeln!(out, "Host: {}", self.name).unwrap();
             out.push_str(if cfg!(windows) {
-                "Rex server: not supported on Windows yet; the panes work without it\n"
+                "Managed Rex panes: not supported on Windows; standalone panes are available\n"
             } else {
                 "Rex server: none answered; the panes work without it\n"
             });
@@ -389,7 +389,10 @@ mod tests {
         assert!(host.rex.is_none() && host.forwarded);
         let mut out = String::new();
         host.report(&mut out);
-        assert!(out.ends_with("Rex server: not supported on Windows yet; the panes work without it\n"), "{out}");
+        assert!(
+            out.ends_with("Managed Rex panes: not supported on Windows; standalone panes are available\n"),
+            "{out}"
+        );
     }
 
     #[cfg(windows)]

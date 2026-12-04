@@ -162,7 +162,12 @@ fn inspect(store: &Store, root: Option<&Path>) -> Result<(String, Shown), String
         discovered.as_ref().map(|root| root.as_deref()).map_err(|&note| note)
     };
     let host = Host::probe(false, rex::viewers);
-    report_with_worktree(store, worktree, target.as_ref(), host.as_ref()).map(|(report, _, tools)| (report, tools))
+    #[cfg(windows)]
+    let native = Some(rex::windows::diagnose(worktree));
+    #[cfg(not(windows))]
+    let native: Option<String> = None;
+    let (report, _, tools) = report_with_worktree(store, worktree, target.as_ref(), host.as_ref(), native.as_deref())?;
+    Ok((report, tools))
 }
 
 pub(super) fn health_anchored(
@@ -171,7 +176,7 @@ pub(super) fn health_anchored(
     target: Result<Option<&rex::Target>, &'static str>,
     host: Option<&Host>,
 ) -> Result<Health, String> {
-    let (_, health, _) = report_with_worktree(store, Ok(root), target.ok().flatten(), host)?;
+    let (_, health, _) = report_with_worktree(store, Ok(root), target.ok().flatten(), host, None)?;
     // The missing original tab matters more than other warnings, but it
     // shouldn't hide a definite problem with the installation.
     Ok(match target {
@@ -185,6 +190,7 @@ fn report_with_worktree(
     worktree: Result<Option<&Path>, &'static str>,
     target: Option<&rex::Target>,
     host: Option<&Host>,
+    native: Option<&str>,
 ) -> Result<(String, Health, Shown), String> {
     let mut health = Health::Good;
     let mut tools = Shown::default();
@@ -195,6 +201,9 @@ fn report_with_worktree(
         if let Some(warning) = host.warning() {
             health.warn(warning);
         }
+    }
+    if let Some(native) = native {
+        writeln!(out, "{native}").unwrap();
     }
     match worktree {
         Ok(Some(path)) => writeln!(out, "Worktree: {path:?}").unwrap(),
@@ -1232,10 +1241,11 @@ mod windows_tests {
         std::fs::write(&store.init, "-- Rex settings Milo does not manage\n").unwrap();
         let host =
             Host { name: "studio".into(), rex: None, command: rex::CommandReport::Unavailable, forwarded: false };
-        let (report, health, _) = report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host)).unwrap();
+        let (report, health, _) =
+            report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host), None).unwrap();
         assert!(
             report.starts_with(
-                "Milo doctor\nHost: studio\nRex server: not supported on Windows yet; the panes work without it\nWorktree: "
+                "Milo doctor\nHost: studio\nManaged Rex panes: not supported on Windows; standalone panes are available\nWorktree: "
             ),
             "{report}"
         );
@@ -1267,7 +1277,7 @@ mod windows_tests {
         std::fs::create_dir(&store.config).unwrap();
         let path = store.config.join("layouts");
         std::fs::write(&path, "Keep this").unwrap();
-        let (report, health, _) = report_with_worktree(&store, Ok(Some(&fixture.root)), None, None).unwrap();
+        let (report, health, _) = report_with_worktree(&store, Ok(Some(&fixture.root)), None, None, None).unwrap();
         assert!(report.contains(&format!("Check the directory {path:?}.")), "{report}");
         assert!(
             report.contains("Rex integration: not supported on Windows yet; the panes work on their own."),

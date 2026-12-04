@@ -11,6 +11,9 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "pane/history_copy.rs"]
+mod history_copy;
+
 const TEST_WAIT: Duration = Duration::from_secs(60);
 
 #[test]

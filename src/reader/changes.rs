@@ -149,6 +149,7 @@ impl Reader {
 
     pub(super) fn set_source_top(&mut self, line: usize) {
         self.review.moved();
+        self.wrap.column = 0;
         self.top = self.folds().row_at(line).min(self.last_top());
         if self.review.is_compact() {
             self.review.full_top = Some(line);
@@ -180,6 +181,9 @@ impl Reader {
             None
         };
         self.body = body;
+        if !self.wrapping() {
+            self.wrap.column = 0;
+        }
         if self.find_available() {
             if let Some(find) = &mut self.find {
                 find.refresh(self.body.lines(), self.top);
