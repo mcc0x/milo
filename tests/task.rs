@@ -34,6 +34,7 @@ for word in "$@"; do
     whoami) [ -e "$here/down" ] && exit 1; [ -e "$here/stall" ] && { touch "$here/entered"; exec sleep 20; }; echo '{}'; exit 0 ;;
     new) [ -e "$here/refuse" ] && exit 1
       [ -e "$here/block" ] && { touch "$here/entered"; exec sleep 20; }
+      [ -e "$here/lose-reply" ] && { echo created >> "$here/sessions"; exit 1; }
       echo '{"session_id":"SESSION","initial_windows":[{"window_id":"window:1","block_ids":["BLOCK"]}]}'; exit 0 ;;
     block) cat "$here/process"; exit 0 ;;
     wait) exit "$(cat "$here/status")" ;;
@@ -336,18 +337,25 @@ fn a_refusal_before_the_launch_creates_no_worktree_and_asks_rex_for_no_session()
 }
 
 #[test]
-fn a_failure_after_the_worktree_exists_says_what_was_created_and_removes_nothing() {
+fn a_lost_creation_reply_warns_the_task_may_be_running_and_replays_nothing() {
     let scene = Scene::new();
-    scene.answer("refuse", "");
+    scene.answer("lose-reply", "");
     let (ok, out, err) = said(&scene.task(&["--agent", "omp", "--branch", "task/one", "--base", "main"]));
     let tree = scene.tree("task-one");
     let kept = format!("Created worktree {} on new branch task/one; it was not removed.", tree.display());
     assert!(!ok && out.is_empty(), "{out}");
-    assert_eq!(err, format!("milo: Rex started no session. {kept}\n"));
+    assert_eq!(
+        err,
+        format!(
+            "milo: Could not confirm that Rex started the task. Check Rex sessions before trying again; the task may already be running. {kept}\n"
+        )
+    );
+    assert_eq!(fs::read_to_string(scene.root.join("sessions")).unwrap(), "created\n");
+    assert_eq!(scene.calls().iter().map(|call| call[3].as_str()).collect::<Vec<_>>(), ["whoami", "new"]);
     assert!(tree.join("page.txt").is_file() && scene.worktrees() == 2);
 
     // An agent that ends as soon as it starts leaves its session for the person to read.
-    fs::remove_file(scene.root.join("refuse")).unwrap();
+    fs::remove_file(scene.root.join("lose-reply")).unwrap();
     scene.answer("process", r#"{"last_exit":{"exit_code":2,"error":"exit status 2"}}"#);
     let (ok, out, err) = said(&scene.task(&["--agent", "omp", "--worktree", tree.to_str().unwrap()]));
     assert!(!ok && out.is_empty(), "{out}");
@@ -402,7 +410,7 @@ fn ctrl_c_while_rex_is_waited_on_reports_the_worktree_and_claims_nothing_about_a
     assert_eq!(status.code(), Some(1), "an ended launch is a failure, not a signal death: {status:?}");
     assert!(took < Duration::from_secs(5), "the launcher kept waiting for Rex: {took:?}");
     let expected = format!(
-        "milo: Interrupted while waiting for Rex. Created worktree {} on new branch task/one; it was not removed. Rex may have started a session; Milo did not check.\n",
+        "milo: Interrupted while waiting for Rex. Check Rex sessions before trying again; the task may already be running. Created worktree {} on new branch task/one; it was not removed.\n",
         tree.display()
     );
     assert!(drawn.ends_with(&expected), "{drawn:?}");
@@ -430,7 +438,10 @@ fn a_signal_to_the_launcher_alone_ends_the_wait_without_waiting_out_rex() {
     let (ok, out, err) = said(&output);
     assert!(!ok && output.status.code() == Some(1) && out.is_empty(), "{:?} {out}", output.status);
     assert!(started.elapsed() < Duration::from_secs(5), "waited for Rex: {:?}", started.elapsed());
-    assert!(err.starts_with("milo: Interrupted while waiting for Rex. Created worktree "), "{err}");
+    assert!(
+        err.starts_with("milo: Interrupted while waiting for Rex. Check Rex sessions before trying again;"),
+        "{err}"
+    );
     assert!(scene.tree("task-one").join("page.txt").is_file());
     let asked: Vec<String> = scene.calls().iter().map(|call| call[3].clone()).collect();
     assert_eq!(asked, ["whoami", "new"]);
@@ -467,7 +478,12 @@ fn a_task_that_is_never_interrupted_prints_what_it_always_did_in_a_terminal() {
     let kept =
         format!("Created worktree {} on new branch task/two; it was not removed.", scene.tree("task-two").display());
     assert_eq!(status.code(), Some(1));
-    assert_eq!(drawn, format!("milo: Rex started no session. {kept}\n"));
+    assert_eq!(
+        drawn,
+        format!(
+            "milo: Could not confirm that Rex started the task. Check Rex sessions before trying again; the task may already be running. {kept}\n"
+        )
+    );
 }
 
 #[test]
