@@ -308,7 +308,7 @@ impl Store {
     /// The review's marks, after giving reviews saved in the earlier format for
     /// this checkout to the reviews that own them now.
     pub(super) fn load(&self, repo: &Repo) -> io::Result<Loaded> {
-        self.check_folder()?;
+        self.check_folder(&self.dir)?;
         if fs::symlink_metadata(self.shared()).is_ok() {
             self.locked(|| Ok(()))?;
         }
@@ -461,7 +461,7 @@ impl Store {
     /// Runs `change` with the folder locked, after moving any shared file's
     /// reviews into the waiting files of their checkouts.
     fn locked<T>(&self, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        self.check_folder()?;
+        self.check_folder(&self.dir)?;
         preferences::locked(&self.record, |_| {
             self.move_shared()?;
             change()
@@ -507,8 +507,8 @@ impl Store {
         fs::rename(&shared, self.dir.join("marks.moved"))
     }
 
-    fn check_folder(&self) -> io::Result<()> {
-        let real = prospective(&self.dir)?;
+    fn check_folder(&self, dir: &Path) -> io::Result<()> {
+        let real = prospective(dir)?;
         let real = preferences::worktree_bytes(&real);
         let inside = |root: &Path| {
             let root = preferences::worktree_bytes(root);
