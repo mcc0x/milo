@@ -105,7 +105,7 @@ impl Removal {
 
 impl Home {
     pub(crate) fn new() -> Self {
-        Self::with_menu_app(!crate::rex::inside(), menubar::installed())
+        Self::with_menu_app(!crate::rex::PaneContext::current().managed(), menubar::installed())
     }
 
     fn with_menu_app(standalone: bool, menu_app: Option<bool>) -> Self {

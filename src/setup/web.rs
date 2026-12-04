@@ -9,6 +9,7 @@ use crate::host::Host;
 use crate::json::{self, Value};
 use crate::menubar::{self, Indicator};
 use crate::preferences::{Show, UsageAccount};
+use crate::rex::PaneContext;
 use crate::telemetry;
 
 const BAD_ACTION: &str = "Unknown or invalid Settings action.";
@@ -29,6 +30,7 @@ impl Display for doctor::Health {
 
 pub(crate) struct Editor {
     setup: Setup,
+    panes: PaneContext,
     claude: Option<ClaudeSnapshot>,
     doctor: Option<doctor::Health>,
     version: u64,
@@ -82,16 +84,16 @@ impl Editor {
     }
 
     fn open_draft() -> Self {
-        let inside = rex::inside();
+        let panes = PaneContext::current();
         let store = Store::real();
-        let target = inside.then(rex::Target::current).flatten();
+        let target = panes.managed().then(rex::Target::current).flatten();
         let anchor = store.as_ref().zip(target.as_ref()).and_then(|(store, target)| store.anchor_tab(target));
-        let (root, window) = if inside {
+        let (root, window) = if panes.managed() {
             anchor.map_or((None, None), |(window, root, _)| (root, Some(window)))
         } else {
             (crate::preferences::worktree(Path::new(".")), None)
         };
-        let mut editor = Self::new(store, inside, target, root, window, rex::run);
+        let mut editor = Self::new(store, panes, target, root, window, rex::run);
         editor.setup.alerts = Alerts::real();
         editor.setup.refresh_alerts();
         editor.setup.presence = editor.setup.presence.take().map(presence::Control::starting_helper);
@@ -151,19 +153,21 @@ impl Editor {
 
     fn new(
         store: Option<Store>,
-        inside: bool,
+        panes: PaneContext,
         target: Option<rex::Target>,
         root: Option<PathBuf>,
         window: Option<String>,
         run: fn(&[&OsStr]) -> bool,
     ) -> Self {
         let (status, claude) = account_at(store.as_ref());
-        let mut setup = Setup::new_with_claude(store, inside, target, root, run, status);
+        let mut setup = Setup::new_with_claude(store, panes.managed(), target, root, run, status);
         setup.web_window = window;
-        if !inside && let Err(why) = setup.reload_layout() {
+        if panes == PaneContext::Standalone
+            && let Err(why) = setup.reload_layout()
+        {
             setup.report(Err(why));
         }
-        if inside && setup.web_window.is_none() && setup.message.is_none() {
+        if panes.managed() && setup.web_window.is_none() && setup.message.is_none() {
             setup.report(Err(LOST_TAB));
         }
         let directory = std::env::current_dir().ok().map(|path| path.to_string_lossy().into_owned());
@@ -171,7 +175,17 @@ impl Editor {
             setup.report(Err(why));
         }
         let presence_shown = Cell::new(None);
-        Self { setup, claude, doctor: None, version: 1, reopen_panes: None, directory, host: None, presence_shown }
+        Self {
+            setup,
+            panes,
+            claude,
+            doctor: None,
+            version: 1,
+            reopen_panes: None,
+            directory,
+            host: None,
+            presence_shown,
+        }
     }
 
     fn load_account(&mut self) {
@@ -182,11 +196,11 @@ impl Editor {
     }
 
     fn layout_editable(&self) -> bool {
-        self.setup.saved.is_some()
+        self.panes != PaneContext::TerminalOnly && self.setup.saved.is_some()
     }
 
     fn live(&self) -> bool {
-        self.setup.web_window.is_some()
+        self.panes.managed() && self.setup.web_window.is_some()
     }
 
     fn require_tab(&self) -> Result<(), &'static str> {
@@ -283,6 +297,7 @@ impl Editor {
         let capture = live && !trial && layout_state.editable;
         let try_layout = capture && layout.panes.contains(&true);
         let auto_arrange = live && layout_state.editable;
+        let layout_unavailable = (self.panes == PaneContext::TerminalOnly).then_some(Quoted(UNSUPPORTED_LAYOUT));
         let root = setup.root.as_deref().map(Path::to_string_lossy);
         let [usage_codex, usage_claude, usage_opencode] = UsageTool::ALL.map(|tool| prefs.usage_tools[tool].value());
         let [usage_deepseek, usage_openrouter, usage_devin, usage_copilot] =
@@ -300,9 +315,9 @@ impl Editor {
             "\"menubar\":{{\"installed\":{},\"indicator\":{}}},",
             "\"account\":{{\"claude_limits\":{},\"claude_status\":{}}},",
             "\"groups\":{{\"layout\":{},\"preferences\":{},\"account\":{}}},",
-            "\"capabilities\":{{\"capture\":{},\"try\":{},\"undo\":{},\"auto_arrange\":{}}},",
+            "\"capabilities\":{{\"capture\":{},\"try\":{},\"undo\":{},\"auto_arrange\":{},\"layout_unavailable\":{}}},",
             "\"dirty\":{},\"trial\":{},\"doctor\":{},\"message\":"),
-            self.version, setup.inside, Optional(root.as_deref().map(Quoted)), Optional(self.directory.as_deref().map(Quoted)), setup.installed,
+            self.version, self.panes != PaneContext::Standalone, Optional(root.as_deref().map(Quoted)), Optional(self.directory.as_deref().map(Quoted)), setup.installed,
             show_outline, show_history, show_usage, side, layout.width.parse::<f64>().unwrap_or(0.2),
             first, second, third,
             layout.usage_rows.parse::<u32>().unwrap_or(super::layout::DEFAULT_USAGE_ROWS),
@@ -313,7 +328,7 @@ impl Editor {
             project, prefs.follow_activity, prefs.changes_only, prefs.history_follow_new, prefs.tab_titles,
             Optional(menubar::installed()), self.menu_indicator(),
             setup.show_limits, Quoted(status), layout_state, prefs_state, account_state,
-            capture, try_layout, trial, auto_arrange, setup.dirty(), trial,
+            capture, try_layout, trial, auto_arrange, Optional(layout_unavailable), setup.dirty(), trial,
             Optional(self.doctor.as_ref()),
         ).expect("writing to a string");
         if let Some((text, style)) = &setup.message {
@@ -1208,7 +1223,7 @@ mod tests {
     }
 
     fn outside(store: Store, root: Option<&Path>) -> Editor {
-        Editor::new(Some(store), false, None, root.map(Path::to_path_buf), None, |_| {
+        Editor::new(Some(store), PaneContext::Standalone, None, root.map(Path::to_path_buf), None, |_| {
             panic!("outside Rex must never run an integration command")
         })
     }
@@ -1825,13 +1840,57 @@ mod tests {
     fn a_rex_launch_without_the_original_target_can_edit_the_draft_but_cannot_install() {
         let f = Fixture::folder();
         let store = fixture_store(&f);
-        let mut editor = Editor::new(Some(store.clone()), true, None, None, None, |_| {
+        let mut editor = Editor::new(Some(store.clone()), PaneContext::Managed, None, None, None, |_| {
             panic!("a lost original tab must not perform integration commands")
         });
+        let state = editor.state();
+        let state = Value::parse(state.as_bytes()).unwrap();
+        let message = field(state, "message");
+        assert_eq!(field(message, "error").boolean(), Some(true));
+        assert!(field(message, "text").is(LOST_TAB));
+        assert!(field(field(state, "capabilities"), "layout_unavailable").null());
         set(&mut editor, "layout.width", "0.4");
         assert!(action(&mut editor, r#""action":"save","group":"layout","scope":"global""#).is_err());
         assert!(action(&mut editor, r#""action":"try""#).is_err());
         assert!(!store.config.exists() && !store.init.exists() && !store.state.exists());
+    }
+
+    #[test]
+    fn a_rex_terminal_without_managed_layout_support_can_save_local_preferences() {
+        let f = Fixture::folder();
+        let store = fixture_store(&f);
+        let mut editor =
+            Editor::new(Some(store.clone()), PaneContext::TerminalOnly, None, Some(f.root.clone()), None, |_| {
+                panic!("an unsupported terminal must not run integration commands")
+            });
+        let state = editor.state();
+        let state = Value::parse(state.as_bytes()).unwrap();
+        assert_eq!(field(field(state, "context"), "inside_rex").boolean(), Some(true));
+        assert!(field(state, "message").null());
+        let capabilities = field(state, "capabilities");
+        assert!(field(capabilities, "layout_unavailable").is(UNSUPPORTED_LAYOUT));
+        for name in ["capture", "try", "undo", "auto_arrange"] {
+            assert_eq!(field(capabilities, name).boolean(), Some(false));
+        }
+        for request in [
+            r#""action":"try""#,
+            r#""action":"capture""#,
+            r#""action":"save","group":"layout","scope":"global""#,
+            r#""action":"set","field":"layout.width","value":0.4"#,
+        ] {
+            assert_eq!(action(&mut editor, request).unwrap_err(), UNAVAILABLE);
+        }
+        let checked = action(&mut editor, r#""action":"doctor""#).unwrap();
+        assert!(!checked.contains(LOST_TAB));
+
+        set(&mut editor, "workflow.changes_only", "true");
+        let saved = action(&mut editor, r#""action":"save","group":"preferences","scope":"global""#).unwrap();
+        assert_feedback(&saved, "Saved global pane preferences. Reopen panes to apply.", true);
+        let saved = Value::parse(saved.as_bytes()).unwrap();
+        assert!(field(field(saved, "capabilities"), "layout_unavailable").is(UNSUPPORTED_LAYOUT));
+        assert!(PreferenceSnapshot::load(&store.config, None).unwrap().prefs.changes_only);
+        assert!(!store.init.exists());
+        assert!(editor.close(editor.version()).is_ok());
     }
 
     #[test]
@@ -1843,7 +1902,7 @@ mod tests {
         let verdict = field(Value::parse(checked.as_bytes()).unwrap(), "doctor");
         assert!(field(verdict, "level").is("good"));
 
-        let mut lost = Editor::new(Some(store.clone()), true, None, None, None, |_| {
+        let mut lost = Editor::new(Some(store.clone()), PaneContext::Managed, None, None, None, |_| {
             panic!("Health must not change the integration")
         });
         let checked = action(&mut lost, r#""action":"doctor""#).unwrap();
@@ -2349,7 +2408,7 @@ mod windows_tests {
     }
 
     fn outside(store: Store, root: Option<&Path>) -> Editor {
-        Editor::new(Some(store), false, None, root.map(Path::to_path_buf), None, |_| {
+        Editor::new(Some(store), PaneContext::Standalone, None, root.map(Path::to_path_buf), None, |_| {
             panic!("outside Rex must never run an integration command")
         })
     }

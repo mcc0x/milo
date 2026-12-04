@@ -123,7 +123,7 @@ export interface SessionState {
   account: {claude_limits: boolean; claude_status: string};
   menubar: {installed: boolean | null; indicator: MenuIndicator | null};
   groups: Record<GroupKey, GroupState>;
-  capabilities: {capture: boolean; try: boolean; undo: boolean; auto_arrange: boolean};
+  capabilities: {capture: boolean; try: boolean; undo: boolean; auto_arrange: boolean; layout_unavailable: string | null};
   dirty: boolean;
   trial: boolean;
   doctor: {level: keyof typeof healthLabels; note: string} | null;

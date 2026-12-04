@@ -246,6 +246,7 @@ export function GroupCard({ group, title, actions, children }: {
 }) {
   const { state, paused, numericDraftCount, confirm, command } = useSession();
   const settings = state.groups[group];
+  const unavailable = group === 'layout' ? state.capabilities.layout_unavailable : null;
   const origin = originLabels[settings.scope];
   const id = `group-${group}`;
 
@@ -255,7 +256,7 @@ export function GroupCard({ group, title, actions, children }: {
         <div className="group-titleline">
           <h2 id={id} tabIndex={-1}>{title}</h2>
           <div className="scope-actions">
-            {settings.inherit ? (
+            {unavailable ? null : settings.inherit ? (
               <Disclosure id={`scope-${group}`} label={`${origin} ▾`} accessibleName={`${origin} options`}>
                 <button type="button" className="button text-button" id={`inherit-${group}`} disabled={paused}
                   onClick={() => {
@@ -277,8 +278,8 @@ export function GroupCard({ group, title, actions, children }: {
           </div>
         </div>
       </header>
-      <div className="group-controls">{children}</div>
-      {!settings.editable ? <p className="setting-note">Read-only in this session.</p> : null}
+      {!unavailable ? <div className="group-controls">{children}</div> : null}
+      {!settings.editable ? <p className="setting-note">{unavailable ?? 'Read-only in this session.'}</p> : null}
     </section>
   );
 }
