@@ -33,11 +33,14 @@ const ACTIONS: &str = "a Actions";
 const ACTIONS_SHORT: &str = "Actions";
 const EDIT: &str = "e edit";
 const FIND: &str = "/ find";
+const WRAP: &str = "w wrap";
+const UNWRAP: &str = "w unwrap";
 const GAP: &str = " · ";
 
 #[derive(Clone, Copy)]
 pub(super) enum Hint {
     Actions,
+    Wrap,
     Help,
 }
 
@@ -45,6 +48,7 @@ pub(super) enum Hint {
 pub(super) struct Hints {
     row: usize,
     actions: Option<Range<usize>>,
+    wrap: Option<Range<usize>>,
     help: Option<Range<usize>>,
 }
 
@@ -53,7 +57,7 @@ impl Hints {
         if y != self.row {
             return None;
         }
-        [(Hint::Actions, &self.actions), (Hint::Help, &self.help)]
+        [(Hint::Actions, &self.actions), (Hint::Wrap, &self.wrap), (Hint::Help, &self.help)]
             .into_iter()
             .find_map(|(hint, span)| span.as_ref().filter(|span| span.contains(&x)).map(|span| (hint, span)))
     }
@@ -280,6 +284,10 @@ impl Reader {
     }
 
     fn draw_body(&mut self, s: &mut Screen) {
+        if self.wrapping() {
+            self.draw_wrapped(s);
+            return;
+        }
         self.place_spot();
         if !self.markdown_source
             && let Some(body) = self.markdown_body()
@@ -385,6 +393,48 @@ impl Reader {
         self.pan = 0;
         if let Some(note) = note {
             draw_note(s, self.rows, note);
+        }
+    }
+
+    fn draw_wrapped(&mut self, s: &mut Screen) {
+        let Body::Text(text) = &mut self.body else { return };
+        let gutter = text.digits + 4;
+        let x = if s.w >= gutter + 3 { gutter } else { 0 };
+        let width = s.w - x - usize::from(s.w > 2);
+        self.columns = width;
+        text.layout(width);
+        self.place_spot();
+        let Body::Text(text) = &self.body else { return };
+        let layout = text.wrapped.as_ref().unwrap();
+        let hit = self.find.as_ref().and_then(super::find::Find::hit);
+        let at =
+            hit.map_or_else(|| self.wrap_top(layout), |hit| self.wrap_reveal(layout, hit.row, hit.columns.clone()));
+        let visible = layout.viewport(at, self.rows);
+        let first = layout.fragment(&text.lines, visible.start).line;
+        let last = layout.fragment(&text.lines, visible.end - 1).line;
+        let total = layout.total;
+        if hit.is_none() && visible.start != at {
+            self.set_wrap_top(visible.start);
+        }
+        let hit = self.find.as_ref().and_then(super::find::Find::hit);
+        let Body::Text(text) = &mut self.body else { return };
+        text.keep_wrap_colours(first..last + 1);
+        for (i, row) in visible.clone().enumerate() {
+            let fragment = text.wrapped.as_ref().unwrap().fragment(&text.lines, row);
+            let y = i + 1;
+            let (line, spans) = text.wrapped_line(fragment.line);
+            let cells = draw_fragment(s, x, y, width, &fragment, line, spans);
+            if x > 0 && fragment.column == 0 && self.spot.is_some_and(|spot| spot.line == line.number) {
+                s.paint(x - 3 - text.digits, y, text.digits, Style::PLAIN.bold().reverse());
+            }
+            if let Some(hit) = hit.filter(|hit| hit.row == fragment.line) {
+                let start = hit.columns.start.saturating_sub(fragment.column).min(cells);
+                let end = hit.columns.end.saturating_sub(fragment.column).min(cells);
+                s.emphasise(x + start, y, end - start);
+            }
+        }
+        if s.w > 2 {
+            ui::thumb(s, s.w - 1, 1, self.rows, total, visible.start);
         }
     }
 
@@ -499,6 +549,12 @@ impl Reader {
         let action = match (changes, working) {
             (true, false) => "n N changes",
             (true, true) => "n next change",
+            (false, _) if self.wrapping() => UNWRAP,
+            (false, _)
+                if self.wrap_available() && matches!(&self.body, Body::Text(text) if text.widest > self.columns) =>
+            {
+                WRAP
+            }
             (false, _) => "",
         };
         let middle: &[_] = match (still, self.read_only.is_none()) {
@@ -519,6 +575,7 @@ impl Reader {
         let actions_at = native + middle.len();
         items[native..actions_at].copy_from_slice(middle);
         let actions = self.offers_actions();
+        let wrap = matches!(action, WRAP | UNWRAP).then_some(action);
         let with_find;
         let action = if self.find_available()
             && s.w >= 72
@@ -535,7 +592,8 @@ impl Reader {
             if action.is_empty() {
                 FIND
             } else {
-                with_find = format!("{FIND}{GAP}{action}");
+                with_find =
+                    if wrap.is_some() { format!("{action}{GAP}{FIND}") } else { format!("{FIND}{GAP}{action}") };
                 &with_find
             }
         } else {
@@ -568,6 +626,9 @@ impl Reader {
             crate::help::draw_hint(s, action, &items[..count], HELP)
         };
         self.hints.help = hits.span(count + 1);
+        if let Some(label) = wrap {
+            self.hints.wrap = hits.span(0).map(|span| span.start..span.start + label.len());
+        }
         if actions {
             self.hints.actions = hits.span(actions_at + 1);
         }
@@ -673,6 +734,42 @@ impl Reader {
         }
         right
     }
+}
+
+fn draw_fragment(
+    s: &mut Screen,
+    x: usize,
+    y: usize,
+    width: usize,
+    fragment: &super::wrap::Fragment,
+    line: &Line,
+    spans: &[Span],
+) -> usize {
+    if x > 0 {
+        if fragment.column == 0 {
+            s.put_number(x - 3, y, line.number.into(), FAINT);
+        } else {
+            s.put(x - 1, y, 1, "↳", FAINT);
+        }
+    }
+    let range = &fragment.bytes;
+    let used = s.put(x, y, width, &line.text[range.clone()], Style::PLAIN);
+    if used == 0 && width == 1 && str_width(&line.text[range.clone()]) == 2 {
+        return s.put(x, y, width, "�", Style::PLAIN);
+    }
+    let (mut at, mut col) = (range.start, 0);
+    let first = spans.partition_point(|&(_, end, _)| end <= at);
+    for &(start, end, class) in &spans[first..] {
+        if start >= range.end {
+            break;
+        }
+        let (start, end) = (start.max(at), end.min(range.end));
+        col += str_width(&line.text[at..start]);
+        let cells = str_width(&line.text[start..end]);
+        s.paint(x + col, y, cells.min(used.saturating_sub(col)), class_style(class));
+        (at, col) = (end, col + cells);
+    }
+    used
 }
 
 fn draw_fold(s: &mut Screen, y: usize, gutter: usize, fold: Fold, selected: bool) {
