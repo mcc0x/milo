@@ -47,7 +47,9 @@ pub(crate) fn diagnose(project: Result<Option<&Path>, &'static str>) -> String {
         }
     };
     let server = match inspect(&cli) {
-        Ok(block) => format!("Rex server: verified on this account’s local named pipe\nRex current block: {block}"),
+        Ok(block) => {
+            format!("Rex server: verified on the local named pipe for this account\nRex current block: {block}")
+        }
         Err(note) => format!("Rex server: {note}\nRex current block: not verified"),
     };
     format!("Rex command: verified installed Rex Server CLI\n{server}")
