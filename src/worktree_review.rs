@@ -162,6 +162,10 @@ impl Pane for Picker {
         self.reader.as_ref().is_some_and(Pane::editing)
     }
 
+    fn paste(&mut self, text: Option<&str>) -> After {
+        self.reader.as_mut().map_or(After::Ignored, |reader| reader.paste(text))
+    }
+
     fn help(&self) -> Page {
         if let Some(reader) = &self.reader {
             return reader.help();

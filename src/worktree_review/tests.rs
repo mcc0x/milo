@@ -127,6 +127,25 @@ fn a_linked_caller_can_select_the_main_checkout() {
     assert!(frame(&mut p).contains("Clean"));
 }
 
+#[test]
+fn paste_goes_only_to_the_active_reader_prompt() {
+    let f = sample();
+    fs::write(f.root.with_file_name("other tree").join("shared.txt"), "lookup\n").unwrap();
+    let mut p = linked_picker(&f);
+    assert_eq!(p.paste(Some("lookup")), After::Ignored);
+    p.enter().unwrap();
+    p.enter().unwrap();
+    p.key(Key::Char('/'));
+    assert_eq!(p.paste(Some("lookup")), After::Stay);
+    assert!(frame(&mut p).contains("Find: lookup"));
+    p.key(Key::Esc);
+    p.key(Key::Char(':'));
+    assert_eq!(p.paste(Some("1")), After::Stay);
+    assert!(p.editing());
+    p.key(Key::Enter);
+    assert!(!p.editing());
+}
+
 #[cfg(unix)]
 #[test]
 fn an_untracked_link_cannot_read_an_outside_file() {
