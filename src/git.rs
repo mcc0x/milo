@@ -4,6 +4,7 @@
 //! committed, and unpushed if it has been committed but not pushed.
 
 pub(crate) mod compare;
+pub(crate) mod manual_check;
 mod parse;
 mod pending;
 pub(crate) mod run;
