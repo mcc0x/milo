@@ -269,17 +269,21 @@ impl Outline {
         let folders = if self.folds.all() { "e undo open all" } else { "e open all" };
         // Keep Find, the Git filter and Actions visible before advertising the two native shortcuts.
         let native_width = FIND.len() + "c changed only".len() + NATIVE_HINT.len() + ACTIONS_HINT.len() + HELP.len();
-        let copy_width = if self.repo.git { COPY_PATHS.len() + 3 } else { 0 };
-        let last = if cfg!(target_os = "macos") && s.w >= native_width + copy_width + 4 * 3 + 2 {
-            NATIVE_HINT
-        } else {
-            "q quit"
-        };
+        let native = cfg!(target_os = "macos") && s.w >= native_width + 4 * 3 + 2;
+        let last = if native { NATIVE_HINT } else { "q quit" };
         let filter = if self.pending_only { "c all files" } else { "c changed only" };
         let first = if self.pending.is_empty() { "Enter open" } else { "n next change" };
         let actions_width = FIND.len() + ACTIONS_HINT.len() + HELP.len() + 2;
-        let copy = if s.w >= 74 { COPY_PATHS } else { "Y copy paths" };
-        let git = [first, folders, last, copy, filter, ACTIONS_HINT];
+        let copy = if s.w >= 74 && (!native || s.w >= native_width + COPY_PATHS.len() + 5 * 3 + 2) {
+            COPY_PATHS
+        } else {
+            "Y copy paths"
+        };
+        let (git, copy_index) = if native {
+            ([first, folders, copy, filter, last, ACTIONS_HINT], 3)
+        } else {
+            ([first, folders, last, copy, filter, ACTIONS_HINT], 4)
+        };
         let folder = [first, folders, last, ACTIONS_HINT];
         let middle = if self.repo.git { git.as_slice() } else { folder.as_slice() };
         let can_act = layout.tree_rows.contains(&self.sel);
@@ -292,7 +296,7 @@ impl Outline {
         layout.footer_y = Some(s.h - 1);
         layout.find = hits.span(0).unwrap_or_default();
         if self.repo.git {
-            layout.copy_paths = hits.span(middle.len() - 1 - usize::from(can_act)).unwrap_or_default();
+            layout.copy_paths = hits.span(copy_index).unwrap_or_default();
         }
         if can_act {
             layout.actions = hits.span(middle.len()).unwrap_or_default();

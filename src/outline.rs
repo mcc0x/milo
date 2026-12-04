@@ -1059,6 +1059,9 @@ mod tests {
         o.key(Key::Char('e'));
         let rows = draw(&mut o, 100, 12).text();
         assert_eq!(rows[11].contains(NATIVE_HINT), cfg!(target_os = "macos"));
+        if cfg!(target_os = "macos") {
+            assert!(rows[11].contains("Y copy paths"));
+        }
         let mut name_rows = rows.iter().enumerate().filter_map(|(y, row)| row.contains("same name.txt").then_some(y));
         let y = name_rows.nth(1).unwrap();
         o.key(Key::Click(4, y));

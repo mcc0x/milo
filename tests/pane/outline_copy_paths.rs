@@ -20,7 +20,7 @@ fn outline_copies_only_after_an_explicit_request_and_never_reports_delivery() {
     fs::write(root.join("new.txt"), "contents must stay local").unwrap();
     fs::write(root.join("note.ignored"), "ignored").unwrap();
 
-    let mut tty = Terminal::run(project.standalone().arg("outline"));
+    let mut tty = Terminal::sized(project.standalone().arg("outline"), 112, 24);
     tty.shows("Y copy uncommitted paths");
     assert!(!tty.output().contains(OSC52));
     tty.master.write_all(b"Y").unwrap();

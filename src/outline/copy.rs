@@ -107,7 +107,7 @@ mod tests {
         f.write("clean", "tracked");
         f.commit("base");
         let mut outline = Outline::new(Repo::open(&f.root).unwrap(), false);
-        let mut screen = Screen::sized(80, 14);
+        let mut screen = Screen::sized(112, 14);
         outline.key(Key::Char('c'));
         outline.draw(&mut screen);
         let text = screen.text();
