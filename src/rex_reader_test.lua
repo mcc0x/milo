@@ -20,7 +20,9 @@ local function attempt(result, previous, old_exists, preview_origin)
         end,
         new_layer = function(args)
           assert(args.window_id == "window:test" and args.focus)
-          local command = args.layout.block.options.command
+          local options = args.layout.block.options
+          assert(options.shell == "none" and options.login == false)
+          local command = options.command
           if preview_origin then
             assert(command[2] == "MILO_PREVIEW_SOURCE=session:test window:test shell block:attached-shell")
             assert(command[3] == "MILO_READER_FLOAT=session:test window:test block:outline")
