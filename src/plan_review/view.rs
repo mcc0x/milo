@@ -111,7 +111,10 @@ impl ChangesView {
             if keep_active {
                 self.view.seek(group.start);
             } else if let Some((first, _)) = self.view.visible().first() {
-                self.active = self.groups.partition_point(|group| group.end <= *first).min(self.groups.len() - 1);
+                let next_visible = self.groups.partition_point(|group| group.end <= *first);
+                if self.groups.get(next_visible).is_some_and(|group| self.view.shows(group)) {
+                    self.active = next_visible;
+                }
             }
         }
         self.view.paint(screen, y, self.groups.get(self.active));

@@ -305,6 +305,9 @@ fn jumps_follow_displayed_changes_and_leave_the_saved_snapshot_alone() {
 
     let frame = lab.keys(&mut pane, &[Key::Char('[')]);
     assert!(frame.contains("First change"), "{frame}");
+    let frame = lab.keys(&mut pane, &[Key::Down]);
+    assert!(frame.contains("Plan changes · 1/2"), "{frame}");
+    assert!(frame.lines().nth(BODY).unwrap().trim_matches([' ', '▐']).is_empty(), "{frame}");
     let frame = lab.keys(&mut pane, &[Key::Char(']')]);
     assert!(frame.contains("Plan changes · 2/2"), "{frame}");
     assert!(frame.contains(">+ 254  Probe the read"), "{frame}");
