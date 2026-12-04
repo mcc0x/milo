@@ -22,6 +22,7 @@ mod icons;
 mod interrupt;
 mod json;
 mod keys;
+mod manual_check;
 mod menubar;
 mod native;
 mod outline;
@@ -93,6 +94,7 @@ Usage: milo
        milo compare BASE [TIP] [--print | --first FILE | --open FILE]
        milo compare --between OLD NEW [--print | --first FILE | --open FILE]
        milo tabs [--last]
+       milo manual-check [define | record | clear]
        milo task new --agent AGENT --branch NAME [--base REF] [--prompt TEXT]
        milo task new --agent AGENT --worktree DIR [--prompt TEXT]
        milo PATH
@@ -254,6 +256,7 @@ fn command_help(name: &str) -> Option<&'static str> {
         }
         "plan-review" => plan_review::USAGE,
         "compare" => COMPARE_HELP,
+        "manual-check" => manual_check::HELP,
         "tabs" => {
             "Usage: milo tabs [--last]\n\nReopen reader tabs in this worktree: the tabs the reader last had open, or a set saved under a name. A list is previewed first, with each working file and each file at a commit named as such, and only the tabs you select are reopened. A missing file or a commit the repository no longer has is marked and stays closed. --last starts at the preview of the last tabs.\nIn a reader, Ctrl-T shows the same lists over the open tabs, and saves, renames, replaces or deletes a named set."
         }
@@ -292,9 +295,9 @@ In branch review, m marks a file reviewed, n opens the next unread or changed-ag
 --open FILE starts reading FILE from its first change.";
 
 /// Every word `command_help` knows, in the order `--help` lists them.
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 20] = [
     "outline", "history", "usage", "menubar", "setup", "web", "settings", "doctor", "presence", "view", "review",
-    "plan-review", "compare", "tabs", "task", "ssh", "listen", "alerts", "claude-status",
+    "plan-review", "compare", "tabs", "manual-check", "task", "ssh", "listen", "alerts", "claude-status",
 ];
 const OPTIONS: [&str; 3] = ["--help", "--version", "--skip-onboarding"];
 
@@ -395,6 +398,7 @@ enum Command<'a> {
     Compare { base: &'a str, tip: &'a str, mode: compare::Mode, then: CompareThen<'a> },
     Edit(&'a OsStr),
     Tabs { last: bool },
+    ManualCheck(manual_check::Action),
     Path(&'a OsStr),
     Usage,
     UsageMenuStream,
@@ -574,6 +578,7 @@ fn command<'a>(
         (Some("tabs"), None) => Command::Tabs { last: false },
         (Some("tabs"), Some(flag)) if flag == "--last" => Command::Tabs { last: true },
         (Some("tabs"), Some(_)) => return Err("expected milo tabs [--last]".to_string()),
+        (Some("manual-check"), action) => Command::ManualCheck(manual_check::Action::parse(action)?),
         (Some("setup"), None) => Command::Setup,
         (Some("web"), first_flag) => {
             const EXPECTED: &str = "expected milo web [--host HOST [--project DIR]] [--port PORT] [--no-open]";
@@ -785,6 +790,7 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
         }
         Command::Usage => run(Start::Check, &|| Ok(Box::new(usage::Usage::open()))),
         Command::UsageMenuStream => usage::menu_stream().map_err(|e| format!("could not stream usage: {e}")),
+        Command::ManualCheck(action) => manual_check::run(action),
         Command::Web(start) => web::run(start),
         Command::Doctor => print_report(setup::doctor::report()),
         Command::Repair => print_report(setup::doctor::repair()),
