@@ -72,10 +72,10 @@ impl List {
     }
 
     pub fn draw(&mut self, s: &mut Screen, notes: &[Note]) {
-        self.draw_earlier(s, notes, &[]);
+        self.draw_earlier(s, notes, &[], false);
     }
 
-    pub(crate) fn draw_earlier(&mut self, s: &mut Screen, notes: &[Note], earlier: &[bool]) {
+    pub(crate) fn draw_earlier(&mut self, s: &mut Screen, notes: &[Note], earlier: &[bool], original: bool) {
         s.clear();
         if s.w < 2 || s.h == 0 {
             return;
@@ -110,7 +110,7 @@ impl List {
         }
         self.draw_preview(s, 1 + rows, body.saturating_sub(rows), notes);
         if s.h >= 2 {
-            self.draw_hint(s, notes);
+            self.draw_hint(s, notes, original);
         }
     }
 
@@ -130,7 +130,7 @@ impl List {
         }
     }
 
-    fn draw_hint(&self, s: &mut Screen, notes: &[Note]) {
+    fn draw_hint(&self, s: &mut Screen, notes: &[Note], original: bool) {
         let y = s.h - 1;
         let width = s.w - 2;
         if self.removing {
@@ -144,6 +144,13 @@ impl List {
             help::draw_hint(s, "v preview", &["y copy all", "↑↓ choose", "Esc back"], "? help");
         } else if notes.is_empty() {
             help::draw_hint(s, "", &["Esc back"], "? help");
+        } else if original {
+            help::draw_hint(
+                s,
+                "o original source",
+                &["d remove", "v preview", "y copy", "↑↓ choose", "e edit", "Esc back"],
+                "? help",
+            );
         } else {
             help::draw_hint(s, "v preview", &["y copy", "↑↓ choose", "d remove", "e edit", "Esc back"], "? help");
         }

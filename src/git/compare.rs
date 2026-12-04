@@ -300,6 +300,30 @@ impl Repo {
         run::blob_at(&self.root, trees.new, path, trees.objects)
     }
 
+    pub(crate) fn original_blob(&self, commit: &str, path: &str, blob: &str) -> Result<Vec<u8>, &'static str> {
+        let objects = Objects::Original;
+        if super::CommitId::parse(commit).is_none() || !matches!(commit.len(), 40 | 64) {
+            return Err("The original commit ID is invalid.");
+        }
+        let resolve = |spec| self.resolve_object(spec, objects).ok_or(super::GIT_UNAVAILABLE);
+        match resolve(&format!("{commit}:{path}"))? {
+            Some(id) if id == blob => {}
+            Some(_) => return Err("The file does not match the saved blob."),
+            None => {
+                return Err(if resolve(&format!("{commit}^{{commit}}"))?.is_none() {
+                    "Original commit not found; Git may have pruned it."
+                } else {
+                    "The original path is missing in that commit."
+                });
+            }
+        }
+        run::blob_at(&self.root, commit, path, objects).map_err(|error| match error {
+            OutputError::TooLarge => "The original file is too large to show.",
+            OutputError::Unavailable => super::GIT_UNAVAILABLE,
+            OutputError::Failed => "Git could not read the original blob.",
+        })
+    }
+
     fn tree_diff(&self, trees: Trees<'_>, diff: TreeDiff<'_>) -> Result<Vec<u8>, OutputError> {
         let dir = match trees.objects {
             Objects::WithReplacements => &self.root,

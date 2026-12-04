@@ -13,7 +13,8 @@
 
 use std::ops::RangeInclusive;
 
-use super::{Comparison, Side, plain};
+use super::{Comparison, Side, plain, short};
+use crate::git::Repo;
 use crate::git::compare::{ComparedFile, ComparedFiles};
 use crate::help::{self, Page};
 use crate::keys::Key;
@@ -24,6 +25,7 @@ use crate::review::compose::Draft;
 use crate::review::list::{self, Chosen, List};
 use crate::review::notes::{self, COPY_LIMIT, NOTES_LIMIT, Note};
 use crate::screen::{Screen, Style, Wash};
+use crate::ui::HEADING;
 
 /// The most rows of a note shown while it is written; a longer one scrolls.
 const DRAFT_ROWS: usize = 6;
@@ -129,8 +131,61 @@ enum Mode {
         list: List,
         view: Preview,
     },
+    Original {
+        list: List,
+        source: Box<Original>,
+    },
     /// Asked whether to close with notes that were never copied.
     Leaving,
+}
+
+struct Original {
+    at: usize,
+    view: Result<Reader, Preview>,
+}
+
+impl Original {
+    fn place(span: &Span) -> String {
+        let side = if span.side == Side::Old { "Old side" } else { "New side" };
+        format!("{side} · {}:{}", short(&span.revision), span.first)
+    }
+
+    fn open(repo: &Repo, anchor: &Anchor, note: &Note, at: usize) -> Self {
+        let span = &anchor.spans[at];
+        let quote =
+            note.lines.iter().filter(|line| (line.kind == crate::diff::LineKind::Del) == (span.side == Side::Old));
+        let view = span
+            .blob
+            .as_deref()
+            .ok_or("No original blob was recorded.")
+            .and_then(|blob| {
+                Reader::original_source(repo, &span.path, &span.revision, blob, span.first..=span.last, quote.cloned())
+            })
+            .map_err(|why| {
+                let mut text = format!("{why}\n{} · {}\n\nSaved quote\n", Self::place(span), plain(&span.path));
+                note.write_excerpt(&mut text);
+                Preview::new(text)
+            });
+        Self { at, view }
+    }
+
+    fn draw(&mut self, s: &mut Screen, anchor: &Anchor) {
+        let mixed = anchor.spans.len() > 1;
+        match &mut self.view {
+            Ok(reader) => {
+                s.clear();
+                let span = &anchor.spans[self.at];
+                let title = format!("{} · Original source", Self::place(span));
+                s.above(1, |s| s.below(1, |s| reader.draw(s)));
+                s.put_fit(1, 0, s.w.saturating_sub(2), &title, HEADING);
+                help::draw_hint(s, "", if mixed { &["Tab other side"] } else { &[] }, "Esc notes");
+            }
+            Err(quote) => {
+                let hints: &[_] = if mixed { &["? help", "Tab other side"] } else { &["? help"] };
+                quote.draw_as(s, "Original source unavailable", hints);
+            }
+        }
+    }
 }
 
 struct Writing {
@@ -265,12 +320,12 @@ impl Taking {
         false
     }
 
-    pub fn key(&mut self, key: Key, mut reading: Option<Reading<'_>>) -> After {
+    pub fn key(&mut self, key: Key, mut reading: Option<Reading<'_>>, repo: &Repo) -> After {
         match self.mode {
             Mode::Read => After::Ignored,
             Mode::Pick => self.pick_key(key, &mut reading),
             Mode::Write(_) => self.write_key(key, &mut reading),
-            Mode::List(_) => self.list_key(key, &mut reading),
+            Mode::List(_) => self.list_key(key, &mut reading, repo),
             Mode::Preview { list, ref mut view } => match key {
                 Key::Esc | Key::Char('v' | 'q') | Key::Ctrl(b'c') => {
                     self.mode = Mode::List(list);
@@ -278,6 +333,27 @@ impl Taking {
                 }
                 _ => view.key(key),
             },
+            Mode::Original { list, ref mut source } => {
+                let Chosen::Note(note) = list.chosen else { unreachable!() };
+                let anchor = &self.anchors[note];
+                if key == Key::Ctrl(b'i') && anchor.spans.len() > 1 {
+                    **source = Original::open(repo, anchor, &self.notes[note], (source.at + 1) % anchor.spans.len());
+                    return After::Stay;
+                }
+                let after = match (&mut source.view, key) {
+                    (_, Key::Ctrl(b'c')) | (Err(_), Key::Esc | Key::Char('q')) => After::Leave,
+                    (Ok(reader), Key::Click(x, y)) if y > 0 => reader.key(Key::Click(x, y - 1)),
+                    (Ok(_), Key::Click(..)) => After::Ignored,
+                    (Ok(reader), _) => reader.key(key),
+                    (Err(quote), _) => quote.key(key),
+                };
+                if after == After::Leave {
+                    self.mode = Mode::List(list);
+                    After::Stay
+                } else {
+                    after
+                }
+            }
             Mode::Leaving => match key {
                 Key::Char('y') | Key::Ctrl(b'c') => After::Leave,
                 Key::Focus(_) => After::Ignored,
@@ -414,7 +490,7 @@ impl Taking {
         After::Stay
     }
 
-    fn list_key(&mut self, key: Key, reading: &mut Option<Reading<'_>>) -> After {
+    fn list_key(&mut self, key: Key, reading: &mut Option<Reading<'_>>, repo: &Repo) -> After {
         let Mode::List(list) = &mut self.mode else { return After::Ignored };
         if matches!(key, Key::Focus(_)) {
             return After::Ignored;
@@ -433,6 +509,11 @@ impl Taking {
                 let Some(text) = list.text(&self.notes) else { return After::Ignored };
                 self.mode = Mode::Preview { list: *list, view: Preview::new(text) };
             }
+            (Key::Char('o'), Chosen::Note(note)) => {
+                let source = Original::open(repo, &self.anchors[note], &self.notes[note], 0);
+                self.mode = Mode::Original { list: *list, source: Box::new(source) };
+            }
+            (Key::Char('o'), Chosen::Waiting) => list.said = Some("Choose one note to open its original source."),
             (Key::Esc | Key::Char('q' | 'p') | Key::Ctrl(b'c'), _) => self.mode = Mode::Read,
             (Key::Char('y'), _) | (Key::Enter, Chosen::Waiting) => return self.copy_chosen(reading),
             (Key::Char('e') | Key::Enter, Chosen::Note(note)) => {
@@ -483,7 +564,14 @@ impl Taking {
 
     /// Whether the notes' own screen takes the place of reading and the files.
     pub fn covers(&self) -> bool {
-        matches!(self.mode, Mode::List(_) | Mode::Write(_) | Mode::Preview { .. })
+        matches!(self.mode, Mode::List(_) | Mode::Write(_) | Mode::Preview { .. } | Mode::Original { .. })
+    }
+
+    pub fn next_frame(&self) -> Option<std::time::Duration> {
+        match &self.mode {
+            Mode::Original { source, .. } => source.view.as_ref().ok()?.next_frame(),
+            _ => None,
+        }
     }
 
     /// Draws what the notes show: their list or the note being written, which take the screen,
@@ -505,10 +593,14 @@ impl Taking {
             Mode::List(list) => {
                 let earlier: Vec<bool> =
                     self.anchors.iter().map(|a| !files.files.iter().any(|f| a.attached(comparison, f))).collect();
-                list.draw_earlier(screen, &self.notes, &earlier);
+                list.draw_earlier(screen, &self.notes, &earlier, true);
             }
             Mode::Write(_) => self.draw_writing(screen, reader),
             Mode::Preview { view, .. } => view.draw(screen),
+            Mode::Original { list, source } => {
+                let Chosen::Note(note) = list.chosen else { unreachable!() };
+                source.draw(screen, &self.anchors[note]);
+            }
             Mode::Leaving => {
                 if screen.h == 0 {
                     return;
@@ -587,6 +679,7 @@ impl Taking {
             Mode::List(_) => Page::new(vec![
                 heading("Notes"),
                 key("↑↓   ", "choose (k j)"),
+                key("o    ", "original source"),
                 key("v    ", "read full preview"),
                 key("y    ", "copy the choice"),
                 key("e    ", "edit (Enter)"),
@@ -603,6 +696,25 @@ impl Taking {
             ]),
             Mode::Preview { .. } => {
                 Page::new(vec![heading("Feedback preview"), key("↑↓", "scroll"), key("Esc", "back to notes")])
+            }
+            Mode::Original { ref source, list } => {
+                let Chosen::Note(at) = list.chosen else { unreachable!() };
+                let mut rows = vec![heading("Original source"), key("Esc", "back to same note")];
+                if self.anchors[at].spans.len() > 1 {
+                    rows.push(key("Tab", "other diff side"));
+                }
+                match &source.view {
+                    Ok(reader) => {
+                        rows.push(note("Read-only snapshot."));
+                        let mut page = reader.help();
+                        page.lead(rows);
+                        page
+                    }
+                    Err(_) => {
+                        rows.push(key("↑↓", "scroll saved quote"));
+                        Page::new(rows)
+                    }
+                }
             }
         })
     }

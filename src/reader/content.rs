@@ -12,7 +12,7 @@ use super::media_load::{self, Format, Load, Outcome, SourceJob, State};
 use super::sets::Entry as SavedEntry;
 use super::video::Bookmark;
 use super::working_path::{Entry, LookupError, Root, Stamp};
-use super::{Body, MarkdownBody, Reader, Source, Text, WorkingFile};
+use super::{Body, MarkdownBody, PickedLine, Reader, Source, Spot, Text, WorkingFile};
 use crate::diff::{self, FileDiff, Line, LineKind};
 use crate::git::compare::ComparedFile;
 use crate::git::run::{OutputError, RefreshTask};
@@ -519,8 +519,47 @@ impl Reader {
     }
 
     pub(super) fn committed(repo: &Repo, path: String, commit: CommitVersion, file: Option<&PendingFile>) -> Self {
+        let lines = committed_lines(repo, &path, &commit.hash, file);
+        Self::committed_source(repo, path, commit, lines)
+    }
+
+    pub(crate) fn original_source(
+        repo: &Repo,
+        path: &str,
+        commit: &str,
+        blob: &str,
+        range: std::ops::RangeInclusive<u32>,
+        quote: impl Iterator<Item = PickedLine>,
+    ) -> Result<Self, &'static str> {
+        let raw = repo.original_blob(commit, path, blob)?;
+        let lines = byte_lines(&raw, LineKind::Same)?;
+        let index = |number: u32| (number as usize).checked_sub(1);
+        let first = *range.start();
+        if index(*range.end()).and_then(|last| lines.get(last)).is_none()
+            || quote.into_iter().any(|saved| {
+                !index(saved.number).and_then(|i| lines.get(i)).is_some_and(|line| {
+                    let mut shown = super::pick::quoted(line);
+                    shown.kind = saved.kind;
+                    shown == saved
+                })
+            })
+        {
+            return Err("The original lines do not match the saved note.");
+        }
+        let version = CommitVersion { hash: commit.to_owned(), time: 0 };
+        let mut reader = Self::committed_source(repo, path.to_owned(), version, Ok(lines));
+        reader.go_to(Spot { line: first, column: None }, std::time::Instant::now());
+        Ok(reader)
+    }
+
+    fn committed_source(
+        repo: &Repo,
+        path: String,
+        commit: CommitVersion,
+        lines: Result<Vec<Line>, &'static str>,
+    ) -> Self {
         let (icons, note) = Self::appearance_for(repo);
-        let body = Body::from_lines(committed_lines(repo, &path, &commit.hash, file), syntax::for_file(&path));
+        let body = Body::from_lines(lines, syntax::for_file(&path));
         let source =
             Source::Committed { project: repo.root.clone(), hash: commit.hash, time: commit.time, since: None };
         let mut reader = Self::new(path, source, icons, note);

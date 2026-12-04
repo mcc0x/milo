@@ -744,6 +744,8 @@ After another commit or a rewrite, reopen the same comparison. **Branch changes*
 
 A branch note quotes the original lines and includes the full IDs of the pinned tip, merge base and base. New-side lines name the path and line at the tip; removed lines name the old path and line at the merge base, including the old path of a renamed file. After `r` changes the pinned comparison, the note stays copyable with its original locations and stops marking the new lines. A surviving review mark does not re-anchor a note. Unlike a [patch note’s historical location](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines), a branch note points to committed snapshots, not to a formerly matching line in the working file.
 
+In the notes list, select a single note and press `o` to read its original file at the first noted line. For notes covering both sides, Milo starts on the old side; press `Tab` to switch sides. `Esc` returns to the same note. The view is read-only. If Git no longer has the original source, Milo explains why and shows the saved quote instead, without opening today’s file.
+
 ### Reading from the first change
 
 Enter opens the selected file’s comparison and starts at its first changed block. The bar under it says where that change is and in which revision:

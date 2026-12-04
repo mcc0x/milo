@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::note_tests::{note, note_lines, renamed};
-use super::tests::{rev, screen};
+use super::tests::{numbered, rev, screen};
 use super::*;
 use crate::fixture::Fixture;
 use crate::keys::Key;
@@ -111,10 +111,136 @@ fn restarted_review_distinguishes_the_branch_from_a_saved_tip_even_after_rebase_
     assert!(frame(&mut pane).contains("Delta unavailable"));
     keys(&mut pane, "p");
     assert!(frame(&mut pane).contains("review retire"));
+    pane.key(Key::Down);
+    keys(&mut pane, "o");
+    let missing = frame(&mut pane);
+    for text in ["Original source unavailable", "may have pruned it", "> 1 + review retire"] {
+        assert!(missing.contains(text), "{missing}");
+    }
+    pane.key(Key::Esc);
+    assert!(frame(&mut pane).contains("› 1. Earlier · retire"));
     assert_eq!(fs::read(path).unwrap(), saved);
     assert_eq!(fs::read(f.root.join(".git/index")).unwrap(), index);
     assert_eq!(fs::read_to_string(f.root.join("base")).unwrap(), "unstaged\n");
     assert_eq!(rev(&f, "HEAD"), current);
+}
+
+#[test]
+fn earlier_notes_open_both_original_sides_and_return_to_the_scrolled_list_in_either_review() {
+    let f = renamed();
+    let state = f.root.with_file_name("state");
+    let old = rev(&f, "main");
+    let tip = rev(&f, "feature");
+    let mut pane = open(&f.root, "feature", &state, Some("src/new_name.rs"));
+    for i in 1..=8 {
+        note_lines(&mut pane, "fn old_three() {}", "fn new_three() {}", &format!("note {i}"));
+    }
+    keys(&mut pane, "qs");
+    let path = record(&state);
+    let saved = fs::read(&path).unwrap();
+    drop(pane);
+
+    f.write("src/new_name.rs", "today's committed source\n");
+    f.commit("change the same path again");
+    f.write("src/new_name.rs", "today's working source\n");
+    let mut pane = open(&f.root, "feature", &state, None);
+    for mode in ["Branch changes", "Since saved review"] {
+        assert!(frame(&mut pane).contains(mode));
+        keys(&mut pane, "p");
+        let narrow = |pane: &mut Compare| screen(pane, 66, 12).join("\n");
+        for _ in 0..8 {
+            pane.key(Key::Down);
+            narrow(&mut pane);
+        }
+        let list = narrow(&mut pane);
+        assert!(list.contains("Earlier notes") && list.contains("› 8. Earlier · src/new_name.rs"), "{list}");
+        assert!(!list.contains("The 8 waiting notes"), "{list}");
+        keys(&mut pane, "o");
+        for (side, hash, filename, present, absent) in [
+            ("Old side", &old, "old_name.rs", "fn old_three() {}", "fn new_three() {}"),
+            ("New side", &tip, "new_name.rs", "fn new_three() {}", "fn old_three() {}"),
+        ] {
+            let view = narrow(&mut pane);
+            for text in [&format!("{side} · {}:3", short(hash)), filename, present, "line 4", "Tab other side"] {
+                assert!(view.contains(text), "{view}");
+            }
+            assert!(!view.contains(absent) && !view.contains("today's"), "{view}");
+            pane.help().assert_rows_fit(26);
+            assert_eq!(pane.key(Key::Ctrl(b'i')), After::Stay);
+        }
+        pane.key(Key::Down);
+        pane.key(Key::Esc);
+        assert_eq!(narrow(&mut pane), list);
+        keys(&mut pane, "q");
+        assert!(frame(&mut pane).contains(mode));
+        if mode == "Branch changes" {
+            keys(&mut pane, "v");
+        }
+    }
+    assert_eq!(fs::read(path).unwrap(), saved);
+    assert_eq!(fs::read_to_string(f.root.join("src/new_name.rs")).unwrap(), "today's working source\n");
+}
+
+#[test]
+fn a_note_on_a_deleted_file_opens_the_literal_old_path_at_the_noted_line() {
+    let f = Fixture::new();
+    let path = if cfg!(windows) { "-odd [abc];$(ignored).txt" } else { "-odd [*];$(ignored):\t\x1b.txt" };
+    f.write(path, "before deletion\nquoted deleted line\nafter deletion\n");
+    f.commit("base");
+    f.git(&["checkout", "-qb", "topic"]);
+    fs::remove_file(f.root.join(path)).unwrap();
+    f.commit("delete the odd path");
+    let state = f.root.with_file_name("state");
+    let mut pane = open(&f.root, "topic", &state, Some(path));
+    note_lines(&mut pane, "quoted deleted line", "quoted deleted line", "why delete this?");
+    keys(&mut pane, "qsp");
+    pane.key(Key::Down);
+    keys(&mut pane, "o");
+    let view = frame(&mut pane);
+    for text in ["Old side", ":2 · Original source", "before deletion", "quoted deleted line", "after deletion"] {
+        assert!(view.contains(text), "{view}");
+    }
+    assert!(!view.contains("Tab other side"), "{view}");
+    assert!(!f.root.join(path).exists());
+}
+
+#[test]
+fn original_source_jumps_to_the_saved_line_at_a_reused_path_and_ignores_replacement_refs() {
+    let f = Fixture::new();
+    f.write("same.txt", &numbered(1..=120, &[]));
+    f.commit("base");
+    f.git(&["checkout", "-qb", "topic"]);
+    f.write("same.txt", &numbered(1..=120, &[(79, "original context"), (80, "original note target")]));
+    f.commit("original topic");
+    let original = rev(&f, "topic");
+    let state = f.root.with_file_name("state");
+    let mut pane = open(&f.root, "topic", &state, Some("same.txt"));
+    note_lines(&mut pane, "original note target", "original note target", "check original");
+    keys(&mut pane, "qs");
+    drop(pane);
+
+    f.write("same.txt", &numbered(1..=120, &[(79, "different context"), (80, "original note target")]));
+    f.commit("keep the exact same quoted line but change its surroundings");
+    f.git(&["checkout", "-qb", "replacement", "main"]);
+    f.write("same.txt", &numbered(1..=120, &[(79, "replacement context"), (80, "original note target")]));
+    f.commit("different history");
+    f.git(&["replace", &original, "replacement"]);
+    f.git(&["checkout", "-q", "topic"]);
+    f.write("same.txt", "today's working source\n");
+    let mut pane = open(&f.root, "topic", &state, None);
+    keys(&mut pane, "p");
+    pane.key(Key::Down);
+    keys(&mut pane, "o");
+    let view = frame(&mut pane);
+    for text in [&format!("New side · {}:80", short(&original)), "original context", "original note target"] {
+        assert!(view.contains(text), "{view}");
+    }
+    for text in ["line 1 ", "different context", "replacement context", "today's working source"] {
+        assert!(!view.contains(text), "{view}");
+    }
+    keys(&mut pane, "e");
+    assert!(frame(&mut pane).contains("Read-only"));
+    assert_eq!(fs::read_to_string(f.root.join("same.txt")).unwrap(), "today's working source\n");
 }
 
 #[test]
