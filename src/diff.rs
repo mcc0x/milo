@@ -1,6 +1,9 @@
 //! Parses whole-file diffs and marks the words that differ in paired lines.
 
+mod sequence;
 mod words;
+
+pub(crate) use sequence::matches;
 
 use std::borrow::Cow;
 use std::ops::Range;
