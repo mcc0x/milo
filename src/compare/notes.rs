@@ -9,7 +9,7 @@
 //! Nothing here looks at the checkout, and nothing maps an anchor onto another comparison. When a
 //! later comparison pins other commits, or lists the file with other blobs, or shows other words
 //! on those lines, the note is *detached*: it is kept, marks nothing, and is copied with the
-//! commits it was written against. Notes stay in memory and leave through the clipboard only.
+//! commits it was written against. Only an explicit checkpoint saves the notes.
 
 use std::ops::RangeInclusive;
 
@@ -19,6 +19,7 @@ use crate::help::{self, Page};
 use crate::keys::Key;
 use crate::pane::{After, Pane};
 use crate::reader::{Picked, Reader, Viewed};
+use crate::review::Preview;
 use crate::review::compose::Draft;
 use crate::review::list::{self, Chosen, List};
 use crate::review::notes::{self, COPY_LIMIT, NOTES_LIMIT, Note};
@@ -124,6 +125,10 @@ enum Mode {
     Pick,
     Write(Box<Writing>),
     List(List),
+    Preview {
+        list: List,
+        view: Preview,
+    },
     /// Asked whether to close with notes that were never copied.
     Leaving,
 }
@@ -142,15 +147,16 @@ enum About {
 
 /// The notes of a branch review, and what the keys are for while they are written.
 pub struct Taking {
-    anchors: Vec<Anchor>,
-    notes: Vec<Note>,
+    pub(super) anchors: Vec<Anchor>,
+    pub(super) notes: Vec<Note>,
+    pub(super) dirty: bool,
     mode: Mode,
     to_copy: Option<String>,
 }
 
 impl Taking {
     pub fn new() -> Self {
-        Self { anchors: Vec::new(), notes: Vec::new(), mode: Mode::Read, to_copy: None }
+        Self { anchors: Vec::new(), notes: Vec::new(), dirty: false, mode: Mode::Read, to_copy: None }
     }
 
     pub fn waiting(&self) -> usize {
@@ -251,8 +257,8 @@ impl Taking {
     }
 
     /// Asks before closing when notes were never copied. True if there is nothing to ask.
-    pub fn may_leave(&mut self) -> bool {
-        if self.waiting() == 0 {
+    pub fn may_leave(&mut self, saved: bool) -> bool {
+        if (saved && !self.dirty) || (!saved && self.waiting() == 0) {
             return true;
         }
         self.mode = Mode::Leaving;
@@ -265,10 +271,17 @@ impl Taking {
             Mode::Pick => self.pick_key(key, &mut reading),
             Mode::Write(_) => self.write_key(key, &mut reading),
             Mode::List(_) => self.list_key(key, &mut reading),
+            Mode::Preview { list, ref mut view } => match key {
+                Key::Esc | Key::Char('v' | 'q') | Key::Ctrl(b'c') => {
+                    self.mode = Mode::List(list);
+                    After::Stay
+                }
+                _ => view.key(key),
+            },
             Mode::Leaving => match key {
                 Key::Char('y') | Key::Ctrl(b'c') => After::Leave,
                 Key::Focus(_) => After::Ignored,
-                Key::Char('p') => {
+                Key::Char('p') if !self.notes.is_empty() => {
                     self.mode = Mode::List(List::open(&self.notes));
                     After::Stay
                 }
@@ -351,6 +364,7 @@ impl Taking {
         let text = writing.draft.text().to_owned();
         let at = match &mut writing.about {
             About::Picked { anchor, picked, .. } => {
+                self.dirty = true;
                 let picked = Picked { lines: std::mem::take(&mut picked.lines), ..*picked };
                 let path = plain(&anchor.file.path);
                 self.notes.push(Note::new(path, picked, text).with_context(anchor.context()));
@@ -359,12 +373,14 @@ impl Taking {
             }
             About::Listed { note, .. } => {
                 let kept = &mut self.notes[*note];
+                self.dirty |= kept.text != text;
                 kept.copied &= kept.text == text;
                 kept.text = text;
                 *note
             }
         };
         let copied = copy && self.copy(notes::one(&self.notes[at]));
+        self.dirty |= copied && !self.notes[at].copied;
         self.notes[at].copied |= copied;
         self.close_draft(
             Some(match (copy, copied) {
@@ -409,9 +425,14 @@ impl Taking {
             (Key::Char('y'), Chosen::Note(at)) if removing => {
                 self.notes.remove(at);
                 self.anchors.remove(at);
+                self.dirty = true;
                 list.said = Some("Removed");
             }
             _ if removing => {}
+            (Key::Char('v'), _) => {
+                let Some(text) = list.text(&self.notes) else { return After::Ignored };
+                self.mode = Mode::Preview { list: *list, view: Preview::new(text) };
+            }
             (Key::Esc | Key::Char('q' | 'p') | Key::Ctrl(b'c'), _) => self.mode = Mode::Read,
             (Key::Char('y'), _) | (Key::Enter, Chosen::Waiting) => return self.copy_chosen(reading),
             (Key::Char('e') | Key::Enter, Chosen::Note(note)) => {
@@ -449,7 +470,10 @@ impl Taking {
                 Chosen::Waiting => true,
                 Chosen::Note(note) => note == *at,
             });
-            sent.for_each(|(_, note)| note.copied = true);
+            for (_, note) in sent {
+                self.dirty |= !note.copied;
+                note.copied = true;
+            }
         }
         list.settle(&self.notes);
         self.mode = Mode::List(list);
@@ -459,27 +483,43 @@ impl Taking {
 
     /// Whether the notes' own screen takes the place of reading and the files.
     pub fn covers(&self) -> bool {
-        matches!(self.mode, Mode::List(_) | Mode::Write(_))
+        matches!(self.mode, Mode::List(_) | Mode::Write(_) | Mode::Preview { .. })
     }
 
     /// Draws what the notes show: their list or the note being written, which take the screen,
     /// or the question over the hints when closing. Reading and the files are drawn first
     /// unless the notes cover them.
-    pub fn draw(&mut self, screen: &mut Screen, reader: Option<&mut Reader>) {
+    pub fn draw(
+        &mut self,
+        screen: &mut Screen,
+        reader: Option<&mut Reader>,
+        saved: bool,
+        comparison: &Comparison,
+        files: &ComparedFiles,
+    ) {
         if let Some(text) = self.to_copy.take() {
             screen.copy(&text);
         }
         match &mut self.mode {
             Mode::Read | Mode::Pick => {}
-            Mode::List(list) => list.draw(screen, &self.notes),
+            Mode::List(list) => {
+                let earlier: Vec<bool> =
+                    self.anchors.iter().map(|a| !files.files.iter().any(|f| a.attached(comparison, f))).collect();
+                list.draw_earlier(screen, &self.notes, &earlier);
+            }
             Mode::Write(_) => self.draw_writing(screen, reader),
+            Mode::Preview { view, .. } => view.draw(screen),
             Mode::Leaving => {
                 if screen.h == 0 {
                     return;
                 }
                 let (y, waiting) = (screen.h - 1, self.waiting());
                 let notes = if waiting == 1 { "note was" } else { "notes were" };
-                let ask = format!("{waiting} {notes} not copied. y close anyway · p see them · n stay");
+                let ask = if saved {
+                    "Unsaved note changes. y discard · Esc stay, then s save".to_owned()
+                } else {
+                    format!("{waiting} {notes} not copied. y close anyway · Esc stay, then s save")
+                };
                 screen.put(0, y, screen.w, &" ".repeat(screen.w), Style::PLAIN);
                 screen.put_fit(1, y, screen.w.saturating_sub(2), &ask, Style::PLAIN);
             }
@@ -547,6 +587,7 @@ impl Taking {
             Mode::List(_) => Page::new(vec![
                 heading("Notes"),
                 key("↑↓   ", "choose (k j)"),
+                key("v    ", "read full preview"),
                 key("y    ", "copy the choice"),
                 key("e    ", "edit (Enter)"),
                 key("d    ", "remove"),
@@ -556,9 +597,13 @@ impl Taking {
                 note("with the commits the"),
                 note("note was written on."),
                 note("Milo sends nothing:"),
-                note("paste it. Notes are"),
-                note("not saved."),
+                note("paste it. From the"),
+                note("file list, s saves"),
+                note("the tip and notes."),
             ]),
+            Mode::Preview { .. } => {
+                Page::new(vec![heading("Feedback preview"), key("↑↓", "scroll"), key("Esc", "back to notes")])
+            }
         })
     }
 }

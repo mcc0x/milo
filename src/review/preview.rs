@@ -8,7 +8,7 @@ use crate::screen::{Screen, Style};
 use crate::ui::{FAINT, HEADING};
 use crate::width::{char_width, str_width};
 
-pub(super) struct Preview {
+pub(crate) struct Preview {
     text: String,
     rows: Vec<Range<usize>>,
     width: usize,

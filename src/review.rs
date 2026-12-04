@@ -24,7 +24,7 @@ use crate::screen::{Screen, Style, Wash};
 use compose::Draft;
 use list::{Chosen, List};
 use notes::{COPY_LIMIT, NOTES_LIMIT, Note};
-use preview::Preview;
+pub(crate) use preview::Preview;
 
 /// The most rows of a note shown while it is written; a longer one scrolls.
 const DRAFT_ROWS: usize = 6;

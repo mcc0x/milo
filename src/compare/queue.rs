@@ -10,6 +10,9 @@ use crate::git::worktrees::hex;
 use crate::git::{CommitId, Repo};
 use crate::{preferences, sys};
 
+mod checkpoint;
+pub(super) use checkpoint::Checkpoint;
+
 #[cfg(test)]
 mod tests;
 
@@ -67,6 +70,10 @@ impl Identity {
             _ => None,
         }
     }
+}
+
+pub(super) fn same_review(a: &Comparison, b: &Comparison) -> bool {
+    Identity::of(&a.base) == Identity::of(&b.base) && Identity::of(&a.tip) == Identity::of(&b.tip)
 }
 
 /// A review as the earlier format saved it: the checkout, and each side as typed.
