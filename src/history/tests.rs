@@ -386,7 +386,10 @@ fn a_commit_reference_copies_git_abbreviation_and_clean_subject_from_the_selecte
     let f = Fixture::new();
     f.git(&["config", "core.abbrev", "12"]);
     f.write("older.txt", "older\n");
-    f.commit("Fix\tβ e\u{301}  `[x]`\x07\u{202e}\u{2028}here\nsecond line\n\nNot the subject");
+    f.git(&["add", "older.txt"]);
+    let message = f.root.with_file_name("message.txt");
+    std::fs::write(&message, "Fix\tβ e\u{301}  `[x]`\x07\u{202e}\u{2028}here\nsecond line\n\nNot the subject").unwrap();
+    f.git(&["commit", "-q", "-F", message.to_str().unwrap()]);
     commit(&f, "latest");
     let mut git = Command::new(&*crate::git::run::GIT);
     crate::fixture::isolate_git(&mut git);
