@@ -50,7 +50,7 @@ fn main() {
         Err(env::VarError::NotPresent) | Ok("") => {}
         Ok("1") if env::var("PROFILE").as_deref() == Ok("release") => {
             println!("cargo:rustc-cfg=milo_distribution_counts");
-            println!("cargo:rustc-env=MILO_COUNTS_ENDPOINT=https://counts-production.up.railway.app/v1/counts");
+            println!("cargo:rustc-env=MILO_COUNTS_ENDPOINT=https://counts.usemilo.net/v1/counts");
         }
         _ => panic!("MILO_DISTRIBUTION_COUNTS must be unset or set to 1 for a release build"),
     }

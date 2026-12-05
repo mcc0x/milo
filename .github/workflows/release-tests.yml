@@ -121,7 +121,7 @@ jobs:
           sh tests/linux-candidate.sh "$RUNNER_TEMP/assets"
       - name: Verify the pinned reporting endpoint in the sealed ELF
         if: inputs.distribution_counts
-        run: grep -aFq 'https://counts-production.up.railway.app/v1/counts' "$RUNNER_TEMP/assets/milo-x86_64-unknown-linux-gnu"
+        run: grep -aFq 'https://counts.usemilo.net/v1/counts' "$RUNNER_TEMP/assets/milo-x86_64-unknown-linux-gnu"
       - name: Seal the tested Linux release files for offline qualification
         if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/prepare-')) && inputs.recipient != ''
         env:
@@ -308,14 +308,14 @@ jobs:
       - name: Verify the pinned reporting endpoint in both Mac executables
         if: inputs.distribution_counts
         run: |
-          grep -aFq 'https://counts-production.up.railway.app/v1/counts' target/local-menu/milo
-          grep -aFq 'https://counts-production.up.railway.app/v1/counts' target/local-menu/Milo.app/Contents/Resources/Tools/milo
+          grep -aFq 'https://counts.usemilo.net/v1/counts' target/local-menu/milo
+          grep -aFq 'https://counts.usemilo.net/v1/counts' target/local-menu/Milo.app/Contents/Resources/Tools/milo
       - name: Qualify the staged Mac reporting binary against isolated TLS
         if: inputs.distribution_counts
         run: |
           assets="$RUNNER_TEMP/assets"
           pin=$(awk '$2 == "milo-aarch64-apple-darwin" { print $1 }' "$assets/SHA256SUMS")
-          bash tests/distribution-counts-macos/runner.sh "$assets/milo-aarch64-apple-darwin" "$pin" counts-production.up.railway.app
+          bash tests/distribution-counts-macos/runner.sh "$assets/milo-aarch64-apple-darwin" "$pin" counts.usemilo.net
       - name: Seal the tested Mac release files for offline qualification
         if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/prepare-')) && inputs.recipient != ''
         env:

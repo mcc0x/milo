@@ -12,7 +12,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) {
     throw 'Runner admin is required only for hosts, TLS trust and firewall provisioning.'
 }
-$hostName = 'counts-production.up.railway.app'
+$hostName = 'counts.usemilo.net'
 $package = (Resolve-Path -LiteralPath $Package).ProviderPath
 $repo = (Resolve-Path .).ProviderPath
 $python = Get-Command python.exe -CommandType Application | Select-Object -First 1 -ExpandProperty Source

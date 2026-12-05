@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-HOST = "counts-production.up.railway.app"
+HOST = "counts.usemilo.net"
 URL = f"https://{HOST}"
 ROOT = Path.cwd()
 CURL = Path(os.environ["SystemRoot"]) / "System32/curl.exe"
