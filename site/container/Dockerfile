@@ -25,7 +25,9 @@ RUN bun run build
 FROM nginx:1.30-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
 COPY container/nginx.conf /etc/nginx/nginx.conf
 COPY --from=build /site/dist /srv/site
-RUN nginx -t -q
+# The check runs as root and leaves a pid file that the unprivileged user
+# below could not replace, so nginx would refuse to start.
+RUN nginx -t -q && rm -f /tmp/nginx.pid
 
 # The image's own user, by number so that a runtime can check it is not root.
 USER 101:101
