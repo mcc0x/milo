@@ -1,0 +1,7 @@
+# The Dockerfile copies what it needs by name. This keeps a local checkout's
+# installed packages and build output out of the context sent to the builder.
+node_modules
+dist
+.next
+next-env.d.ts
+AGENTS.md
