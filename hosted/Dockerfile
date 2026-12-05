@@ -13,5 +13,10 @@ ENV NODE_ENV=production \
     MILO_RELAY_ORIGIN=https://connect.usemilo.net \
     MILO_RELAY_DATA_DIR=/data
 
+# For a host that runs the image's own check. /readyz answers only for the
+# relay's canonical host, so the check names it. PORT is the listener's.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD ["bun", "--no-env-file", "-e", "const r = await fetch(`http://127.0.0.1:${process.env.PORT}/readyz`, { headers: { Host: 'connect.usemilo.net' }, redirect: 'manual', signal: AbortSignal.timeout(4000) }); process.exit(r.status === 200 ? 0 : 1)"]
+
 ENTRYPOINT ["/usr/local/bin/milo-relay-entrypoint"]
 CMD ["bun", "run", "--no-env-file", "server.ts"]
