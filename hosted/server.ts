@@ -8,11 +8,17 @@ const productionHost = new URL(PRODUCTION_ORIGIN).host;
 const healthcheckHost = "healthcheck.railway.app";
 const callbackPath = "/discord/callback";
 const telegramPollMaxAge = 60_000;
+// The headers in which a trusted proxy may name the client. Each is only as
+// good as the promise that its proxy is the sole route to this listener: on
+// any other route the caller writes the header and picks its own budget.
+const clientAddressHeaders = { "x-real-ip": "X-Real-IP", "cf-connecting-ip": "CF-Connecting-IP" } as const;
+type ClientAddressHeader = keyof typeof clientAddressHeaders;
 
 type RelayConfig = {
   origin?: typeof PRODUCTION_ORIGIN;
   hostname: string;
   port: number;
+  clientAddressHeader: ClientAddressHeader;
   dataDirectory?: string;
   telegram?: { token: string };
   discord?: DiscordConfig;
@@ -55,6 +61,15 @@ export function parseRelayConfig(env: Record<string, string | undefined>): Relay
     throw new Error("MILO_RELAY_DATA_DIR requires the production relay origin.");
   }
 
+  const named = env.MILO_RELAY_CLIENT_ADDRESS_HEADER;
+  const clientAddressHeader = (named ?? "X-Real-IP").toLowerCase() as ClientAddressHeader;
+  if (!Object.hasOwn(clientAddressHeaders, clientAddressHeader)) {
+    throw new Error(`MILO_RELAY_CLIENT_ADDRESS_HEADER must be ${Object.values(clientAddressHeaders).join(" or ")}.`);
+  }
+  if (named !== undefined && !origin) {
+    throw new Error("MILO_RELAY_CLIENT_ADDRESS_HEADER requires the production relay origin.");
+  }
+
   const optIn = env.MILO_TELEGRAM_LONG_POLL;
   const token = env.MILO_TELEGRAM_BOT_TOKEN;
   if (optIn !== undefined && optIn !== "0" && optIn !== "1") {
@@ -91,7 +106,14 @@ export function parseRelayConfig(env: Record<string, string | undefined>): Relay
   const telegram = pollTelegram && token ? { token } : undefined;
   if (origin && !telegram && !discord) throw new Error("Configure at least one provider for the production relay.");
 
-  return { origin, hostname: origin ? "0.0.0.0" : HOST, port, dataDirectory, telegram, discord };
+  return { origin, hostname: origin ? "0.0.0.0" : HOST, port, clientAddressHeader, dataDirectory, telegram, discord };
+}
+
+// The client's address as the one configured proxy header gives it. Every
+// other header, the forwarded chain included, is the caller's to write and is
+// never read. The local relay has no proxy and reads none.
+export function clientAddress(request: Request, config: Pick<RelayConfig, "origin" | "clientAddressHeader">) {
+  return config.origin ? request.headers.get(config.clientAddressHeader) ?? undefined : undefined;
 }
 
 function json(body: object, status = 200, extra?: Record<string, string>) {
@@ -157,10 +179,9 @@ export function startRelay(config: RelayConfig, {
           }
           return json({ error: "Relay is not ready." }, 503);
         }
-        // The production listener is reached through Railway's HTTPS ingress,
-        // which supplies X-Real-IP. Never use the client-controlled forwarded chain.
-        const clientIp = config.origin ? request.headers.get("x-real-ip") ?? undefined : undefined;
-        const response = service.handle(request, clientIp);
+        // The production listener is reached only through an HTTPS ingress that
+        // supplies the configured header: Railway's X-Real-IP unless set otherwise.
+        const response = service.handle(request, clientAddress(request, config));
         requests.add(response);
         void response.then(() => requests.delete(response), () => requests.delete(response));
         return response;

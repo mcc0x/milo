@@ -3,7 +3,8 @@ import { chmodSync, linkSync, mkdtempSync, readdirSync, renameSync, rmSync, stat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBindings } from "./bindings";
-import { healthResponse, parseRelayConfig, startRelay } from "./server";
+import { clientAddress, healthResponse, parseRelayConfig, startRelay } from "./server";
+import { createService } from "./service";
 import { telegramApi, verifyTelegramBot, type ProviderFetch } from "./providers";
 
 const origin = "https://connect.usemilo.net";
@@ -57,6 +58,67 @@ test("production rejects incomplete providers and unsafe fetch settings", () => 
   expect(() => parseRelayConfig({ ...production, ...telegram, MILO_TELEGRAM_LONG_POLL: "0" })).toThrow(/BOT_TOKEN/);
   expect(() => parseRelayConfig({ ...production, ...telegram, NODE_TLS_REJECT_UNAUTHORIZED: "0" })).toThrow(/TLS verification/);
   expect(() => parseRelayConfig({ ...production, ...telegram, BUN_CONFIG_VERBOSE_FETCH: "curl" })).toThrow(/logging disabled/);
+});
+
+test("the client address header comes from a fixed list and defaults to Railway's", () => {
+  const name = "MILO_RELAY_CLIENT_ADDRESS_HEADER";
+  expect(parseRelayConfig({ ...production, ...discord }).clientAddressHeader).toBe("x-real-ip");
+  expect(parseRelayConfig({ ...production, ...discord, [name]: "X-Real-IP" }).clientAddressHeader).toBe("x-real-ip");
+  for (const value of ["CF-Connecting-IP", "cf-connecting-ip"]) {
+    expect(parseRelayConfig({ ...production, ...discord, [name]: value }).clientAddressHeader).toBe("cf-connecting-ip");
+  }
+  for (const value of ["", "X-Forwarded-For", "Forwarded", "True-Client-IP", "CF-Connecting-IP, X-Real-IP", " CF-Connecting-IP", "constructor"]) {
+    expect(() => parseRelayConfig({ ...production, ...discord, [name]: value })).toThrow(/CLIENT_ADDRESS_HEADER must be X-Real-IP or CF-Connecting-IP/);
+  }
+  expect(parseRelayConfig({}).clientAddressHeader).toBe("x-real-ip");
+  expect(() => parseRelayConfig({ [name]: "CF-Connecting-IP" })).toThrow(/requires the production relay origin/);
+  expect(clientAddress(new Request("http://127.0.0.1:6120/", { headers: { "X-Real-IP": "198.51.100.1" } }), parseRelayConfig({})))
+    .toBeUndefined();
+});
+
+test("each client keeps its own budget behind the selected proxy header, and no other header is believed", async () => {
+  const proxy = "10.0.0.7";
+  const pairDiscord = { clientId: "100100100100100100", clientSecret: "synthetic-fixture", redirectUri: `${origin}/discord/callback` };
+  async function relay(env: Record<string, string>) {
+    const config = parseRelayConfig({ ...production, ...discord, ...env });
+    const service = await createService({ origin, discord: pairDiscord, now: () => 0 });
+    return async (headers: Record<string, string>) => {
+      const request = new Request(`${origin}/v1/pair`, {
+        method: "POST", headers: { "Content-Type": "application/json", Host: new URL(origin).host, ...headers },
+        body: JSON.stringify({ provider: "discord" }),
+      });
+      return (await service.handle(request, clientAddress(request, config))).status;
+    };
+  }
+
+  // Behind Cloudflare every request arrives from the same proxy address.
+  const cloudflare = await relay({ MILO_RELAY_CLIENT_ADDRESS_HEADER: "CF-Connecting-IP" });
+  for (let i = 0; i < 12; i++) {
+    expect(await cloudflare({ "CF-Connecting-IP": "198.51.100.1", "X-Real-IP": proxy })).toBe(200);
+  }
+  expect(await cloudflare({ "CF-Connecting-IP": "198.51.100.1", "X-Real-IP": proxy })).toBe(429);
+  expect(await cloudflare({ "CF-Connecting-IP": "198.51.100.2", "X-Real-IP": proxy })).toBe(200);
+  expect(await cloudflare({ "CF-Connecting-IP": "2001:db8:1:2::9", "X-Real-IP": proxy })).toBe(200);
+  // A spent client gains nothing by writing the header that is not selected.
+  for (const spoofed of ["203.0.113.5", "203.0.113.6"]) {
+    expect(await cloudflare({ "CF-Connecting-IP": "198.51.100.1", "X-Real-IP": spoofed })).toBe(429);
+    expect(await cloudflare({ "CF-Connecting-IP": "198.51.100.1", "X-Forwarded-For": spoofed, Forwarded: `for=${spoofed}` })).toBe(429);
+  }
+  // Without the selected header a request shares the small budget of unknown clients.
+  for (let i = 0; i < 5; i++) {
+    expect(await cloudflare({ "X-Real-IP": `203.0.113.${i + 10}` })).toBe(i < 4 ? 200 : 429);
+  }
+
+  // By default the header is Railway's, and Cloudflare's is the one ignored.
+  const railway = await relay({});
+  for (let i = 0; i < 12; i++) {
+    expect(await railway({ "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": `203.0.113.${i + 1}` })).toBe(200);
+  }
+  expect(await railway({ "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": "203.0.113.99" })).toBe(429);
+  expect(await railway({ "X-Real-IP": "198.51.100.2" })).toBe(200);
+  for (let i = 0; i < 5; i++) {
+    expect(await railway({ "CF-Connecting-IP": `203.0.113.${i + 10}` })).toBe(i < 4 ? 200 : 429);
+  }
 });
 
 test("production will not poll or initialize SQLite in an unmounted directory", () => {
