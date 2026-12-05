@@ -1,9 +1,7 @@
 import type { NextConfig } from 'next';
 import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 
-// Railpack reads this file as text: `output: 'export'` marks a static Next.js
-// site, and the first quoted value after the output directory key below is
-// the directory the Caddyfile serves. Keep that key out of comments.
+// A static export: site/container/Dockerfile copies dist/ into the nginx image.
 export default (phase: string): NextConfig => ({
   output: 'export',
   trailingSlash: true,

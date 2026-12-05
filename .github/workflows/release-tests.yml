@@ -243,6 +243,10 @@ jobs:
       - name: Check the static export
         run: test -f dist/index.html && test -f dist/404.html && test -f dist/llms-full.txt
         working-directory: site
+      - name: Verify the website image over loopback
+        run: |
+          docker build -f site/container/Dockerfile -t milo-site:ci site
+          sh tests/site-container.sh milo-site:ci
 
   rex-fixtures:
     name: Rex Lua 5.1 fixtures

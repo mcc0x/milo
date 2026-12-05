@@ -42,8 +42,6 @@ test("production requires the exact origin, a valid listen port and a volume pat
   for (const value of [undefined, "data", "/", "/data/", "/tmp/../data"]) {
     expect(() => parseRelayConfig({ ...production, ...discord, MILO_RELAY_DATA_DIR: value })).toThrow(/MILO_RELAY_DATA_DIR/);
   }
-  expect(() => parseRelayConfig({ ...production, ...discord, RAILWAY_VOLUME_MOUNT_PATH: "/other" }))
-    .toThrow(/MILO_RELAY_DATA_DIR/);
 });
 
 test("production rejects incomplete providers and unsafe fetch settings", () => {
@@ -60,7 +58,7 @@ test("production rejects incomplete providers and unsafe fetch settings", () => 
   expect(() => parseRelayConfig({ ...production, ...telegram, BUN_CONFIG_VERBOSE_FETCH: "curl" })).toThrow(/logging disabled/);
 });
 
-test("the client address header comes from a fixed list and defaults to Railway's", () => {
+test("the client address header comes from a fixed list and defaults to X-Real-IP", () => {
   const name = "MILO_RELAY_CLIENT_ADDRESS_HEADER";
   expect(parseRelayConfig({ ...production, ...discord }).clientAddressHeader).toBe("x-real-ip");
   expect(parseRelayConfig({ ...production, ...discord, [name]: "X-Real-IP" }).clientAddressHeader).toBe("x-real-ip");
@@ -109,15 +107,15 @@ test("each client keeps its own budget behind the selected proxy header, and no 
     expect(await cloudflare({ "X-Real-IP": `203.0.113.${i + 10}` })).toBe(i < 4 ? 200 : 429);
   }
 
-  // By default the header is Railway's, and Cloudflare's is the one ignored.
-  const railway = await relay({});
+  // By default the header is X-Real-IP, and Cloudflare's is the one ignored.
+  const proxied = await relay({});
   for (let i = 0; i < 12; i++) {
-    expect(await railway({ "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": `203.0.113.${i + 1}` })).toBe(200);
+    expect(await proxied({ "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": `203.0.113.${i + 1}` })).toBe(200);
   }
-  expect(await railway({ "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": "203.0.113.99" })).toBe(429);
-  expect(await railway({ "X-Real-IP": "198.51.100.2" })).toBe(200);
+  expect(await proxied({ "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": "203.0.113.99" })).toBe(429);
+  expect(await proxied({ "X-Real-IP": "198.51.100.2" })).toBe(200);
   for (let i = 0; i < 5; i++) {
-    expect(await railway({ "CF-Connecting-IP": `203.0.113.${i + 10}` })).toBe(i < 4 ? 200 : 429);
+    expect(await proxied({ "CF-Connecting-IP": `203.0.113.${i + 10}` })).toBe(i < 4 ? 200 : 429);
   }
 });
 
@@ -135,22 +133,25 @@ test("production will not poll or initialize SQLite in an unmounted directory", 
   }
 });
 
-test("Railway health host is a GET readiness exception only", async () => {
-  const railway = "healthcheck.railway.app";
+test("health probes answer GET for the canonical host only", async () => {
+  const canonical = "connect.usemilo.net";
   const probe = (host: string, path: string, ready: boolean, method = "GET", header = host) =>
     healthResponse(new Request(`http://${host}${path}`, { method, headers: { Host: header } }), true, ready);
-  const startup = probe(railway, "/readyz", false)!;
+  const startup = probe(canonical, "/readyz", false)!;
   expect(startup.status).toBe(503);
   expect(startup.headers.get("Cache-Control")).toBe("no-store");
   expect(await startup.json()).toEqual({ ok: false });
-  expect(probe(railway, "/readyz", true)?.status).toBe(200);
-  expect(probe("connect.usemilo.net", "/healthz", false)?.status).toBe(200);
-  expect(probe("connect.usemilo.net", "/readyz", false)?.status).toBe(503);
-  expect(probe("other.example", "/readyz", true)).toBeUndefined();
-  expect(probe(railway, "/readyz", true, "POST")).toBeUndefined();
-  expect(probe(railway, "/readyz", true, "GET", "other.example")).toBeUndefined();
-  for (const path of ["/healthz", "/v1/pair", "/discord/callback", "/readyz?extra=1"]) {
-    expect(probe(railway, path, true)).toBeUndefined();
+  expect(probe(canonical, "/readyz", true)?.status).toBe(200);
+  expect(probe(canonical, "/healthz", false)?.status).toBe(200);
+  // No other host is answered, including a loopback address.
+  for (const host of ["other.example", "healthcheck.example", "127.0.0.1:8080"]) {
+    expect(probe(host, "/readyz", true)).toBeUndefined();
+    expect(probe(host, "/healthz", true)).toBeUndefined();
+  }
+  expect(probe(canonical, "/readyz", true, "POST")).toBeUndefined();
+  expect(probe(canonical, "/readyz", true, "GET", "other.example")).toBeUndefined();
+  for (const path of ["/v1/pair", "/discord/callback", "/readyz?extra=1", "/healthz?extra=1"]) {
+    expect(probe(canonical, path, true)).toBeUndefined();
   }
 });
 
@@ -374,15 +375,6 @@ test("transient poll failures immediately lose readiness, and shutdown interrupt
   } finally {
     await runtime.stop();
     rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("the canonical relay refuses Railway preview or unnamed deployment environments", () => {
-  expect(parseRelayConfig({ ...production, ...telegram, RAILWAY_ENVIRONMENT_NAME: "production" }).origin).toBe(origin);
-  for (const name of [undefined, "", "staging", "production-pr-7"]) {
-    expect(() => parseRelayConfig({
-      ...production, ...telegram, RAILWAY_ENVIRONMENT_ID: "fixture", RAILWAY_ENVIRONMENT_NAME: name,
-    })).toThrow(/Railway production environment/);
   }
 });
 

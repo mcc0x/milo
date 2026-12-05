@@ -5,7 +5,6 @@ import { openBindings, verifyDataMount, type BindingStore } from "./bindings";
 import type { DiscordConfig, ProviderFetch } from "./providers";
 
 const productionHost = new URL(PRODUCTION_ORIGIN).host;
-const healthcheckHost = "healthcheck.railway.app";
 const callbackPath = "/discord/callback";
 const telegramPollMaxAge = 60_000;
 // The headers in which a trusted proxy may name the client. Each is only as
@@ -39,11 +38,6 @@ export function parseRelayConfig(env: Record<string, string | undefined>): Relay
   const portString = env.PORT ?? "";
   let port = PORT;
   if (origin) {
-    if ((env.RAILWAY_ENVIRONMENT_NAME !== undefined || env.RAILWAY_ENVIRONMENT_ID !== undefined ||
-         env.RAILWAY_PROJECT_ID !== undefined || env.RAILWAY_DEPLOYMENT_ID !== undefined) &&
-        env.RAILWAY_ENVIRONMENT_NAME !== "production") {
-      throw new Error("The production relay may only run in the Railway production environment.");
-    }
     if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
         env.BUN_CONFIG_VERBOSE_FETCH === "1" || env.BUN_CONFIG_VERBOSE_FETCH === "curl") {
       throw new Error("Production requires TLS verification and fetch debug logging disabled.");
@@ -53,8 +47,7 @@ export function parseRelayConfig(env: Record<string, string | undefined>): Relay
       throw new Error("PORT must be an integer from 1 through 65535 in production.");
     }
     if (!dataDirectory || !/^\/[A-Za-z0-9._/-]+$/.test(dataDirectory) ||
-        dataDirectory === "/" || resolve(dataDirectory) !== dataDirectory ||
-        (env.RAILWAY_VOLUME_MOUNT_PATH !== undefined && env.RAILWAY_VOLUME_MOUNT_PATH !== dataDirectory)) {
+        dataDirectory === "/" || resolve(dataDirectory) !== dataDirectory) {
       throw new Error("Set MILO_RELAY_DATA_DIR to the absolute persistent volume mount path.");
     }
   } else if (dataDirectory !== undefined) {
@@ -129,7 +122,7 @@ export function healthResponse(request: Request, production: boolean, ready: boo
   if ((url.pathname !== "/healthz" && url.pathname !== "/readyz") || url.search) return;
   const host = request.headers.get("host") ?? (production ? "" : url.host);
   if (production) {
-    if (host !== url.host || (host !== productionHost && (host !== healthcheckHost || url.pathname !== "/readyz"))) return;
+    if (host !== url.host || host !== productionHost) return;
   } else if (host !== url.host || (host !== `${HOST}:${localPort}` && host !== `localhost:${localPort}`)) {
     return;
   }
@@ -180,7 +173,7 @@ export function startRelay(config: RelayConfig, {
           return json({ error: "Relay is not ready." }, 503);
         }
         // The production listener is reached only through an HTTPS ingress that
-        // supplies the configured header: Railway's X-Real-IP unless set otherwise.
+        // supplies the configured header: X-Real-IP unless set otherwise.
         const response = service.handle(request, clientAddress(request, config));
         requests.add(response);
         void response.then(() => requests.delete(response), () => requests.delete(response));

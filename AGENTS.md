@@ -2,7 +2,7 @@
 
 Milo is a local-first companion to Rex. Start with the [contributor guide](CONTRIBUTING.md) for the source map, commands and release checks. Use the [Milo skill](skills/milo/SKILL.md) to **operate** Milo for a user; use the [UI review skill](skills/milo-ui-review/SKILL.md) to **change** a visible surface.
 
-For the hosted website and production infrastructure, use the [Milo Railway skill](skills/milo-railway/SKILL.md) alongside Railway’s official `use-railway` skill.
+The hosted pieces are three containers: the website ([site guidance](site/src/AGENTS.md), built from `site/container/`), the [pairing relay](hosted/README.md) and the [counts receiver](hosted/counts/README.md). Those documents say how each one is built, configured and run. A push to `main` that changes `site/` redeploys the website; the maintainer deploys the relay and the counts receiver by hand. A pull request is never authorization to deploy or to change a running service.
 
 ## Architecture decisions to preserve
 

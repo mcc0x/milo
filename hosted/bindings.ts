@@ -17,7 +17,7 @@ export interface BindingStore {
   close(): void;
 }
 
-// Railway mounts the volume only at runtime. An image directory (even a
+// The host mounts the volume only at runtime. An image directory (even a
 // writable one) must never stand in for it, nor may a tmpfs be used for bindings.
 export function verifyDataMount(directory: string) {
   if (process.platform !== "linux" || process.getuid!() === 0 || realpathSync(directory) !== directory) {

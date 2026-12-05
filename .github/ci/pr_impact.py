@@ -36,6 +36,8 @@ def path_jobs(path):
         return {"linux"}
     if path == b"tests/relay-container.sh":
         return DASHBOARD
+    if path == b"tests/site-container.sh":
+        return PUBLIC
     if path.startswith(b"hosted/counts/") or path == b"tests/anonymous-counts.py":
         return DASHBOARD | {"counts"}
     if path.startswith(b"hosted/") or path == b".dockerignore":

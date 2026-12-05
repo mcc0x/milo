@@ -19,7 +19,7 @@ if run --rm >/dev/null 2>&1; then
 fi
 cid=$(run -d -v "$volume:/data")
 docker exec "$cid" bun -e '
-  const opts = { headers: { Host: "healthcheck.railway.app" } };
+  const opts = { headers: { Host: "connect.usemilo.net" } };
   for (let i = 0; i < 50; ++i) {
     const res = await fetch("http://127.0.0.1:8080/readyz", opts).catch(() => null);
     if (res?.ok && (await res.json()).ok === true) break;
@@ -30,7 +30,8 @@ docker exec "$cid" bun -e '
   if (!uid || uid === "0") throw Error("Server did not drop root");
   const pair = host => fetch("http://127.0.0.1:8080/v1/pair", {method:"POST",
     headers:{Host:host,"Content-Type":"application/json","X-Real-IP":"192.0.2.1"},body:JSON.stringify({provider:"discord"})});
-  if ((await pair("healthcheck.railway.app")).ok) throw Error("Health-check host accepted a pairing");
+  if ((await fetch("http://127.0.0.1:8080/readyz")).ok) throw Error("Readiness answered for a host other than the canonical one");
+  if ((await pair("other.example")).ok) throw Error("A host other than the canonical one started a pairing");
   const started = await pair("connect.usemilo.net");
   if (!started.ok) throw Error(`Canonical host refused pairing: ${started.status}`);
   const data = await started.json();
