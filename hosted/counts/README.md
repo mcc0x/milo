@@ -2,6 +2,8 @@
 
 A small service that receives anonymous daily usage counts from Milo and shows them on a private dashboard. It stores only totals. It never stores an installation ID, an IP address, a request record or a timestamp of a request.
 
+Release builds of Milo report to `https://counts.usemilo.net/v1/counts`. Releases v0.1.9 to v0.2.0 report to an earlier receiver on Railway, and stop being counted when it is retired.
+
 Stack: Bun 1.4.5 (as for the [pairing relay](../README.md)), its built-in HTTP server and Postgres client, and PostgreSQL 14 or later. There are no npm dependencies.
 
 ## Contract
@@ -28,8 +30,10 @@ Other routes: `GET /healthz` (process is up), `GET /readyz` (database answers), 
 - One fixed global token bucket limits `POST /v1/counts` (200 burst, 50 per second). The service keeps no per-client state and never reads the client address.
 - The dashboard checks HTTP Basic credentials, compared in constant time, before reading the database. There is no attempt limiter, so its protection is the length of the two random credentials; do not shorten them. Because it keeps no per-client state, it cannot rate-limit guessing by source.
 - The application logs startup or a generic startup failure. Even a failed write produces no per-request log. Use `/readyz` to check the database connection.
-- **Hosting logs are separate.** Railway's public HTTP edge records metadata including `srcIp`, `requestId`, path and request time. This happens independently of the application. Do not export, join or query these logs to count installations. Railway [documents plan-specific log windows](https://docs.railway.com/observability/logs) and notes that upgrading can restore earlier logs. Confirm underlying retention, access and copies with the provider for the actual service; do not promise that a dashboard visibility window is a deletion deadline.
-- The dashboard is served with `Cache-Control: no-store, private`, a CSP with no scripts, `X-Frame-Options: DENY`, `noindex` and no referrer. HTTP Basic credentials are only as private as the connection, so use it only over TLS, which Railway's ingress terminates.
+- **Hosting logs are separate.** They are kept independently of the application, whatever hosts it. Do not export, join or query them to count installations, and do not promise a retention period the host does not guarantee.
+  - `counts.usemilo.net` is reached only through Cloudflare, which ends the TLS connection and processes each request, then passes it to a server at Hetzner in Germany. The proxy on that server writes an access log with the client address as Cloudflare forwarded it, the request host and path, the status and the user agent. It does not log request bodies. The log is rotated by size (about 20 MB a file, five compressed generations kept), not by age, so an entry lasts until newer traffic pushes it out and there is no retention period in days. A traffic summary derived from the log stores anonymized addresses only.
+  - On Railway, the public HTTP edge records metadata including `srcIp`, `requestId`, path and request time. Railway [documents plan-specific log windows](https://docs.railway.com/observability/logs) and notes that upgrading can restore earlier logs. Confirm underlying retention, access and copies with the provider for the actual service; do not promise that a dashboard visibility window is a deletion deadline.
+- The dashboard is served with `Cache-Control: no-store, private`, a CSP with no scripts, `X-Frame-Options: DENY`, `noindex` and no referrer. HTTP Basic credentials are only as private as the connection, so use it only over TLS. The ingress in front ends that connection, Cloudflare for `counts.usemilo.net`, and so handles the credentials too.
 
 ## Configuration
 
@@ -38,7 +42,7 @@ Other routes: `GET /healthz` (process is up), `GET /readyz` (database answers), 
 | `DATABASE_URL` | Postgres connection URL. |
 | `MILO_COUNTS_ADMIN_USER` | Dashboard username: 16 to 128 letters, digits, `-` or `_`. Generate it randomly. |
 | `MILO_COUNTS_ADMIN_PASSWORD` | Dashboard password: 32 to 256 printable ASCII characters. Generate it randomly. |
-| `PORT` | Listen port. Railway supplies it; the default is `6130`. |
+| `PORT` | Listen port. The host supplies it; the default is `6130`. |
 | `MILO_COUNTS_HOST` | Listen address. Default `127.0.0.1`; the image sets `0.0.0.0`. |
 
 The service refuses to start unless both credentials are set and well formed. There is no default. Never put these values in the repository, the image, a bundle or a log. Credential creation and rotation: see [railway-template.md](railway-template.md).
