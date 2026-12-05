@@ -539,7 +539,7 @@ export async function createService({
   async function handle(request: Request, clientIp?: string) {
     const url = new URL(request.url);
     const host = request.headers.get("host")?.toLowerCase();
-    // Railway terminates TLS; Bun may use http internally to build request.url.
+    // The ingress terminates TLS; Bun may use http internally to build request.url.
     if (production ? (host !== productionHost || url.host !== productionHost ||
                       (url.protocol !== "http:" && url.protocol !== "https:"))
       : (url.protocol !== "http:" || !loopbackHosts.has(url.host) || (host !== undefined && host !== url.host))) {

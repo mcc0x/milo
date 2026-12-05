@@ -15,7 +15,7 @@ def macos_needed(event, base, head):
         if path in (b'docs/img/milo-icon.png', b'site/src/images/milo-lockup.webp',
                     b'site/public/install.sh', b'hosted/milo-alert-texts.json'):
             return True  # Menu packaging, installer tests, or Rust include_str!.
-        if path.startswith((b'site/', b'docs/', b'hosted/', b'.railway/')):
+        if path.startswith((b'site/', b'docs/', b'hosted/')):
             continue
         if path not in (b'README.md', b'CONTRIBUTING.md', b'AGENTS.md', b'llms.txt', b'.dockerignore'):
             return True
