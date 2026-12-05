@@ -23,7 +23,7 @@ Review agent edits in your terminal: a live Git file tree, diffs, commit history
 
 ## Install
 
-The [v0.2.0 release](https://github.com/mcc0x/milo/releases/tag/v0.2.0) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
+The [v0.2.1 release](https://github.com/mcc0x/milo/releases/tag/v0.2.1) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
 
 | Platform | Install |
 | --- | --- |
@@ -43,7 +43,7 @@ Run `milo web` in your project to open the [settings dashboard](https://github.c
 
 Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord or Telegram, or show Discord presence. To configure [another Rex host](https://github.com/mcc0x/milo/blob/main/docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
 
-**[Anonymous usage counts](https://github.com/mcc0x/milo/blob/main/docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.0 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
+**[Anonymous usage counts](https://github.com/mcc0x/milo/blob/main/docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.1 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
 
 [Alert forwarding](https://github.com/mcc0x/milo/blob/main/docs/setup.md#mirror-rex-alerts) reconnects when Rex returns, but an explicit pause stays paused. Lifecycle notices are optional for each destination. A separate opt-in adds a verified Rex session label to ordinary alerts. Both choices are off by default.
 
@@ -153,7 +153,7 @@ Source: https://github.com/mcc0x/milo/blob/main/docs/setup.md
 
 ## Install
 
-Use the [v0.2.0 release](https://github.com/mcc0x/milo/releases/tag/v0.2.0) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.2.0/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
+Use the [v0.2.1 release](https://github.com/mcc0x/milo/releases/tag/v0.2.1) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.2.1/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
 
 ### macOS
 
@@ -163,7 +163,7 @@ On Apple Silicon with macOS 13 or later, install from the Homebrew tap:
 brew install mcc0x/milo/milo
 ```
 
-Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.2.0/install.sh), check its hash and run it:
+Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.2.1/install.sh), check its hash and run it:
 
 ```sh
 shasum -a 256 install.sh
@@ -186,7 +186,7 @@ If Brew lists the expected version but the shell still finds a script- or source
 
 ### Linux
 
-On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.2.0/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.2.0/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
+On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.2.1/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.2.1/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
 
 ```sh
 sha256sum install-linux.sh milo-x86_64-unknown-linux-gnu
@@ -199,7 +199,7 @@ The release is qualified for standalone use on glibc x86-64, not musl, WSL or ot
 
 ### Windows
 
-On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.2.0/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.2.0/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
+On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.2.1/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.2.1/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -Path .\install-windows.ps1, .\milo-x86_64-pc-windows-msvc.exe
@@ -234,7 +234,7 @@ Choose **Terminal settings** for local preferences; you do not need to arrange a
 
 ## Anonymous usage counts
 
-Counts are on by default in the v0.2.0 release binaries, including Homebrew. Ordinary source builds have no reporting endpoint. The first eligible interactive launch records only that Milo has opened on this installation and sends nothing. A later launch can report. To opt out before opening Milo, use `export MILO_TELEMETRY=0` in a macOS or Linux shell or `$env:MILO_TELEMETRY = '0'` in PowerShell before launching it from that shell. This overrides a saved On preference for that process. To save a choice for all your projects, run `milo web` and open **Integrations → Anonymous usage counts**. Neither a worktree preference nor a settings import can change this choice.
+Counts are on by default in the v0.2.1 release binaries, including Homebrew. Ordinary source builds have no reporting endpoint. The first eligible interactive launch records only that Milo has opened on this installation and sends nothing. A later launch can report. To opt out before opening Milo, use `export MILO_TELEMETRY=0` in a macOS or Linux shell or `$env:MILO_TELEMETRY = '0'` in PowerShell before launching it from that shell. This overrides a saved On preference for that process. To save a choice for all your projects, run `milo web` and open **Integrations → Anonymous usage counts**. Neither a worktree preference nor a settings import can change this choice.
 
 An active installation is a user-level Milo installation that opens an eligible interactive pane. Standalone pane launches count; in Rex only opening Home or terminal Settings counts, so automatically started sidebars don't. Milo can report once per UTC day; the report contains the date and two yes/no values: first reporting install, and first active day this calendar month. It contains no identifier, version, OS, repository, account, prompt or agent usage. CI, background helpers and noninteractive commands don't report. Leaving a pane open overnight doesn't count another day. The receiver keeps daily new and active totals and calendar-month active totals. Monthly active is **not** the sum of daily active.
 
@@ -1320,7 +1320,7 @@ The last row shows `e edit` when the file can be edited and the row has room. He
 
 A [review of an agent's patch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-an-agents-edits), opened by `milo review PATCH`, adds `]` and `[` for the next or previous file of the patch and `r` to read the files again. `i` writes a [note on a line or a range](https://github.com/mcc0x/milo/blob/main/docs/panes.md#notes-on-the-patchs-lines) and `p` lists the notes to copy. It is always read-only.
 
-These keys follow main; check `?` in your installed pane. In the [branch review list](https://github.com/mcc0x/milo/blob/main/docs/panes.md#keep-your-place-in-a-review), `m` marks a file reviewed, `n` opens the next unread or changed-again file, and `C` asks to clear the queue’s marks. Exact comparison has no marks or notes.
+In the [branch review list](https://github.com/mcc0x/milo/blob/main/docs/panes.md#keep-your-place-in-a-review), `m` marks a file reviewed, `n` opens the next unread or changed-again file, and `C` asks to clear the queue’s marks. Exact comparison has no marks or notes.
 
 ### Editing in the reader
 
@@ -1785,7 +1785,7 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   usage sources without changing anything. In a supported Rex session,
   `rex actions` (without `-C` or `REX_CLIENT`) lists server actions such as
   `milo_layout`.
-- See [installation and platform limits](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) for v0.2.0.
+- See [installation and platform limits](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) for v0.2.1.
   The Linux and native Windows releases are for standalone use; use local pane
   commands, not Rex actions, on these targets. Use the command-specific
   `--help` and press `?` for pane keys. For the reporting default and opt-out, see

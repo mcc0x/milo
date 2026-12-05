@@ -14,7 +14,7 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   usage sources without changing anything. In a supported Rex session,
   `rex actions` (without `-C` or `REX_CLIENT`) lists server actions such as
   `milo_layout`.
-- See [installation and platform limits](../../docs/setup.md#install) for v0.2.0.
+- See [installation and platform limits](../../docs/setup.md#install) for v0.2.1.
   The Linux and native Windows releases are for standalone use; use local pane
   commands, not Rex actions, on these targets. Use the command-specific
   `--help` and press `?` for pane keys. For the reporting default and opt-out, see

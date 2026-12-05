@@ -83,7 +83,7 @@ The last row shows `e edit` when the file can be edited and the row has room. He
 
 A [review of an agent's patch](panes.md#reviewing-an-agents-edits), opened by `milo review PATCH`, adds `]` and `[` for the next or previous file of the patch and `r` to read the files again. `i` writes a [note on a line or a range](panes.md#notes-on-the-patchs-lines) and `p` lists the notes to copy. It is always read-only.
 
-These keys follow main; check `?` in your installed pane. In the [branch review list](panes.md#keep-your-place-in-a-review), `m` marks a file reviewed, `n` opens the next unread or changed-again file, and `C` asks to clear the queue’s marks. Exact comparison has no marks or notes.
+In the [branch review list](panes.md#keep-your-place-in-a-review), `m` marks a file reviewed, `n` opens the next unread or changed-again file, and `C` asks to clear the queue’s marks. Exact comparison has no marks or notes.
 
 ### Editing in the reader
 
