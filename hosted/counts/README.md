@@ -2,9 +2,9 @@
 
 A small service that receives anonymous daily usage counts from Milo and shows them on a private dashboard. It stores only totals. It never stores an installation ID, an IP address, a request record or a timestamp of a request.
 
-Release builds of Milo report to `https://counts.usemilo.net/v1/counts`. Releases v0.1.9 to v0.2.0 report to an earlier receiver on Railway, and stop being counted when it is retired.
+Release builds of Milo report to `https://counts.usemilo.net/v1/counts`. Releases v0.1.9 to v0.2.0 were built to report to an earlier receiver hosted by Railway. That receiver is retired, so those releases are no longer counted.
 
-Stack: Bun 1.4.5 (as for the [pairing relay](../README.md)), its built-in HTTP server and Postgres client, and PostgreSQL 14 or later. There are no npm dependencies.
+Stack: Bun 1.4.5 (as for the [pairing relay](../README.md)), its built-in HTTP server and Postgres client, and PostgreSQL 14 or later (`counts.usemilo.net` uses 18). There are no npm dependencies.
 
 ## Contract
 
@@ -32,7 +32,7 @@ Other routes: `GET /healthz` (process is up), `GET /readyz` (database answers), 
 - The application logs startup or a generic startup failure. Even a failed write produces no per-request log. Use `/readyz` to check the database connection.
 - **Hosting logs are separate.** They are kept independently of the application, whatever hosts it. Do not export, join or query them to count installations, and do not promise a retention period the host does not guarantee.
   - `counts.usemilo.net` is reached only through Cloudflare, which ends the TLS connection and processes each request, then passes it to a server at Hetzner in Germany. The proxy on that server writes an access log with the client address as Cloudflare forwarded it, the request host and path, the status and the user agent. It does not log request bodies. The log is rotated by size (about 20 MB a file, five compressed generations kept), not by age, so an entry lasts until newer traffic pushes it out and there is no retention period in days. A traffic summary derived from the log stores anonymized addresses only.
-  - On Railway, the public HTTP edge records metadata including `srcIp`, `requestId`, path and request time. Railway [documents plan-specific log windows](https://docs.railway.com/observability/logs) and notes that upgrading can restore earlier logs. Confirm underlying retention, access and copies with the provider for the actual service; do not promise that a dashboard visibility window is a deletion deadline.
+  - On any other host, find out what its ingress records before sending client traffic. A managed platform's HTTP edge typically keeps the source address, path and request time for a window that depends on the plan. Confirm underlying retention, access and copies with the provider for the actual service; do not promise that a dashboard visibility window is a deletion deadline.
 - The dashboard is served with `Cache-Control: no-store, private`, a CSP with no scripts, `X-Frame-Options: DENY`, `noindex` and no referrer. HTTP Basic credentials are only as private as the connection, so use it only over TLS. The ingress in front ends that connection, Cloudflare for `counts.usemilo.net`, and so handles the credentials too.
 
 ## Configuration
@@ -45,17 +45,23 @@ Other routes: `GET /healthz` (process is up), `GET /readyz` (database answers), 
 | `PORT` | Listen port. The host supplies it; the default is `6130`. |
 | `MILO_COUNTS_HOST` | Listen address. Default `127.0.0.1`; the image sets `0.0.0.0`. |
 
-The service refuses to start unless both credentials are set and well formed. There is no default. Never put these values in the repository, the image, a bundle or a log. Credential creation and rotation: see [railway-template.md](railway-template.md).
+The service refuses to start unless both credentials are set and well formed. There is no default. Never put these values in the repository, the image, a bundle or a log. Credential creation and rotation: see [Deploy](#deploy).
 
-## Deploy on Railway
+## Deploy
 
-Follow [railway-template.md](railway-template.md). It is the only deployment procedure; do not provision by hand. Requirements that hold whatever the procedure:
+Counts is two containers on a container host, behind a proxy that terminates TLS: this receiver and a PostgreSQL that belongs to it alone. Nothing in the repository creates them, and a pull request is not authorization to provision or change them. Complete the [staging log preflight](#before-any-client-traffic-staging-log-preflight) before allowing client traffic.
 
-- The Postgres service is private: no public TCP proxy and no public domain. The receiver reaches it over Railway's private network.
-- A separate Railway HTTPS domain can serve submissions and the authenticated dashboard. No admin credential belongs in the Milo binary or public website. Do not change the existing site or pairing relay.
-- Applying a template or changing production needs the maintainer's explicit approval of a reviewed plan (see the [Railway skill](../../skills/milo-railway/SKILL.md)).
+- **Receiver.** Build `hosted/counts/Dockerfile` with `hosted/counts` as the build context: `docker build -t milo-counts hosted/counts`. The image runs as the unprivileged `bun` user, needs no volume and listens on `0.0.0.0`, on `PORT` or `6130`. Point the proxy at that port. Gate a deployment on `/readyz`, which is ready only when the database answers; the image's own `HEALTHCHECK` asks it. Run one instance: the global limiter lives in the process, so two instances double it.
+- **Database.** A dedicated PostgreSQL with its own persistent storage and a generated password. It is private: no published port, no public TCP proxy and no public domain. The receiver reaches it over a private network that only the two containers share, and is the only service that holds its connection URL. Do not put the tables in a database that something else uses.
+- **Variables.** Set the three in [Configuration](#configuration) on the receiver only, in the host's secret store. `DATABASE_URL` names the database by its private address. Generate the two admin values independently and at random, for example 32 and 64 lowercase hexadecimal characters from a password manager, and store them where an authorized owner can read them back: a value that can never be read again is a lost dashboard, not a safer one. Add no other variables.
+- **Public address.** One HTTPS hostname serves submissions and the authenticated dashboard. Add it only after the preflight passes: whatever ends the TLS connection sees client addresses the receiver never reads, so its logs decide whether client traffic may be sent. No admin credential belongs in the Milo binary or the public website. Keep the receiver apart from the website, the settings editor and the pairing relay.
+- **Login.** Before enabling clients, [separate the runtime login from the database owner](receiver-role.md). A restricted login verifies the existing schema at start; only a migration owner creates it.
 
-Before enabling clients, [separate the runtime login from the database owner](receiver-role.md). A restricted login verifies the existing schema at start; only a migration owner creates it.
+### Credentials and rotation
+
+Use the admin values in the browser's HTTP authentication prompt over HTTPS. Never put them in URLs, shell arguments, logs or screenshots. A fresh browser without them must see nothing. Redeploying reuses the saved variables.
+
+Rotate explicitly. Replace both values with independently generated ones, change them together, deploy, wait for the old container to stop, and check in private browser sessions that the old pair fails and the new pair works. Clearing either variable makes the receiver refuse to start. An authorized owner recovers a forgotten password from the secret store; do not provision a second receiver and database to get new credentials.
 
 ## Abuse limitation
 

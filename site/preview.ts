@@ -1,5 +1,6 @@
-// Serves the built site the way the Caddyfile does: files as they are named,
+// A local stand-in for the nginx in site/container: files as they are named,
 // index.html for a directory, and 404.html with a 404 for everything else.
+// It does not reproduce nginx's redirects, headers or compression.
 import { join } from 'node:path';
 
 const dist = join(import.meta.dir, 'dist');
