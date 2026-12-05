@@ -24,7 +24,7 @@ function FeatureIcon({ name }: { name: string }) {
 const title = 'Milo — Review Git diffs and agent edits in your terminal';
 const description = 'Review agent edits in your terminal with a live Git file tree, diffs, commit history and usage limits. For macOS, Linux and Windows; standalone or in Rex.';
 const subtext = 'Review changes, edit files, and check agent usage in your terminal. In Rex, Milo can also remember your layout and send alerts to Discord or Telegram.';
-const assets = 'https://github.com/mcc0x/milo/releases/download/v0.2.0';
+const assets = 'https://github.com/mcc0x/milo/releases/download/v0.2.1';
 const preview = {
   url: 'https://usemilo.net/milo-social.jpg',
   alt: 'Milo: review agent edits in your terminal. A file tree, commit history and agent session beside the Milo and Rex mascots.',

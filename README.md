@@ -15,7 +15,7 @@ Review agent edits in your terminal: a live Git file tree, diffs, commit history
 
 ## Install
 
-The [v0.2.0 release](https://github.com/mcc0x/milo/releases/tag/v0.2.0) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
+The [v0.2.1 release](https://github.com/mcc0x/milo/releases/tag/v0.2.1) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
 
 | Platform | Install |
 | --- | --- |
@@ -35,7 +35,7 @@ Run `milo web` in your project to open the [settings dashboard](docs/setup.md#br
 
 Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord or Telegram, or show Discord presence. To configure [another Rex host](docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
 
-**[Anonymous usage counts](docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.0 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
+**[Anonymous usage counts](docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.1 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
 
 [Alert forwarding](docs/setup.md#mirror-rex-alerts) reconnects when Rex returns, but an explicit pause stays paused. Lifecycle notices are optional for each destination. A separate opt-in adds a verified Rex session label to ordinary alerts. Both choices are off by default.
 

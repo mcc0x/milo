@@ -7,7 +7,7 @@ import type { Inline } from '../../install-guide';
 import { SiteLink } from '../site-link';
 
 const title = 'Install Milo — macOS, Linux and Windows';
-const description = 'Install Milo 0.2.0 on Apple Silicon macOS, Linux x86-64 (glibc) or native Windows x64: the commands, release files, checksums and prerequisites for each.';
+const description = 'Install Milo 0.2.1 on Apple Silicon macOS, Linux x86-64 (glibc) or native Windows x64: the commands, release files, checksums and prerequisites for each.';
 const image = {
   url: 'https://usemilo.net/milo-social.jpg',
   alt: 'Milo: review agent edits in your terminal. A file tree, commit history and agent session beside the Milo and Rex mascots.',
@@ -39,7 +39,7 @@ export default function Install() {
       <h1>Install Milo</h1>
       <div className="install-lead">
         {blocks.slice(0, first).map((block, index) => block.type === 'paragraph' && <p key={index}><Text parts={block.inline} /></p>)}
-        <p>Milo runs on its own in any Git project. You don’t need Rex, a browser or an account. These steps come from the <SiteLink href="https://github.com/mcc0x/milo/blob/main/docs/setup.md#install">setup guide</SiteLink> in the repository and describe the published v0.2.0 release.</p>
+        <p>Milo runs on its own in any Git project. You don’t need Rex, a browser or an account. These steps come from the <SiteLink href="https://github.com/mcc0x/milo/blob/main/docs/setup.md#install">setup guide</SiteLink> in the repository and describe the published v0.2.1 release.</p>
       </div>
       <nav aria-label="On this page" className="install-toc">
         <ul>{toc.map(block => <li key={block.id}><a href={`#${block.id}`}>{block.text}</a></li>)}</ul>
