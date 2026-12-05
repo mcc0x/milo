@@ -5,6 +5,6 @@ import './policy.css';
 
 export default function LegalLayout({ children }: { children: ReactNode }) {
   return <main className="policy"><SiteLink className="policy-home" href="/">← Milo</SiteLink>{children}
-    <footer><SiteLink href="/terms/">Terms of Service</SiteLink><SiteLink href="/privacy/">Privacy Policy</SiteLink></footer>
+    <footer><a href="/install/">Install Milo</a><SiteLink href="/terms/">Terms of Service</SiteLink><SiteLink href="/privacy/">Privacy Policy</SiteLink></footer>
   </main>;
 }

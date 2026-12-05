@@ -193,7 +193,8 @@ export default function Home() {
             </SiteLink>
           </div>
         </div>
-        <nav className="footer-legal" aria-label="Legal">
+        <nav className="footer-legal" aria-label="Footer">
+          <a className="source" href="/install/">Install Milo</a>
           <SiteLink className="source" href="/terms/">Terms</SiteLink>
           <SiteLink className="source" href="/privacy/">Privacy</SiteLink>
         </nav>
