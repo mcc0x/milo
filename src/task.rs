@@ -153,7 +153,7 @@ impl Plan {
 fn full(dir: &OsStr) -> Result<PathBuf, String> {
     let path = std::path::absolute(dir).map_err(|_| format!("{} is not a folder name", dir.display()))?;
     // A result is one line for each fact, so a name that cannot be a line is refused.
-    if !path.to_str().is_some_and(|text| !text.chars().any(char::is_control)) {
+    if path.to_str().is_none_or(|text| text.chars().any(char::is_control)) {
         return Err("a folder name with control characters or outside UTF-8 cannot be used for a task".into());
     }
     Ok(path)
@@ -240,7 +240,12 @@ fn launch(request: &Request<'_>, search: &SearchPath) -> Result<String, String> 
         .ok_or_else(|| format!("{} ({}) is not installed on this computer; {UNTOUCHED}", harness.name, harness.id))?;
     let plan = plan(&root, &request.place)?;
     if !rex::task::reachable(None) {
-        return Err(format!("no Rex server answered; {UNTOUCHED}"));
+        let why = if rex::dormant() {
+            "the Rex server is not running, and Milo does not start it. Run a rex command such as rex ls first"
+        } else {
+            "no Rex server answered"
+        };
+        return Err(format!("{why}; {UNTOUCHED}"));
     }
     // From here something may exist, so a Ctrl-C is reported instead of ending the command unseen.
     let _watch = interrupt::Watch::start();

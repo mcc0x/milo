@@ -71,7 +71,10 @@ async function checkRexHealth(binary, context, cwd, env) {
     [{...host, api_min_revision: 0, api_revision: 31}, cli, /inside the reported API range/, 'All good'],
     [{...host, api_min_revision: 0, api_revision: 40}, cli, /inside the reported API range/, 'All good'],
     [{...host, api_min_revision: 32, api_revision: 40}, cli, /starts above Milo’s checked revision/, 'Warning'],
-    [host, {rex_version: cli.rex_version}, /Cannot tell whether/, 'All good'],
+    [{...host, api_revision: 40}, {...cli, api_revision: 40, api_min_revision: undefined},
+      /newer than the one Milo was checked with/, 'All good'],
+    [host, {rex_version: cli.rex_version}, /ends below Milo’s checked revision/, 'Warning'],
+    [{...host, api_revision: '40'}, cli, /Cannot tell whether/, 'All good'],
     [{...host, api_min_revision: 0, api_revision: 31}, {...cli, rex_version: '0.1.0-test.2'},
       /different versions/, 'Warning'],
     [null, cli, /Rex server: none answered/, 'All good'],
@@ -102,8 +105,7 @@ esac
       assert.match(summary, server || !command ? expected : /No Rex server answered/);
       if (!server && command) assert.match(summary, /Rex command: 0\.1\.0-test\.1/);
       if (server && server.api_revision == null) {
-        assert.match(summary, /host d4744373/);
-        assert.match(summary, /API range not reported/);
+        assert.match(summary, /API 0 · host d4744373/);
         assert.doesNotMatch(report, /not found on PATH/);
       }
       await page.close();

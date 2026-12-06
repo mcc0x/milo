@@ -35,8 +35,12 @@ pub(crate) struct ApiRange {
 }
 
 impl ApiRange {
+    /// Rex's API reference says that a revision a reply leaves out is 0, and that servers from
+    /// before the fields existed leave out both. So a bound is unknown only where its field is
+    /// there and is not a whole number.
     fn from_fields(min: Option<Value<'_>>, max: Option<Value<'_>>) -> Self {
-        Self { min: min.and_then(Value::unsigned), max: max.and_then(Value::unsigned) }
+        let bound = |field: Option<Value<'_>>| field.map_or(Some(0), Value::unsigned);
+        Self { min: bound(min), max: bound(max) }
     }
 }
 
@@ -48,8 +52,9 @@ pub(crate) struct ServerReport {
 }
 
 impl ServerReport {
+    /// A server whose revision reads as 0 did not say which API it speaks.
     fn identified(self) -> Option<Server> {
-        Some(Server { version: self.version?, api: self.api.max?, host_id: self.host_id? })
+        Some(Server { version: self.version?, api: self.api.max.filter(|&max| max > 0)?, host_id: self.host_id? })
     }
 }
 
@@ -83,8 +88,9 @@ fn rex_command(exe: &OsStr, wait: &str) -> Command {
     command
 }
 
-/// A `rex` that never starts a server. With a host, the session and pane of
-/// this terminal are left out: they belong to another server.
+/// A `rex` that starts no server itself. With a host, the session and pane of
+/// this terminal are left out: they belong to another server. With none, the
+/// caller first checks that the server here is not dormant.
 fn rex(host: Option<&OsStr>, wait: &str) -> Command {
     rex_from(OsStr::new("rex"), host, wait)
 }
@@ -105,7 +111,7 @@ fn version_word(value: Value<'_>) -> Option<String> {
     plain.then(|| word.into_owned())
 }
 
-fn parse_server(output: &[u8]) -> Option<ServerReport> {
+pub(crate) fn parse_server(output: &[u8]) -> Option<ServerReport> {
     let reply = Value::parse(output)?;
     if !reply.object() {
         return None;
@@ -122,7 +128,7 @@ fn parse_server(output: &[u8]) -> Option<ServerReport> {
 }
 
 fn ask_server(host: Option<&OsStr>) -> Option<ServerReport> {
-    if !ASKS_REX {
+    if !ASKS_REX || host.is_none() && super::dormant() {
         return None;
     }
     let (wait, deadline) = if host.is_some() { ("10s", HOST_WAIT) } else { ("3s", PROBE_WAIT) };
@@ -140,8 +146,9 @@ pub(crate) fn server_report() -> Option<ServerReport> {
 fn parse_command_version(output: &[u8]) -> Option<CommandVersion> {
     let [version, max, min] = Value::parse(output)?.fields(["rex_version", "api_revision", "api_min_revision"]);
     let version = version.and_then(version_word);
-    let api = ApiRange::from_fields(min, max);
-    (version.is_some() || api != ApiRange::default()).then_some(CommandVersion { version, api })
+    // A reply with no version and no revision that can be read says nothing about the command.
+    let revision = [min, max].into_iter().flatten().any(|field| field.unsigned().is_some());
+    (version.is_some() || revision).then_some(CommandVersion { version, api: ApiRange::from_fields(min, max) })
 }
 
 /// The `rex` command on the search path. It asks no server.
@@ -176,7 +183,7 @@ fn parse_viewers(output: &[u8]) -> Option<Viewers> {
 
 /// Whether a Rex app on this computer is connected to the server of this terminal.
 pub(crate) fn viewers() -> Option<Viewers> {
-    if !ASKS_REX {
+    if !ASKS_REX || super::dormant() {
         return None;
     }
     parse_viewers(&probe_output(rex(None, "3s").args(["client", "ls", "--json"]), PROBE_WAIT)?)
@@ -499,8 +506,13 @@ mod tests {
         }
         let who = format!(r#"{{"host_id":"{HOST}"}}"#);
         let report = parse_server(who.as_bytes()).unwrap();
-        assert_eq!(report.api, ApiRange::default());
+        assert_eq!(report.api, ApiRange { min: Some(0), max: Some(0) }, "a revision left out is 0");
         assert_eq!(report.version, None);
+        assert_eq!(report.identified(), None);
+        let rex_1_0 = reply.replace(",\"api_min_revision\":0", "");
+        assert_eq!(parse_server(rex_1_0.as_bytes()).unwrap().api, ApiRange { min: Some(0), max: Some(18) });
+        let unreadable = reply.replace(":18", ":\"18\"");
+        assert_eq!(parse_server(unreadable.as_bytes()).unwrap().api, ApiRange { min: Some(0), max: None });
         for broken in [reply.replace(HOST, "d4744373"), reply.replace("\"host_id\"", "\"other\"")] {
             let report = parse_server(broken.as_bytes()).unwrap();
             assert_eq!(report.host_id, None, "{broken}");
@@ -522,8 +534,13 @@ mod tests {
         );
         assert_eq!(
             parse_command_version(br#"{"rex_version":"0.1.0"}"#),
-            Some(CommandVersion { version: Some("0.1.0".into()), api: ApiRange::default() })
+            Some(CommandVersion { version: Some("0.1.0".into()), api: ApiRange { min: Some(0), max: Some(0) } })
         );
+        assert_eq!(
+            parse_command_version(br#"{"api_revision":37}"#),
+            Some(CommandVersion { version: None, api: ApiRange { min: Some(0), max: Some(37) } })
+        );
+        assert_eq!(parse_command_version(br#"{"platform":"darwin_arm64","api_revision":"37"}"#), None);
         assert_eq!(parse_command_version(br#"{"rex_version":"0.1\u001b[31m"}"#), None);
     }
 

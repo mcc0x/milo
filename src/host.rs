@@ -13,8 +13,11 @@ use crate::rex::{self, ApiRange, CommandReport, ServerReport, Viewers};
 pub(crate) const CHECKED_API: u64 = 31;
 
 const OLDER: &str = "The reported Rex API range ends below Milo’s checked revision. Update Rex on this host.";
+const NEWER: &str =
+    "This Rex is newer than the one Milo was checked with. Milo’s checked revision is inside the reported API range.";
 const MINIMUM_NEWER: &str = "The reported Rex API range starts above Milo’s checked revision.";
 const REX_UNSUPPORTED: &str = "Rex integration is not supported on Windows yet. The panes work without it.";
+const DORMANT: &str = "Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; any rex command starts it\n";
 const COMMAND_DIFFERS: &str =
     "The rex command and the Rex server are different versions. Restart or update Rex before saving a layout.";
 
@@ -22,6 +25,8 @@ pub(crate) struct Host {
     /// This computer's own short name. It stays on this computer and in pages it serves.
     pub name: String,
     pub rex: Option<Rex>,
+    /// Whether the Rex server here is dormant, and so was left unasked.
+    pub(crate) dormant: bool,
     pub(crate) command: CommandReport,
     /// Whether this editor was started to be opened from another computer.
     pub forwarded: bool,
@@ -65,7 +70,8 @@ impl Compatibility {
 
     fn note(self) -> &'static str {
         match self {
-            Self::Checked | Self::Newer => "Milo’s checked revision is inside the reported API range.",
+            Self::Checked => "Milo’s checked revision is inside the reported API range.",
+            Self::Newer => NEWER,
             Self::Older => OLDER,
             Self::MinimumNewer => MINIMUM_NEWER,
             Self::Unknown => "Cannot tell whether the reported API range includes Milo’s checked revision.",
@@ -74,9 +80,12 @@ impl Compatibility {
 }
 
 impl ApiRange {
+    /// A bound the server left out was read as 0, so a server that names only its newest
+    /// revision covers everything up to it, and one that names neither is at revision 0: a Rex
+    /// from before the fields existed, older than any Milo was checked with. Only a bound that
+    /// was sent and could not be read, or a range that ends before it starts, is unknown.
     fn compatibility(self) -> Compatibility {
         match (self.min, self.max) {
-            (_, Some(0)) => Compatibility::Unknown,
             (Some(min), Some(max)) if min > max => Compatibility::Unknown,
             (_, Some(max)) if max < CHECKED_API => Compatibility::Older,
             (Some(min), _) if min > CHECKED_API => Compatibility::MinimumNewer,
@@ -87,6 +96,8 @@ impl ApiRange {
     }
 }
 
+/// A bound is missing here only where the server sent something that is not a revision, which
+/// to the person reading is a revision it did not report.
 impl std::fmt::Display for ApiRange {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (self.min, self.max) {
@@ -108,19 +119,22 @@ impl Rex {
 }
 
 impl Host {
-    /// Asks this computer and the Rex server of this terminal. It starts no server.
+    /// Asks this computer and the Rex server of this terminal. It starts no server: one that
+    /// systemd would start at the first connection is reported as dormant and not asked.
     /// A caller that already checked where the apps are can reuse that answer.
     /// Windows asks nothing: the bare `rex` command is searched in the working directory there, and
     /// Milo's Rex integration is not ported to Windows yet.
     pub(crate) fn probe(forwarded: bool, viewers: impl FnOnce() -> Option<Viewers>) -> Option<Self> {
         if cfg!(windows) {
-            return Some(Self { name: computer_name(), rex: None, command: CommandReport::Unavailable, forwarded });
+            let command = CommandReport::Unavailable;
+            return Some(Self { name: computer_name(), rex: None, dormant: false, command, forwarded });
         }
         if cfg!(test) {
             return None;
         }
         let rex = rex::server_report().map(|server| Rex { server, viewers: viewers() });
-        Some(Self { name: computer_name(), rex, command: rex::command_version(), forwarded })
+        let dormant = rex.is_none() && rex::dormant();
+        Some(Self { name: computer_name(), rex, dormant, command: rex::command_version(), forwarded })
     }
 
     pub(crate) fn warning(&self) -> Option<&'static str> {
@@ -160,6 +174,8 @@ impl Host {
             writeln!(out, "Host: {}", self.name).unwrap();
             out.push_str(if cfg!(windows) {
                 "Managed Rex panes: not supported on Windows; standalone panes are available\n"
+            } else if self.dormant {
+                DORMANT
             } else {
                 "Rex server: none answered; the panes work without it\n"
             });
@@ -304,7 +320,7 @@ fn short_name(full: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, Rex, short_name};
+    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, OLDER, Rex, short_name};
     use crate::rex::{ApiRange, CommandReport, CommandVersion, ServerReport, Viewers};
 
     fn host(max: u64, viewers: Viewers) -> Host {
@@ -312,7 +328,8 @@ mod tests {
         let api = ApiRange { min: Some(0), max: Some(max) };
         let server = ServerReport { version, api, host_id: Some("d4744373-81e8-4cdb-a5be-9a5be80c2c4a".into()) };
         let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api });
-        Host { name: "studio".into(), rex: Some(Rex { server, viewers: Some(viewers) }), command, forwarded: false }
+        let rex = Some(Rex { server, viewers: Some(viewers) });
+        Host { name: "studio".into(), rex, dormant: false, command, forwarded: false }
     }
 
     #[test]
@@ -328,10 +345,52 @@ mod tests {
             (None, Some(31), Compatibility::Unknown),
             (None, Some(40), Compatibility::Unknown),
             (None, None, Compatibility::Unknown),
-            (Some(0), Some(0), Compatibility::Unknown),
+            (Some(0), Some(0), Compatibility::Older),
             (Some(32), Some(30), Compatibility::Unknown),
         ] {
             assert_eq!(ApiRange { min, max }.compatibility(), expected, "{min:?} to {max:?}");
+        }
+    }
+
+    /// What Doctor says of a server that answered `reply` to `rex whoami --json`.
+    fn doctor_for(reply: &str) -> String {
+        let server = crate::rex::parse_server(reply.as_bytes()).unwrap();
+        let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api: server.api });
+        let rex = Some(Rex { server, viewers: Some(Viewers::Nobody) });
+        let mut out = String::new();
+        Host { name: "studio".into(), rex, command, forwarded: false, dormant: false }.report(&mut out);
+        out
+    }
+
+    #[test]
+    fn a_rex_that_reports_no_minimum_is_read_as_starting_at_revision_0() {
+        // Rex 1.0 answers with its newest revision and no minimum.
+        let newer = doctor_for(r#"{"rex_version":"1.0.2-preview.1","api_revision":37}"#);
+        assert!(
+            newer.contains(&format!(
+                "Rex server: 1.0.2-preview.1, API 0–37; rex command: same reported version and API
+\
+                 Rex compatibility: checked with API {CHECKED_API}. This Rex is newer than the one Milo was checked \
+                 with. Milo’s checked revision is inside the reported API range.
+"
+            )),
+            "{newer}"
+        );
+        let checked = doctor_for(&format!(r#"{{"rex_version":"1.0.0","api_revision":{CHECKED_API}}}"#));
+        assert!(checked.contains(&format!("API 0–{CHECKED_API}; ")) && checked.contains(Compatibility::Checked.note()));
+        for said in [&newer, &checked] {
+            assert!(!said.contains("not reported") && !said.contains("Cannot tell"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_rex_from_before_the_revision_fields_is_older_and_an_unreadable_one_is_unknown() {
+        let before = doctor_for(r#"{"rex_version":"0.0.9"}"#);
+        assert!(before.contains("Rex server: 0.0.9, API 0; ") && before.contains(OLDER), "{before}");
+        for unreadable in [r#"{"api_revision":"37"}"#, r#"{"api_revision":37,"api_min_revision":null}"#] {
+            let said = doctor_for(unreadable);
+            assert!(said.contains(Compatibility::Unknown.note()) && said.contains("not reported"), "{said}");
+            assert!(!said.contains(OLDER), "{said}");
         }
     }
 
@@ -379,6 +438,18 @@ mod tests {
             without.clear();
             host.report(&mut without);
             assert!(without.ends_with("Rex command: not found on PATH\n"));
+            // A server that systemd holds back was not asked, and Doctor does not say it failed to answer.
+            host.dormant = true;
+            without.clear();
+            host.report(&mut without);
+            assert!(!without.contains("none answered"), "{without}");
+            assert!(
+                without.contains(
+                    "Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; \
+                     any rex command starts it\nRex command: "
+                ),
+                "{without}"
+            );
         }
     }
 

@@ -76,24 +76,24 @@ fn markdown_handoff_reuses_only_its_own_split() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let preview = |block: &str, actions: &str| {
-        keys(block, &[actions]);
-        let menu = wait(block, &|frame| frame.contains("Preview with tkmp"));
+    // Finds the row by its text, so a row added to the list cannot move the choice.
+    let choose = |block: &str, row: &str| {
+        let menu = wait(block, &|frame| frame.contains(row));
         let selected = menu.lines().position(|line| line.trim_start().starts_with('›')).unwrap();
-        let wanted = menu.lines().position(|line| line.contains("Preview with tkmp")).unwrap();
+        let wanted = menu.lines().position(|line| line.contains(row)).unwrap();
         for _ in selected..wanted {
             keys(block, &["down"]);
         }
+        wait(block, &|frame| frame.lines().any(|line| line.trim_start().starts_with('›') && line.contains(row)));
         keys(block, &["enter"]);
+    };
+    let preview = |block: &str, actions: &str| {
+        keys(block, &[actions]);
+        choose(block, "Preview with tkmp");
     };
     wait(&outline, &|frame| frame.contains(first));
     keys(&outline, &["a"]);
-    wait(&outline, &|frame| frame.contains("tkmp not installed"));
-    keys(&outline, &["end"]);
-    wait(&outline, &|frame| {
-        frame.lines().any(|line| line.trim_start().starts_with('›') && line.contains("tkmp not installed"))
-    });
-    keys(&outline, &["enter"]);
+    choose(&outline, "tkmp not installed");
     wait(&outline, &|frame| frame.contains("tkmp not installed"));
     keys(&outline, &["escape"]);
     wait(&outline, &|frame| frame.contains(first) && !frame.contains("tkmp not installed"));

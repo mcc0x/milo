@@ -45,11 +45,13 @@ const RECOVERED: &str = "Milo: Rex alert forwarding recovered after an interrupt
 
 /// Emulates a login command, a local identity or session query, or a subscription.
 /// `shown` marks the prefix not to replay on new subscriptions. A live stream
-/// exits when Rex is taken down or its disposable home disappears.
+/// exits when Rex is taken down or its disposable home disappears. Every
+/// request that would connect to a server is noted in `asked`.
 const REX: &str = r#"#!/bin/sh
 case "$1" in
     ready|do) exit 0 ;;
 esac
+printf '%s\n' "$*" >> "$HOME/asked"
 case " $* " in
     *" whoami "*)
         [ ! -f "$HOME/rex-down" ] || exit 1
@@ -88,6 +90,13 @@ while [ -d "$HOME" ] && [ ! -f "$HOME/rex-down" ]; do
         sleep 0.2
     fi
 done
+"#;
+/// Stands in for `systemctl is-active rex.socket rex.service`: notes that it
+/// was asked and prints the unit states the test wrote, a line each. It is
+/// run with nothing but the runtime folder in its environment.
+const SYSTEMCTL: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$XDG_RUNTIME_DIR/systemd-asked"
+while IFS= read -r state; do printf '%s\n' "$state"; done < "$XDG_RUNTIME_DIR/unit-states"
 "#;
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -313,6 +322,8 @@ struct Home {
     root: PathBuf,
     destination: Destination,
     _stand_in_socket: Option<UnixListener>,
+    /// Whether Rex's personal server is run by a stand-in for systemd's socket unit.
+    socket_unit: bool,
 }
 
 impl Home {
@@ -321,6 +332,32 @@ impl Home {
         let mut home = Self::new_unbound()?;
         home._stand_in_socket = Some(UnixListener::bind(home.rex_socket()).unwrap());
         Some(home)
+    }
+
+    /// A home whose Rex server systemd starts at the first connection: the
+    /// personal socket exists from the start, held here as systemd holds it,
+    /// and a stand-in `systemctl` says whether the service behind it runs.
+    fn with_socket_unit() -> Option<Self> {
+        let mut home = Self::new_unbound()?;
+        home.socket_unit = true;
+        fs::create_dir(home.root.join("rex")).unwrap();
+        home._stand_in_socket = Some(UnixListener::bind(home.rex_socket()).unwrap());
+        let systemctl = home.root.join("bin/systemctl");
+        fs::write(&systemctl, SYSTEMCTL).unwrap();
+        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o700)).unwrap();
+        Some(home)
+    }
+
+    /// What systemd says of `rex.socket` and `rex.service` from now on.
+    fn units(&self, socket: &str, service: &str) {
+        let next = self.root.join("unit-states.next");
+        fs::write(&next, format!("{socket}\n{service}\n")).unwrap();
+        fs::rename(next, self.root.join("unit-states")).unwrap();
+    }
+
+    fn lines(&self, file: &str) -> Vec<String> {
+        fs::read_to_string(self.root.join(file))
+            .map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_owned).collect())
     }
 
     /// Origin fixtures and the real server bind (and replace) their own socket.
@@ -350,7 +387,7 @@ impl Home {
             .arg("ready")
             .status()
             .is_ok_and(|status| status.success())));
-        let home = Self { root, destination: Destination::start(), _stand_in_socket: None };
+        let home = Self { root, destination: Destination::start(), _stand_in_socket: None, socket_unit: false };
         if cfg!(target_os = "macos") {
             let made = Command::new("/usr/bin/security")
                 .args(["create-keychain", "-p", "test"])
@@ -367,7 +404,8 @@ impl Home {
     }
 
     fn rex_socket(&self) -> PathBuf {
-        self.root.join("r.sock")
+        // The test's home is also its runtime folder, where a socket unit puts the personal socket.
+        self.root.join(if self.socket_unit { "rex/server.sock" } else { "r.sock" })
     }
 
     fn rex_endpoint(&self) -> String {
@@ -389,6 +427,9 @@ impl Home {
             .current_dir(&self.root)
             .env("MILO_RELAY_ORIGIN", "disabled")
             .stdin(Stdio::null());
+        if self.socket_unit {
+            milo.env("MILO_TEST_SYSTEMCTL", self.root.join("bin/systemctl"));
+        }
         milo
     }
 
@@ -502,10 +543,10 @@ impl Home {
         };
         // SAFETY: A flock is numbers; zeros cover the whole file from the start.
         let mut owner: libc::flock = unsafe { std::mem::zeroed() };
-        owner.l_type = libc::F_WRLCK as _;
+        owner.l_type = lock_kind(libc::F_WRLCK);
         // SAFETY: The descriptor is open and F_GETLK fills in this writable flock.
         assert_eq!(unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_GETLK, &raw mut owner) }, 0);
-        (owner.l_type != libc::F_UNLCK as _ && owner.l_pid > 1).then_some(owner.l_pid)
+        (owner.l_type != lock_kind(libc::F_UNLCK) && owner.l_pid > 1).then_some(owner.l_pid)
     }
 
     fn worker(&self) -> Option<libc::pid_t> {
@@ -778,6 +819,40 @@ fn mirroring_follows_rex_again_after_disconnect_with_notices_off_by_default() {
     home.run(&["alerts", "off"]);
     settle();
     assert_eq!(home.destination.texts(), ["Rex: <code>synthetic</code> is waiting for permission"; 2]);
+}
+
+/// On Linux a socket unit makes any connection start the Rex server, whatever
+/// `--autostart=false` says. Milo asks systemd first and connects only once
+/// the server runs, so that mirroring left on never starts or restarts Rex.
+#[test]
+fn a_rex_server_that_systemd_would_start_is_not_asked_until_it_runs() {
+    let Some(home) = Home::with_socket_unit() else { return };
+    home.units("active", "inactive");
+    home.save_telegram();
+    home.run(&["alerts", "on"]);
+    home.wait_for_health("Waiting for Rex");
+    // Several retries pass, and each asks systemd and nothing else.
+    assert!(soon(|| home.lines("systemd-asked").len() >= 3), "{:?}", home.lines("systemd-asked"));
+    assert!(home.lines("systemd-asked").iter().all(|asked| asked == "--user is-active rex.socket rex.service"));
+    assert_eq!(home.lines("asked"), [""; 0], "a dormant Rex server was asked, which starts it");
+    assert_eq!(home.starts(), 0);
+
+    // Something else started the server: now it is followed like any other.
+    home.units("active", "active");
+    home.wait_for_health("Listening");
+    home.blocked("a", "SYNTHETIC approve?");
+    assert!(home.received(1));
+    home.checkpoint();
+
+    // Stopped with the socket still held, as `systemctl --user stop rex.service` leaves it.
+    home.rex_fault("rex-down", true);
+    home.units("active", "inactive");
+    home.wait_for_health("Waiting for Rex");
+    let asked = home.lines("asked").len();
+    let checks = home.lines("systemd-asked").len();
+    assert!(soon(|| home.lines("systemd-asked").len() > checks));
+    assert_eq!(home.lines("asked").len(), asked, "{:?}", home.lines("asked"));
+    home.run(&["alerts", "off"]);
 }
 
 #[test]
@@ -1412,4 +1487,10 @@ fn pause_can_finish_during_a_test_and_forget_can_cancel_its_orphaned_transport()
     assert_eq!(home.lock_holder("alerts-discord-test.lock"), Some(transport));
     home.run(&["alerts", "forget", "discord"]);
     socket.assert_cancelled();
+}
+
+/// A POSIX lock constant as `l_type` holds it. The constants are int on
+/// Linux and short on macOS; `l_type` is short on both.
+fn lock_kind(constant: impl TryInto<libc::c_short>) -> libc::c_short {
+    constant.try_into().unwrap_or_else(|_| panic!("a lock kind fits in a short"))
 }

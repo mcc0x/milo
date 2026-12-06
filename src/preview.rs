@@ -144,7 +144,7 @@ fn check_text(entry: &native::WorkingEntry) -> Result<(), &'static str> {
     let metadata = file.metadata().map_err(|_| UNREADABLE)?;
     if !metadata.is_file()
         || metadata.nlink() != 1
-        || u64::try_from(entry.stat.st_dev).ok() != Some(metadata.dev())
+        || i128::from(entry.stat.st_dev) != i128::from(metadata.dev())
         || entry.stat.st_ino != metadata.ino()
     {
         return Err(CHANGED);
