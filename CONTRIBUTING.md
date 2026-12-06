@@ -185,6 +185,10 @@ A third hands `milo review --float` a patch from a process with no terminal,
 as an agent's shell would. It sees only the handed-over edits marked beside a
 person's uncommitted lines in the same file, a path outside the project
 refused, and a reason in place of the diff once the agent's line is rewritten.
+A fourth, on macOS, opens an image, an MP4 and a Markdown file as tabs of one
+floating reader. Its MP4 part needs FFmpeg and FFprobe 8.0 or later, in the
+folders `src/reader/video/decode.rs` lists. Without them that part is skipped
+with a printed reason, and the image and Markdown parts still run.
 
 ### Changing the output action
 
