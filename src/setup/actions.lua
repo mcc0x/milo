@@ -550,14 +550,18 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   -- Recheck the whole rail after confirmation, then recheck again before
   -- each close: another client can change panes while a Rex call is pending.
   local work_ctx = { session_id = ctx.session_id, block_id = source }
-  for _, role in ipairs(live.order) do
-    local current, session = tab(work_ctx)
+  local function unchanged_rail()
+    local current = tab(work_ctx)
     if not current or current.window_id ~= window_id or current.zoomed_block_id then raise(changed) end
     local rail = inspect_rail(tiled(current))
     if not rail or rail.work ~= live.work or rail.side ~= live.side then raise(changed) end
     for _, name in ipairs(roles) do
       if rail.present[name] ~= live.present[name] then raise(changed) end
     end
+    return rail
+  end
+  for _, role in ipairs(live.order) do
+    local rail = unchanged_rail()
     local verdict, processes = rail_processes(ctx, rail)
     if verdict ~= "restored" then raise(changed) end
     for name, info in pairs(processes) do
@@ -566,7 +570,10 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
         or info.cwd ~= before.cwd or info.user ~= before.user then raise(changed) end
     end
     require_quiet(rail, processes)
-    if type(session.revision) ~= "number" or view(ctx).revision ~= session.revision then raise(changed) end
+    -- Those checks took time, so look at the panes once more. The session's
+    -- revision cannot stand in for this: it also rises when a client only
+    -- moves the focus or claims a pane, as a Rex app may after the last close.
+    unchanged_rail()
     local done, err = close_block(ctx, live.present[role])
     if not done then raise(err or "Rex could not close a restored shell.") end
     live.present[role] = nil

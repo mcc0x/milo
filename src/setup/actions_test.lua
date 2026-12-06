@@ -35,7 +35,7 @@ local relabeled = {}
 local named, title_reply, rename_reply, rename_error = {}, { ok = true, stdout = "" }, { revision = 2 }, nil
 local running = { child = { path = "/test/bin/milo", pid = 80 } }
 local processes = { [outline.block_id] = running, [history.block_id] = running, [usage.block_id] = running }
-local pick_answer, on_close, ps_reply
+local pick_answer, on_close, on_ps, ps_reply
 local args_reply, uid_reply = {}, { ok = true, stdout = "501\n" }
 local link_reply, file_reply = { ok = false, stdout = "" }, { ok = true, stdout = "" }
 local input_answer, options_reply, task_reply
@@ -47,6 +47,7 @@ rex = {
     if argv[1] == "/bin/ps" then
       if argv[3] == "uid=" then return uid_reply end
       if argv[4] == "args=" then return args_reply[argv[6]] or { ok = false, stdout = "" } end
+      if on_ps then on_ps() end
       return ps_reply
     end
     if argv[1] == "/usr/bin/readlink" then return link_reply end
@@ -91,7 +92,12 @@ rex = {
     input = function(args) return assert(input_answer, "unexpected question")(args) end,
   },
   session = {
-    view = function() return session end,
+    -- A view is a reading: its revision is the one the session had when it was taken.
+    view = function()
+      local reading = {}
+      for key, value in pairs(session) do reading[key] = value end
+      return reading
+    end,
     new_split = function(args)
       splits[#splits + 1] = args
       return { block_ids = { "block:trial-history", "block:trial-outline" } }
@@ -863,12 +869,31 @@ local function remove(node, id)
   if not after then return before end
   return tree(split.direction, split.ratio, before, after)
 end
+local app_answers
 on_close = function(id)
   tiled.layout = remove(tiled.layout, id)
   for i, block in ipairs(tiled.blocks) do
     if block.block_id == id then table.remove(tiled.blocks, i); break end
   end
-  session.revision = session.revision + 1
+  session.revision, app_answers = session.revision + 1, true
+end
+
+-- A pane that changes while a shell is being checked stops the rebuild before anything is closed.
+local confirmed
+pick_answer = function() confirmed = true; return "rebuild" end
+on_ps = function()
+  if confirmed then outline.label, session.revision = "user shell", session.revision + 1 end
+end
+aborted("a restored shell changed")
+outline.label, confirmed = "milo:outline", false
+
+-- A Rex app answers each close a moment later, while the next shell is being
+-- checked: it moves the focus, and the session's revision rises with no pane
+-- changed. One confirmation must still rebuild the whole sidebar.
+on_ps = function()
+  if app_answers then
+    app_answers, session.revision, window.focused_block_id = false, session.revision + 1, editor.block_id
+  end
 end
 
 -- Confirmation replaces only those three shells and rebuilds against the
@@ -883,6 +908,7 @@ assert(#closed == close_count + 3 and #splits == add_count + 1)
 assert(closed[close_count + 1] == usage.block_id and closed[close_count + 2] == history.block_id
   and closed[close_count + 3] == outline.block_id)
 assert(#tiled.blocks == 2 and tiled.blocks[1] == shell and tiled.blocks[2] == editor)
+on_ps, window.focused_block_id = nil, shell.block_id
 made = splits[#splits]
 assert(made.anchor_id == work.split.split_id and made.side == "after")
 near(1 - made.ratio, .32)
