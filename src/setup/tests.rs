@@ -61,7 +61,8 @@ fn isolated_settings_with_claude(name: &str, profile: Option<&str>) -> Option<Pa
         .env_remove("REX_SESSION")
         .env_remove("REX_BLOCK")
         .env("XDG_CONFIG_HOME", &f.root)
-        .env("PATH", &f.root)
+        // A test's stand-in for `rex` goes in `bin`, since Milo runs none from its own folder.
+        .env("PATH", f.root.join("bin"))
         .current_dir(&f.root);
     if let Some(dir) = profile {
         command.env("CLAUDE_CONFIG_DIR", dir);
@@ -521,7 +522,8 @@ fn leaving_only_undoes_the_trial_after_an_exit_choice_and_stays_on_undo_failure(
     else {
         return;
     };
-    let rex = root.join("rex");
+    let rex = root.join("bin/rex");
+    fs::create_dir(root.join("bin")).unwrap();
     fs::write(
         &rex,
         concat!(

@@ -1057,7 +1057,9 @@ mod tests {
         const CHILD: &str = "MILO_TEST_WEB_TRIAL_CLOSE";
         if std::env::var_os(CHILD).is_none() {
             let folder = Fixture::folder();
-            let rex = folder.root.join("rex");
+            // Beside the folder Milo is run in, never in it: Milo runs no `rex` from there.
+            let rex = folder.root.join("bin/rex");
+            fs::create_dir(folder.root.join("bin")).unwrap();
             fs::write(
                 &rex,
                 concat!(
@@ -1078,7 +1080,7 @@ mod tests {
                 .env("HOME", &folder.root)
                 .env("XDG_CONFIG_HOME", folder.root.join("config"))
                 .env("XDG_STATE_HOME", folder.root.join("state"))
-                .env("PATH", &folder.root)
+                .env("PATH", folder.root.join("bin"))
                 .env("REX_CONFIG", folder.root.join("init.lua"))
                 .env("TERM", "xterm-rex")
                 .env_remove("TERM_PROGRAM")
@@ -1131,9 +1133,9 @@ mod tests {
         const CHILD: &str = "MILO_TEST_WEB_SLOW_ACTION";
         if std::env::var_os(CHILD).is_none() {
             let folder = Fixture::folder();
-            let rex = folder.root.join("rex");
+            let rex = folder.root.join("bin/rex");
             folder.write(
-                "rex",
+                "bin/rex",
                 concat!(
                     "#!/bin/sh\n/bin/cat >/dev/null\n",
                     "for arg do case \"$arg\" in\n",
@@ -1158,7 +1160,7 @@ mod tests {
                 .env("HOME", &folder.root)
                 .env("XDG_CONFIG_HOME", folder.root.join("config"))
                 .env("XDG_STATE_HOME", folder.root.join("state"))
-                .env("PATH", &folder.root)
+                .env("PATH", folder.root.join("bin"))
                 .env("REX_CONFIG", folder.root.join("init.lua"))
                 .env("TERM", "xterm-rex")
                 .env_remove("TERM_PROGRAM")

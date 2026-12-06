@@ -6,7 +6,10 @@
 //! above all when the editor of another host is open on this computer.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
+use crate::native::trusted::safe_path_text;
+use crate::rex::program::{Search, Source};
 use crate::rex::{self, ApiRange, CommandReport, ServerReport, Viewers};
 
 /// The revision of Rex's control API that Milo's Lua files and calls were checked against.
@@ -14,6 +17,11 @@ pub(crate) const CHECKED_API: u64 = 19;
 
 const OLDER: &str = "The reported Rex API range ends below Milo’s checked revision. Update Rex on this host.";
 const MINIMUM_NEWER: &str = "The reported Rex API range starts above Milo’s checked revision.";
+const NOT_FOUND: &str = if cfg!(target_os = "macos") {
+    "not found on PATH, in REX_BIN_DIR or in /Applications/Rex.app"
+} else {
+    "not found on PATH or in REX_BIN_DIR"
+};
 const REX_UNSUPPORTED: &str = "Rex integration is not supported on Windows yet. The panes work without it.";
 const COMMAND_DIFFERS: &str =
     "The rex command and the Rex server are different versions. Restart or update Rex before saving a layout.";
@@ -23,6 +31,8 @@ pub(crate) struct Host {
     pub name: String,
     pub rex: Option<Rex>,
     pub(crate) command: CommandReport,
+    /// Where the `rex` command was looked for, and which one Milo runs.
+    pub(crate) program: Search,
     /// Whether this editor was started to be opened from another computer.
     pub forwarded: bool,
 }
@@ -114,13 +124,15 @@ impl Host {
     /// Milo's Rex integration is not ported to Windows yet.
     pub(crate) fn probe(forwarded: bool, viewers: impl FnOnce() -> Option<Viewers>) -> Option<Self> {
         if cfg!(windows) {
-            return Some(Self { name: computer_name(), rex: None, command: CommandReport::Unavailable, forwarded });
+            let (command, program) = (CommandReport::Unavailable, Search::default());
+            return Some(Self { name: computer_name(), rex: None, command, program, forwarded });
         }
         if cfg!(test) {
             return None;
         }
         let rex = rex::server_report().map(|server| Rex { server, viewers: viewers() });
-        Some(Self { name: computer_name(), rex, command: rex::command_version(), forwarded })
+        let (command, program) = (rex::command_version(), rex::program::search());
+        Some(Self { name: computer_name(), rex, command, program, forwarded })
     }
 
     pub(crate) fn warning(&self) -> Option<&'static str> {
@@ -135,7 +147,16 @@ impl Host {
 
     fn report_command(&self, out: &mut String) {
         match &self.command {
-            CommandReport::Missing => out.push_str("not found on PATH"),
+            CommandReport::Missing => match &self.program.shells {
+                Some(shells) => write!(
+                    out,
+                    "not found. {} is on PATH, but Milo runs no rex from the current project or folder, \
+                     or from a PATH entry that is not written in full",
+                    shown(shells)
+                )
+                .unwrap(),
+                None => out.push_str(NOT_FOUND),
+            },
             CommandReport::Unavailable => out.push_str("version and API unavailable"),
             CommandReport::Reported(command) => {
                 let version = command.version.as_deref().unwrap_or("version not reported");
@@ -154,6 +175,22 @@ impl Host {
         }
     }
 
+    /// Names the `rex` Milo runs, when it is not the one a shell would run from `PATH`.
+    fn report_program(&self, out: &mut String) {
+        let Some(found) = self.program.found.as_ref().filter(|_| !self.program.found_the_shells()) else { return };
+        let place = match found.source {
+            Source::BinDir => "named by REX_BIN_DIR",
+            Source::Path => "on PATH",
+            Source::Server => "the Rex server that started Milo",
+            Source::App => "inside Rex for Mac",
+        };
+        write!(out, "Rex command used: {} ({place}; ", shown(&found.path)).unwrap();
+        match &self.program.shells {
+            Some(shells) => writeln!(out, "a shell would run {} from PATH)", shown(shells)).unwrap(),
+            None => out.push_str("no rex is on PATH)\n"),
+        }
+    }
+
     /// The lines `milo doctor` prints about the host.
     pub(crate) fn report(&self, out: &mut String) {
         let Some(rex) = &self.rex else {
@@ -167,6 +204,7 @@ impl Host {
                 out.push_str("Rex command: ");
                 self.report_command(out);
                 out.push('\n');
+                self.report_program(out);
             }
             return;
         };
@@ -179,6 +217,7 @@ impl Host {
         write!(out, "Rex server: {version}, {}; rex command: ", rex.server.api).unwrap();
         self.report_command(out);
         out.push('\n');
+        self.report_program(out);
         let compatibility = rex.server.api.compatibility();
         writeln!(out, "Rex compatibility: checked with API {CHECKED_API}. {}", compatibility.note()).unwrap();
         if let Some(warning) = self.build_warning() {
@@ -260,6 +299,11 @@ impl Host {
     }
 }
 
+/// A path as Doctor prints it. One with a control character in it is not shown.
+fn shown(path: &Path) -> std::borrow::Cow<'_, str> {
+    if safe_path_text(path) { path.to_string_lossy() } else { "a path that cannot be shown".into() }
+}
+
 fn json_string(value: Option<&str>) -> String {
     value.map_or_else(|| "null".into(), rex::json)
 }
@@ -304,7 +348,8 @@ fn short_name(full: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, Rex, short_name};
+    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, NOT_FOUND, Rex, short_name};
+    use crate::rex::program::{Found, Search, Source};
     use crate::rex::{ApiRange, CommandReport, CommandVersion, ServerReport, Viewers};
 
     fn host(max: u64, viewers: Viewers) -> Host {
@@ -312,7 +357,8 @@ mod tests {
         let api = ApiRange { min: Some(0), max: Some(max) };
         let server = ServerReport { version, api, host_id: Some("d4744373-81e8-4cdb-a5be-9a5be80c2c4a".into()) };
         let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api });
-        Host { name: "studio".into(), rex: Some(Rex { server, viewers: Some(viewers) }), command, forwarded: false }
+        let rex = Some(Rex { server, viewers: Some(viewers) });
+        Host { name: "studio".into(), rex, command, program: Search::default(), forwarded: false }
     }
 
     #[test]
@@ -378,8 +424,60 @@ mod tests {
             host.command = CommandReport::Missing;
             without.clear();
             host.report(&mut without);
-            assert!(without.ends_with("Rex command: not found on PATH\n"));
+            assert!(without.ends_with(&format!("Rex command: {NOT_FOUND}\n")), "{without}");
+            assert!(NOT_FOUND.starts_with("not found on PATH"), "the editor's Health page says the same");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_names_the_rex_it_runs_when_a_shell_would_not_find_the_same_one() {
+        let app = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
+        let found = |path: &str, source| Some(Found { path: path.into(), source });
+        let said = |program: Search, answered: bool| {
+            let mut host = host(CHECKED_API, Viewers::Here);
+            host.program = program;
+            if !answered {
+                host.rex = None;
+            }
+            let mut out = String::new();
+            host.report(&mut out);
+            out
+        };
+        // Rex for Mac from a login shell: the server answers through the command inside the app.
+        let outside_rex = said(Search { found: found(app, Source::App), shells: None }, true);
+        assert!(
+            outside_rex.contains(&format!(
+                "; rex command: same reported version and API\n\
+                 Rex command used: {app} (inside Rex for Mac; no rex is on PATH)\nRex compatibility: "
+            )),
+            "{outside_rex}"
+        );
+        let stopped = said(Search { found: found(app, Source::App), shells: None }, false);
+        assert!(stopped.contains(&format!("Rex command: 0.1.0, API 0–{CHECKED_API}\nRex command used: {app} (")));
+        // A Rex terminal whose shell put another copy first on the search path.
+        let other =
+            Search { found: found("/opt/rex/bin/rex", Source::BinDir), shells: Some("/usr/local/bin/rex".into()) };
+        assert!(
+            said(other, true).contains(
+                "Rex command used: /opt/rex/bin/rex (named by REX_BIN_DIR; a shell would run /usr/local/bin/rex from PATH)\n"
+            )
+        );
+        // The ordinary case says nothing more.
+        let shells = std::env::current_exe().unwrap();
+        let usual = Search { found: Some(Found { path: shells.clone(), source: Source::Path }), shells: Some(shells) };
+        assert!(!said(usual, true).contains("Rex command used"));
+        // A rex that is only in the project is named, never run and never shown with its controls.
+        let mut host = host(CHECKED_API, Viewers::Here);
+        (host.rex, host.command) = (None, CommandReport::Missing);
+        host.program = Search { found: None, shells: Some("/work/project/bin/rex".into()) };
+        let mut refused = String::new();
+        host.report(&mut refused);
+        assert!(refused.contains("Rex command: not found. /work/project/bin/rex is on PATH, but Milo runs no rex"));
+        host.program.shells = Some("/work/\u{1b}[31m/rex".into());
+        refused.clear();
+        host.report(&mut refused);
+        assert!(refused.contains("not found. a path that cannot be shown is on PATH") && !refused.contains('\u{1b}'));
     }
 
     #[cfg(windows)]

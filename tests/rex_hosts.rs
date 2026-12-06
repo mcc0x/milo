@@ -438,6 +438,30 @@ fn doctor_names_each_host_and_its_rex() {
         assert!(report.contains("Rex compatibility: checked with API "), "{report}");
         assert!(report.contains("Rex apps: none connected"), "{report}");
     }
+    // From a shell that is not a Rex terminal, with no `rex` on its search path, Doctor still
+    // reaches the server through the command Rex for Mac keeps inside the app. The app is a
+    // folder of this host's, never the one in /Applications. A Milo built from another branch
+    // may not look there at all.
+    if cfg!(target_os = "macos") && std::env::var_os("MILO_TEST_BINARY").is_none() {
+        let app = lab.a.root.join("Applications/Rex.app");
+        let in_app = app.join("Contents/Helpers/Rex Server.rex/Contents/MacOS/rex");
+        fs::create_dir_all(in_app.parent().unwrap()).unwrap();
+        fs::copy(lab.a.root.join("bin/rex"), &in_app).unwrap();
+        let in_app = in_app.canonicalize().unwrap();
+        let mut login_shell = lab.a.command(&lab.a.milo);
+        login_shell.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").env("MILO_REX_APP", lab.a.root.join("no-app"));
+        login_shell.arg("doctor");
+        let nowhere = String::from_utf8(login_shell.output().unwrap().stdout).unwrap();
+        assert!(
+            nowhere.contains("Rex server: none answered") && nowhere.contains("Rex command: not found"),
+            "{nowhere}"
+        );
+        let found = String::from_utf8(login_shell.env("MILO_REX_APP", &app).output().unwrap().stdout).unwrap();
+        let server = describe_rex(&lab.a.rex(&["whoami", "--json"]));
+        assert!(found.contains(&line_a) && found.contains(&format!("Rex server: {server}; rex command: ")), "{found}");
+        let used = format!("Rex command used: {} (inside Rex for Mac; no rex is on PATH)", in_app.display());
+        assert!(found.contains(&used) && found.contains("Rex apps: none connected"), "{found}");
+    }
     // A host whose server is gone says so and still reports the rest.
     assert!(lab.b.stop(), "host B's server did not stop");
     let stopped = report(&lab.b);

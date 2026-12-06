@@ -10,8 +10,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::server::{parse_created, rex_from};
-use super::{finished, probe_output, program};
+use super::server::{self, parse_created};
+use super::{finished, probe_output};
 use crate::interrupt;
 use crate::json::Value;
 
@@ -23,13 +23,14 @@ const SETTLE: Duration = Duration::from_millis(1200);
 const CARRY_FOR: &str = "10m";
 const CARRY_WAIT: Duration = Duration::from_secs(11 * 60);
 
-fn rex(host: Option<&OsStr>) -> Command {
-    rex_from(&program(), host, "10s")
+/// `None` when there is no `rex` to run.
+fn rex(host: Option<&OsStr>) -> Option<Command> {
+    server::rex(host, "10s").ok()
 }
 
 /// Whether the Rex server of this terminal, or the one a host names, answers.
 pub(crate) fn reachable(host: Option<&OsStr>) -> bool {
-    probe_output(rex(host).args(["whoami", "--json"]), WAIT).is_some()
+    rex(host).is_some_and(|mut rex| probe_output(rex.args(["whoami", "--json"]), WAIT).is_some())
 }
 
 /// A session Rex made and the one terminal in it.
@@ -46,7 +47,7 @@ pub(crate) struct Started {
 pub(crate) fn start(label: &str, dir: &Path, program: &Path, args: &[OsString]) -> Option<Started> {
     // Rex would read a label that begins with a dash as an option.
     let label = label.trim_start_matches('-');
-    let mut command = rex(None);
+    let mut command = rex(None)?;
     command.arg("new").arg(if label.is_empty() { "task" } else { label });
     command.arg("-c").arg(dir).args(["--interactive", "--json", "--"]).arg(program).args(args);
     let (session, block) = parse_created(&probe_output(&mut command, WAIT)?)?;
@@ -59,7 +60,8 @@ impl Started {
     pub(crate) fn exited_at_once(&self) -> Option<i64> {
         let until = Instant::now() + SETTLE;
         loop {
-            let mut command = rex(None);
+            // As when the terminal is gone, a session that can no longer be asked is not running.
+            let Some(mut command) = rex(None) else { return Some(1) };
             command.args(["block", "call", "-s", &self.session, "-b", &self.block, "process"]);
             // A terminal that is gone ended with its program. Rex keeps one that failed at once.
             let exit = probe_output(&mut command, WAIT).map_or(Some(1), |reply| last_exit(&reply));
@@ -88,16 +90,16 @@ pub(crate) struct Carried {
 /// for it to end, reads its terminal and ends the session. The host finds
 /// `milo` on its own search path. `None` when the host could not be asked.
 pub(crate) fn carry(host: &OsStr, args: &[OsString]) -> Option<Carried> {
-    let mut command = rex(Some(host));
+    let mut command = rex(Some(host))?;
     command.args(["new", "milo-task", "--keep-open", "--json", "--", "milo"]).args(args);
     let (session, block) = parse_created(&probe_output(&mut command, WAIT)?)?;
-    let mut wait = rex(Some(host));
+    let mut wait = rex(Some(host))?;
     wait.args(["wait", "--for", CARRY_FOR, "-s", &session, &block]);
     let succeeded = finished(wait.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), CARRY_WAIT);
-    let mut capture = rex(Some(host));
+    let mut capture = rex(Some(host))?;
     capture.args(["capture", "--trim", "--unwrap", "-s", &session, "-b", &block]);
     let screen = probe_output(&mut capture, WAIT).and_then(|screen| String::from_utf8(screen).ok());
-    let _ = probe_output(rex(Some(host)).args(["kill", &session]), WAIT);
+    let _ = rex(Some(host)).and_then(|mut kill| probe_output(kill.args(["kill", &session]), WAIT));
     Some(Carried { succeeded, screen: screen? })
 }
 

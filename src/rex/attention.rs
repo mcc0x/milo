@@ -5,13 +5,12 @@
 //! never turn on a Rex setting. Block and session IDs are used whole.
 
 use crate::sys::{AsRawFd as _, RawFd};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, Read as _};
-use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{ASKS_REX, exact_id, finished, probe_output};
+use super::{ASKS_REX, exact_id, finished, probe_output, program};
 use crate::json::Value;
 
 const TERMINAL: &str = "com.superlogical.terminal";
@@ -20,30 +19,16 @@ const LINE_LIMIT: usize = 1 << 16;
 /// All of a jump's calls together. Each is also limited by Rex's own `--timeout`.
 const JUMP_WAIT: Duration = Duration::from_secs(4);
 
-/// The `rex` to run from the menu app, which starts Milo with a short system
-/// path. Rex puts `rex` on the path of its own terminals only, so on a Mac the
-/// command Rex installs for its server is used when the path has none.
-fn program() -> OsString {
-    let on_path =
-        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("rex").is_file()));
-    let installed = || {
-        let home = crate::paths::home().filter(|home| home.is_absolute() && cfg!(target_os = "macos"))?;
-        let rex: PathBuf = home
-            .join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current")
-            .join("Rex Server.app/Contents/MacOS/rex");
-        rex.is_file().then_some(rex.into_os_string())
-    };
-    if on_path { "rex".into() } else { installed().unwrap_or_else(|| "rex".into()) }
-}
-
-/// A `rex` that never starts a server and belongs to no session, pane or app.
-fn rex(wait: &str) -> Command {
-    let mut command = Command::new(program());
+/// A `rex` that never starts a server and belongs to no session, pane or app. The menu app
+/// starts Milo with a short system path that has no `rex`, so on a Mac this is the one
+/// `program` finds inside Rex for Mac. `NotFound` when there is none.
+fn rex(wait: &str) -> io::Result<Command> {
+    let mut command = program::command()?;
     command.args(["--autostart=false", "--timeout", wait]);
     for key in ["REX_SESSION", "REX_BLOCK", "REX_CLIENT"] {
         command.env_remove(key);
     }
-    command
+    Ok(command)
 }
 
 /// A local Rex script that reports each terminal whose program status asks for
@@ -61,7 +46,7 @@ impl AttentionWatch {
         if !ASKS_REX {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        let mut child = Command::new(program())
+        let mut child = program::command()?
             .args(["--autostart=false", "do", "--all", "--fail-fast", "-e", include_str!("../rex_attention.lua")])
             .env_remove("REX_SESSION")
             .env_remove("REX_BLOCK")
@@ -221,7 +206,8 @@ pub(crate) fn jump(host: &str, block: &str) -> Jump {
         return Jump::Unavailable(NO_REX);
     }
     let deadline = Instant::now() + JUMP_WAIT;
-    let ask = |args: &[&str]| probe_output(rex("1s").args(args), deadline.checked_duration_since(Instant::now())?);
+    let ask =
+        |args: &[&str]| probe_output(rex("1s").ok()?.args(args), deadline.checked_duration_since(Instant::now())?);
     // SAFETY: Getting the current effective user ID touches no memory.
     #[cfg(unix)]
     let uid = u64::from(unsafe { libc::geteuid() });
@@ -249,7 +235,7 @@ pub(crate) fn jump(host: &str, block: &str) -> Jump {
     };
     let Some(left) = deadline.checked_duration_since(Instant::now()) else { return Jump::Focused(NOT_SWITCHED) };
     let (session, window) = (format!("session_id={session}"), format!("window_id={window}"));
-    let mut select = rex("2s");
+    let Ok(mut select) = rex("2s") else { return Jump::Focused(NOT_SWITCHED) };
     select.args(["-C", client, "do", "session.select", &session, &window]);
     select.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if finished(&mut select, left) { Jump::Shown(*pid) } else { Jump::Focused(NOT_SWITCHED) }
