@@ -135,7 +135,6 @@ pub(super) fn dormant(endpoint: Option<&str>) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::{Manager, Surroundings, ask, dormant_states};
     use crate::fixture::Fixture;
@@ -186,16 +185,15 @@ mod tests {
 
     /// A stand-in for `systemctl` that notes how it was run and prints `states`.
     fn stand_in(fixture: &Fixture, states: &str, status: u8) -> std::path::PathBuf {
-        let path = fixture.root.join("systemctl");
         let log = fixture.root.join("asked");
         let script = format!(
-            "#!/bin/sh\n{{ echo \"$*\"; echo \"runtime=${{XDG_RUNTIME_DIR-}} pager=${{SYSTEMD_PAGER-}}\"; }} >> '{}'\n\
-             printf '{states}'\nexit {status}\n",
+            "{{ echo \"$*\"; echo \"runtime=${{XDG_RUNTIME_DIR-}} pager=${{SYSTEMD_PAGER-}}\"; }} >> '{}'\n\
+             printf '{states}'\nexit {status}",
             log.display()
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        path
+        // Waits until the new file can be run: `ask` reads a stand-in that cannot start as no answer.
+        crate::format::tests::stand_in(&fixture.root, "systemctl", &script);
+        fixture.root.join("systemctl")
     }
 
     #[test]
