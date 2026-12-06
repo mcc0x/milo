@@ -57,9 +57,14 @@ fn whole_file_write_lock() -> libc::flock {
     // SAFETY: A flock is plain numbers, for which all zeros is a valid
     // value: from the start of the file, with no length, meaning to its end.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    // POSIX lock constants are int on Linux, short on macOS; l_type is short on both.
-    lock.l_type = libc::F_WRLCK as _;
+    lock.l_type = lock_kind(libc::F_WRLCK);
     lock
+}
+
+/// A POSIX lock constant as `l_type` holds it. The constants are int on
+/// Linux and short on macOS; `l_type` is short on both.
+fn lock_kind(constant: impl TryInto<libc::c_short>) -> libc::c_short {
+    constant.try_into().unwrap_or_else(|_| panic!("a lock kind fits in a short"))
 }
 
 /// Takes the lock for this process. False if another process holds it.
@@ -89,7 +94,7 @@ fn holder(file: &File) -> io::Result<Option<libc::pid_t>> {
         return Err(io::Error::last_os_error());
     }
     // The answer keeps the kind "unlocked" when nothing stands in the way.
-    Ok((lock.l_type != libc::F_UNLCK as _ && lock.l_pid > 1).then_some(lock.l_pid))
+    Ok((lock.l_type != lock_kind(libc::F_UNLCK) && lock.l_pid > 1).then_some(lock.l_pid))
 }
 
 fn existing(dir: &Path, name: &CStr) -> io::Result<Option<File>> {
