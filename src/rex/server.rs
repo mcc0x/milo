@@ -331,6 +331,14 @@ pub(super) fn parse_created(output: &[u8]) -> Option<(String, String)> {
     Some((session.into_owned(), block.into_owned()))
 }
 
+/// The option that makes `rex forward open` print the forward's address and open nothing.
+/// Rex 1.0 documents it as `--url-only`. A `rex` whose help does not list that, or whose help
+/// could not be read, is given the earlier name, `--no-open`, which Rex 1.0 still accepts.
+fn print_only(help: &[u8]) -> &'static str {
+    let listed = help.split(|byte| byte.is_ascii_whitespace()).any(|word| word == b"--url-only");
+    if listed { "--url-only" } else { "--no-open" }
+}
+
 impl RemoteEditor {
     /// Starts `milo web` on the host in a session of its own, told which
     /// address on this computer its page will be opened at. `project` is a
@@ -365,8 +373,9 @@ impl RemoteEditor {
     /// connection to the editor's port on the host's loopback address. The
     /// forward lives in the editor's session, so ending that session ends it.
     pub(crate) fn forward(&self, local_port: u16, host_port: u16) -> io::Result<Child> {
+        let help = probe_output(rex(None, "3s").args(["forward", "open", "--help"]), PROBE_WAIT).unwrap_or_default();
         self.rex("10s")
-            .args(["forward", "open", "--no-open", "--bind", "127.0.0.1", "-s", &self.session, "-p"])
+            .args(["forward", "open", print_only(&help), "--bind", "127.0.0.1", "-s", &self.session, "-p"])
             .arg(local_port.to_string())
             .arg(format!("127.0.0.1:{host_port}"))
             .stdin(Stdio::null())
@@ -397,7 +406,7 @@ impl RemoteEditor {
 mod tests {
     use super::{
         ApiRange, CommandVersion, NATIVE_REMOTE, NATIVE_UNKNOWN, Server, Viewers, native_clients, native_identity,
-        parse_command_version, parse_created, parse_server, parse_viewers,
+        parse_command_version, parse_created, parse_server, parse_viewers, print_only,
     };
     #[cfg(unix)]
     use std::fs;
@@ -613,6 +622,17 @@ mod tests {
             assert_eq!(clients(&[&local, &bad]), None, "{bad}");
         }
         assert_eq!(native_clients(br#"{"clients":{}}"#, SESSION, 501), None);
+    }
+
+    #[test]
+    fn a_forward_is_asked_to_print_only_by_the_option_this_rex_lists() {
+        let rex_1_0 =
+            b"Options:\n  -p, --port PORT  listen on PORT\n      --url-only   print the URL without opening it\n";
+        assert_eq!(print_only(rex_1_0), "--url-only");
+        let earlier = b"Options:\n      --no-open    print the URL without opening it\n  -p, --port PORT\n";
+        assert_eq!(print_only(earlier), "--no-open");
+        assert_eq!(print_only(b"With --url-only-later, something else."), "--no-open");
+        assert_eq!(print_only(b""), "--no-open", "a rex whose help cannot be read keeps the earlier option");
     }
 
     #[test]

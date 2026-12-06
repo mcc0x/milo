@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use crate::rex::{self, ApiRange, CommandReport, ServerReport, Viewers};
 
 /// The revision of Rex's control API that Milo's Lua files and calls were checked against.
-pub(crate) const CHECKED_API: u64 = 19;
+pub(crate) const CHECKED_API: u64 = 31;
 
 const OLDER: &str = "The reported Rex API range ends below Milo’s checked revision. Update Rex on this host.";
 const MINIMUM_NEWER: &str = "The reported Rex API range starts above Milo’s checked revision.";
@@ -318,18 +318,18 @@ mod tests {
     #[test]
     fn compatibility_uses_only_reported_api_bounds() {
         for (min, max, expected) in [
-            (Some(0), Some(19), Compatibility::Checked),
-            (Some(19), Some(23), Compatibility::Newer),
-            (Some(20), Some(30), Compatibility::MinimumNewer),
-            (Some(20), None, Compatibility::MinimumNewer),
-            (None, Some(18), Compatibility::Older),
-            (Some(0), Some(18), Compatibility::Older),
+            (Some(0), Some(31), Compatibility::Checked),
+            (Some(31), Some(37), Compatibility::Newer),
+            (Some(32), Some(40), Compatibility::MinimumNewer),
+            (Some(32), None, Compatibility::MinimumNewer),
+            (None, Some(30), Compatibility::Older),
+            (Some(0), Some(30), Compatibility::Older),
             (Some(0), None, Compatibility::Unknown),
-            (None, Some(19), Compatibility::Unknown),
-            (None, Some(30), Compatibility::Unknown),
+            (None, Some(31), Compatibility::Unknown),
+            (None, Some(40), Compatibility::Unknown),
             (None, None, Compatibility::Unknown),
             (Some(0), Some(0), Compatibility::Unknown),
-            (Some(20), Some(18), Compatibility::Unknown),
+            (Some(32), Some(30), Compatibility::Unknown),
         ] {
             assert_eq!(ApiRange { min, max }.compatibility(), expected, "{min:?} to {max:?}");
         }
@@ -350,7 +350,7 @@ mod tests {
             )
         );
         let CommandReport::Reported(command) = &mut host.command else { panic!() };
-        command.api.max = Some(30);
+        command.api.max = Some(CHECKED_API + 9);
         assert_eq!(host.warning(), None, "a different maximum alone does not imply a different build");
         let CommandReport::Reported(command) = &mut host.command else { panic!() };
         command.api.max = Some(CHECKED_API);
@@ -358,9 +358,9 @@ mod tests {
         assert_eq!(host.warning(), Some(COMMAND_DIFFERS));
         out.clear();
         host.report(&mut out);
-        assert!(out.contains("rex command: 0.1.1, API 0–19"), "{out}");
+        assert!(out.contains(&format!("rex command: 0.1.1, API 0–{CHECKED_API}")), "{out}");
         assert!(out.contains(&format!("Rex builds: {COMMAND_DIFFERS}")), "{out}");
-        host.rex.as_mut().unwrap().server.api = ApiRange { min: Some(20), max: Some(30) };
+        host.rex.as_mut().unwrap().server.api = ApiRange { min: Some(CHECKED_API + 1), max: Some(CHECKED_API + 9) };
         assert_eq!(host.warning(), Compatibility::MinimumNewer.warning());
         assert_eq!(host.build_warning(), Some(COMMAND_DIFFERS), "both warnings are available");
         host.rex.as_mut().unwrap().server.version = None;
