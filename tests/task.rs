@@ -519,3 +519,32 @@ fn ctrl_c_while_the_session_is_being_named_asks_rex_for_no_session() {
     let asked: Vec<String> = scene.calls().iter().map(|call| call[3].clone()).collect();
     assert_eq!(asked, ["whoami"], "Rex was asked to start a session after the interrupt");
 }
+
+/// On Linux a socket unit starts the Rex server at any connection, whatever `--autostart=false`
+/// says. Milo asks systemd first, here a stand-in, and leaves such a server unasked.
+#[test]
+fn a_rex_server_that_systemd_would_start_is_not_asked_and_nothing_is_created() {
+    // Only a development build can be pointed at a stand-in for systemctl.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let scene = Scene::new();
+    scene.program(
+        "systemctl",
+        "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../systemd-asked\"\nprintf 'active\\ninactive\\n'\n",
+    );
+    let args = ["--agent", "claude", "--branch", "task/one", "--base", "main"];
+    let mut task = scene.command(&args);
+    task.env("MILO_TEST_SYSTEMCTL", scene.root.join("bin/systemctl")).env_remove("REX_RUNTIME_DIR");
+    let (ok, out, err) = said(&task.stdin(Stdio::null()).output().unwrap());
+    let why = "the Rex server is not running, and Milo does not start it. Run a rex command such as rex ls first; \
+               nothing was created";
+    assert!(!ok && out.is_empty() && err.contains(why), "{out}{err}");
+    assert_eq!(scene.calls(), Vec::<Vec<String>>::new(), "a dormant Rex server was asked, which starts it");
+    let asked = fs::read_to_string(scene.root.join("systemd-asked")).unwrap();
+    assert!(
+        asked.lines().all(|line| line == "--user is-active rex.socket rex.service") && !asked.is_empty(),
+        "{asked}"
+    );
+    assert!(scene.worktrees() == 1 && scene.git(&["branch", "--list", "task/*"]).is_empty());
+}

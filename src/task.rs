@@ -240,7 +240,12 @@ fn launch(request: &Request<'_>, search: &SearchPath) -> Result<String, String> 
         .ok_or_else(|| format!("{} ({}) is not installed on this computer; {UNTOUCHED}", harness.name, harness.id))?;
     let plan = plan(&root, &request.place)?;
     if !rex::task::reachable(None) {
-        return Err(format!("no Rex server answered; {UNTOUCHED}"));
+        let why = if rex::dormant() {
+            "the Rex server is not running, and Milo does not start it. Run a rex command such as rex ls first"
+        } else {
+            "no Rex server answered"
+        };
+        return Err(format!("{why}; {UNTOUCHED}"));
     }
     // From here something may exist, so a Ctrl-C is reported instead of ending the command unseen.
     let _watch = interrupt::Watch::start();
