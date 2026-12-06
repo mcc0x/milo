@@ -119,7 +119,7 @@ Turn on **Arrange new shell tabs** to apply the layout to new shell tabs, includ
 
 Use the appearance choices to preview icons, choose text change marks, and turn animated activity marks off. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
 
-**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but on Rex preview.23 (server API 19) the running programs do not. To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
+**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but without the resume rule below the running programs do not. That was so on Rex preview.23 (server API 19) and is still so on Rex 1.0.2-preview.1 (server API 37). To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
 
 **Optional: let Rex start Milo's panes again after a restart.** Rex Server 0.1.0-preview.26 or later (the server your Rex app runs may be older than the app) can start a program again when the server restarts, if your own [resume rule](https://www.superlogical.com/rex/docs/customize/resume-rules) trusts it. Milo never writes this rule and does not turn it on. To try it, add the rule below to your Rex `init.lua` ([file location](https://www.superlogical.com/rex/docs/customize/config#file-location)) and replace the path with the launcher you keep installed: `/opt/homebrew/opt/milo/bin/milo` for Homebrew on Apple Silicon (`$(brew --prefix)/opt/milo/bin/milo` elsewhere), or the full path of `~/.local/bin/milo` for the shell installer. Milo saves the same stable launcher in its own Rex files. Never use a versioned `Cellar` path or just `milo`: Rex then no longer matches the panes, and they come back as shells.
 
@@ -239,8 +239,8 @@ Several Rex apps attached to one server, such as a Mac and a phone, are one host
 
 ```
 Host: studio (Rex host d4744373)
-Rex server: 0.1.0-preview.23, API 19; rex command: same reported version and API
-Rex compatibility: checked with API 19. Milo’s checked revision is inside the reported API range.
+Rex server: 1.0.1, API 0–31; rex command: same reported version and API
+Rex compatibility: checked with API 31. Milo’s checked revision is inside the reported API range.
 Rex apps: open on this computer
 ```
 
@@ -252,7 +252,7 @@ Rex server: not running. systemd starts it at the first connection, so Milo did 
 
 The same holds for `milo task new`, which stops before creating anything, and for [alert mirroring](#mirror-rex-alerts), which waits. Run any `rex` command, or open a Rex app, to start the server. A server started some other way, and Rex on macOS, are asked as before.
 
-Milo’s Rex files are checked against API revision 19 (Rex Server & CLI 0.1.0-preview.23). Doctor and Health report the server’s API range. A server that leaves out its minimum revision, as Rex 1.0 does, is read as starting at 0, and one that leaves out both revisions as revision 0: that is what [Rex’s API reference](https://www.superlogical.com/rex/docs/reference/api.md) says a missing revision means. A newer range that still covers 19 is not a warning, and Doctor says that this Rex is newer. A range that ends below or starts above 19 is a warning; if a revision the server sent cannot be read, Milo says that it cannot tell. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
+Milo’s Rex files are checked against API revision 31 (Rex Server & CLI 1.0.0 and 1.0.1), and the same checks pass on Rex 1.0.2-preview.1 (API 37). Doctor and Health report the server’s API range. A server that leaves out its minimum revision, as Rex 1.0 does, is read as starting at 0, and one that leaves out both revisions as revision 0: that is what [Rex’s API reference](https://www.superlogical.com/rex/docs/reference/api.md) says a missing revision means. A newer range that still covers 31 is not a warning, and Doctor says that this Rex is newer. A range that ends below or starts above 31 is a warning; if a revision the server sent cannot be read, Milo says that it cannot tell. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
 
 Milo acts on the pane it was run in, never on whichever pane has focus. It knows that pane from `REX_BLOCK`, which Rex sets in every terminal, and lets Rex find the session that holds it. Rex before preview.23 also set `REX_SESSION`; where a terminal still has it, Milo uses that session as before.
 
