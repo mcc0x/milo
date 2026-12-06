@@ -278,7 +278,12 @@ fn report_with_worktree(
             if write_sidebar(&mut out, rail, *scope, live) {
                 health.warn("Live pane sizes differ from your saved layout.");
             }
-            write_rex_installation(&mut out, &mut health, store, &executable, rex::layout_available())?;
+            let actions = if host.is_some_and(|host| host.dormant) {
+                ServerActions::Dormant
+            } else {
+                ServerActions::asked(rex::layout_available())
+            };
+            write_rex_installation(&mut out, &mut health, store, &executable, actions)?;
         }
         Ok(_) => out.push_str("Rex integration: not installed (optional). Run milo setup inside Rex to arrange panes.\n"),
         Err(LayoutError::Rex(LOADER_CONFLICT)) => writeln!(
@@ -446,12 +451,28 @@ fn write_markdown_preview(out: &mut String, tool: Result<Option<&Path>, &'static
     }
 }
 
+/// What Doctor learned about the actions the Rex server has loaded.
+#[derive(Clone, Copy)]
+enum ServerActions {
+    /// Whether the server's catalog holds all of Milo's current actions.
+    Answered(bool),
+    Unanswered,
+    /// The server is dormant, and Doctor does not start it to ask.
+    Dormant,
+}
+
+impl ServerActions {
+    fn asked(available: Option<bool>) -> Self {
+        available.map_or(Self::Unanswered, Self::Answered)
+    }
+}
+
 fn write_rex_installation(
     out: &mut String,
     health: &mut Health,
     store: &Store,
     executable: &Path,
-    available: Option<bool>,
+    loaded: ServerActions,
 ) -> Result<(), &'static str> {
     let rex_file = store.rex_file();
     let file = read(&rex_file)?;
@@ -501,20 +522,21 @@ fn write_rex_installation(
         }
     };
     writeln!(out, "Rex listener file (listener.lua): {listener}").unwrap();
-    let loaded = match available {
-        Some(true) => "loaded",
-        Some(false) if current.is_none() => {
+    let loaded = match loaded {
+        ServerActions::Answered(true) => "loaded",
+        ServerActions::Answered(false) if current.is_none() => {
             health.warn("Not all Milo actions are loaded from your custom Rex configuration.");
             "not all Milo actions are loaded; inspect your custom rex.lua"
         }
-        Some(false) => {
+        ServerActions::Answered(false) => {
             health.issue("Rex did not load all current Milo actions. Run milo setup --repair.");
             "not current; run milo setup --repair"
         }
-        None => {
+        ServerActions::Unanswered => {
             health.warn("Rex actions could not be checked. Check rex whoami and PATH.");
             "unavailable; check rex whoami and PATH"
         }
+        ServerActions::Dormant => "not checked; the Rex server is not running",
     };
     writeln!(out, "Server actions: {loaded}").unwrap();
     Ok(())
@@ -908,10 +930,11 @@ mod tests {
         let listener_path = store.listener_file();
         let current_actions = std::fs::read_to_string(&actions_path).unwrap();
         let current_listener = std::fs::read_to_string(&listener_path).unwrap();
-        let check = |available| {
+        let check = |available: Option<bool>| {
             let mut report = String::new();
             let mut health = Health::Good;
-            write_rex_installation(&mut report, &mut health, &store, &executable, available).unwrap();
+            let actions = available.map_or(ServerActions::Dormant, ServerActions::Answered);
+            write_rex_installation(&mut report, &mut health, &store, &executable, actions).unwrap();
             (report, health)
         };
 
@@ -920,6 +943,11 @@ mod tests {
         assert!(report.contains("Rex listener file (listener.lua): current"), "{report}");
         assert!(report.contains("Server actions: not current"), "{report}");
         assert!(matches!(health, Health::Issue(_)));
+
+        // A server Doctor may not start is not a fault, and no advice is given that would start it.
+        let (report, health) = check(None);
+        assert!(report.contains("Server actions: not checked; the Rex server is not running\n"), "{report}");
+        assert!(!report.contains("whoami") && matches!(health, Health::Good), "{report}");
 
         let before = current_listener.strip_suffix(include_str!("listener.lua")).unwrap();
         let old_listener = format!("{before}{}", include_str!("listener_0_1_2.lua"));
@@ -1239,8 +1267,13 @@ mod windows_tests {
         let fixture = Fixture::folder();
         let store = fixture_store(&fixture);
         std::fs::write(&store.init, "-- Rex settings Milo does not manage\n").unwrap();
-        let host =
-            Host { name: "studio".into(), rex: None, command: rex::CommandReport::Unavailable, forwarded: false };
+        let host = Host {
+            name: "studio".into(),
+            rex: None,
+            dormant: false,
+            command: rex::CommandReport::Unavailable,
+            forwarded: false,
+        };
         let (report, health, _) =
             report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host), None).unwrap();
         assert!(
