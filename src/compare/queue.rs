@@ -604,8 +604,13 @@ fn unhex(word: &str) -> Option<String> {
     if !hex_token(word) {
         return None;
     }
-    let bytes: Option<Vec<u8>> =
-        word.as_bytes().chunks_exact(2).map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok()).collect();
+    let bytes: Option<Vec<u8>> = word
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
     String::from_utf8(bytes?).ok().filter(|text| !text.contains('\0'))
 }
 

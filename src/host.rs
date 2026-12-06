@@ -17,6 +17,7 @@ const NEWER: &str =
     "This Rex is newer than the one Milo was checked with. Milo’s checked revision is inside the reported API range.";
 const MINIMUM_NEWER: &str = "The reported Rex API range starts above Milo’s checked revision.";
 const REX_UNSUPPORTED: &str = "Rex integration is not supported on Windows yet. The panes work without it.";
+const DORMANT: &str = "Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; any rex command starts it\n";
 const COMMAND_DIFFERS: &str =
     "The rex command and the Rex server are different versions. Restart or update Rex before saving a layout.";
 
@@ -24,6 +25,8 @@ pub(crate) struct Host {
     /// This computer's own short name. It stays on this computer and in pages it serves.
     pub name: String,
     pub rex: Option<Rex>,
+    /// Whether the Rex server here is dormant, and so was left unasked.
+    pub(crate) dormant: bool,
     pub(crate) command: CommandReport,
     /// Whether this editor was started to be opened from another computer.
     pub forwarded: bool,
@@ -116,19 +119,22 @@ impl Rex {
 }
 
 impl Host {
-    /// Asks this computer and the Rex server of this terminal. It starts no server.
+    /// Asks this computer and the Rex server of this terminal. It starts no server: one that
+    /// systemd would start at the first connection is reported as dormant and not asked.
     /// A caller that already checked where the apps are can reuse that answer.
     /// Windows asks nothing: the bare `rex` command is searched in the working directory there, and
     /// Milo's Rex integration is not ported to Windows yet.
     pub(crate) fn probe(forwarded: bool, viewers: impl FnOnce() -> Option<Viewers>) -> Option<Self> {
         if cfg!(windows) {
-            return Some(Self { name: computer_name(), rex: None, command: CommandReport::Unavailable, forwarded });
+            let command = CommandReport::Unavailable;
+            return Some(Self { name: computer_name(), rex: None, dormant: false, command, forwarded });
         }
         if cfg!(test) {
             return None;
         }
         let rex = rex::server_report().map(|server| Rex { server, viewers: viewers() });
-        Some(Self { name: computer_name(), rex, command: rex::command_version(), forwarded })
+        let dormant = rex.is_none() && rex::dormant();
+        Some(Self { name: computer_name(), rex, dormant, command: rex::command_version(), forwarded })
     }
 
     pub(crate) fn warning(&self) -> Option<&'static str> {
@@ -168,6 +174,8 @@ impl Host {
             writeln!(out, "Host: {}", self.name).unwrap();
             out.push_str(if cfg!(windows) {
                 "Managed Rex panes: not supported on Windows; standalone panes are available\n"
+            } else if self.dormant {
+                DORMANT
             } else {
                 "Rex server: none answered; the panes work without it\n"
             });
@@ -320,7 +328,8 @@ mod tests {
         let api = ApiRange { min: Some(0), max: Some(max) };
         let server = ServerReport { version, api, host_id: Some("d4744373-81e8-4cdb-a5be-9a5be80c2c4a".into()) };
         let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api });
-        Host { name: "studio".into(), rex: Some(Rex { server, viewers: Some(viewers) }), command, forwarded: false }
+        let rex = Some(Rex { server, viewers: Some(viewers) });
+        Host { name: "studio".into(), rex, dormant: false, command, forwarded: false }
     }
 
     #[test]
@@ -429,6 +438,18 @@ mod tests {
             without.clear();
             host.report(&mut without);
             assert!(without.ends_with("Rex command: not found on PATH\n"));
+            // A server that systemd holds back was not asked, and Doctor does not say it failed to answer.
+            host.dormant = true;
+            without.clear();
+            host.report(&mut without);
+            assert!(!without.contains("none answered"), "{without}");
+            assert!(
+                without.contains(
+                    "Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; \
+                     any rex command starts it\nRex command: "
+                ),
+                "{without}"
+            );
         }
     }
 

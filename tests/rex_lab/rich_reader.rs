@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::{Lab, id, soon};
@@ -110,7 +111,35 @@ fn reaped(lab: &Lab, pid: u32) {
     assert!(soon(|| processes(lab).iter().all(|process| process.0 != pid)), "process {pid} outlived its owner");
 }
 
+/// Says why the MP4 part cannot run on this computer, if it cannot. Milo looks
+/// for FFmpeg and FFprobe in these folders only, and needs 8.0 or later of both.
+fn no_video() -> Option<String> {
+    let folder = ["/opt/homebrew/bin", "/usr/local/bin"]
+        .into_iter()
+        .map(Path::new)
+        .find(|folder| folder.join("ffprobe").is_file() && folder.join("ffmpeg").is_file());
+    let Some(folder) = folder else {
+        return Some("FFmpeg and FFprobe are not installed where Milo looks for them".into());
+    };
+    ["ffmpeg", "ffprobe"].into_iter().find_map(|tool| {
+        let output = Command::new(folder.join(tool)).arg("-version").output().ok()?;
+        // The first line reads `ffmpeg version 8.0 Copyright …`. A build named
+        // some other way, as one from a snapshot is, is left for Milo to judge.
+        let version = String::from_utf8_lossy(&output.stdout).split_whitespace().nth(2)?.to_owned();
+        let major: u32 = version.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        (major < 8).then(|| format!("{tool} {version} is older than 8.0"))
+    })
+}
+
+/// Opens an image, an MP4 and a Markdown file as tabs of one floating reader.
+/// The MP4 part needs FFmpeg and FFprobe 8.0 or later: without them it is
+/// skipped with a printed reason, and the image and Markdown parts still run.
 pub(super) fn verify() {
+    let no_video = no_video();
+    if let Some(reason) = &no_video {
+        eprintln!("skipping the MP4 part of the floating reader test: {reason}");
+    }
+
     // Rex captures text cells, not Kitty layers. Exercise the cell preview
     // from startup; a late synthetic capability reply is not a terminal.
     let mut lab = Lab::start_with_graphics(Some("off"));
@@ -164,58 +193,67 @@ pub(super) fn verify() {
     let image = reader.wait("html", "a fitted 480×270 image", |html| picture(html).count() >= 8);
     evidence("after-image-non-kitty", &image);
 
-    let began = Instant::now();
-    outline.keys(&["down", "enter"]);
-    reader.shows("Paused 0:00 / 0:09");
-    let first = reader.wait("html", "the first MP4 frame", |html| {
-        picture(html).next().is_some() && !picture(html).eq(picture(&image))
-    });
-    eprintln!("first 480×270 MP4 frame observed through Rex: {:.0?}", began.elapsed());
-    assert_eq!(find(MP4), reader_id);
-    assert_eq!(focused(), reader_id);
-    assert_eq!(lab.view().tab(&tab).panes.len(), tiled + 1);
-    evidence("after-video-paused", &first);
+    let player_pid = if no_video.is_some() {
+        // Pass the MP4 in the outline, so that the next file opened is the notes.
+        outline.keys(&["down"]);
+        None
+    } else {
+        let began = Instant::now();
+        outline.keys(&["down", "enter"]);
+        reader.shows("Paused 0:00 / 0:09");
+        let first = reader.wait("html", "the first MP4 frame", |html| {
+            picture(html).next().is_some() && !picture(html).eq(picture(&image))
+        });
+        eprintln!("first 480×270 MP4 frame observed through Rex: {:.0?}", began.elapsed());
+        assert_eq!(find(MP4), reader_id);
+        assert_eq!(focused(), reader_id);
+        assert_eq!(lab.view().tab(&tab).panes.len(), tiled + 1);
+        evidence("after-video-paused", &first);
 
-    // Observe pixel changes, not just a clock or a header saying “Playing.”
-    reader.keys(&["space"]);
-    reader.shows("Playing");
-    let (decoder, player_pid) = active_decoder(&lab, reader_pid);
-    let began = Instant::now();
-    let mut frames = BTreeSet::new();
-    let mut latest = String::new();
-    for _ in 0..8 {
-        let frame = reader.capture("html");
-        let pixels: String = picture(&frame).collect();
-        assert!(!pixels.is_empty(), "playing lost its frame");
-        if frames.insert(pixels) {
-            latest = frame;
+        // Observe pixel changes, not just a clock or a header saying “Playing.”
+        reader.keys(&["space"]);
+        reader.shows("Playing");
+        let (decoder, player_pid) = active_decoder(&lab, reader_pid);
+        let began = Instant::now();
+        let mut frames = BTreeSet::new();
+        let mut latest = String::new();
+        for _ in 0..8 {
+            let frame = reader.capture("html");
+            let pixels: String = picture(&frame).collect();
+            assert!(!pixels.is_empty(), "playing lost its frame");
+            if frames.insert(pixels) {
+                latest = frame;
+            }
+            std::thread::sleep(Duration::from_millis(70));
         }
-        std::thread::sleep(Duration::from_millis(70));
-    }
-    eprintln!("{} distinct frames in 8 Rex captures over {:.0?}", frames.len(), began.elapsed());
-    assert!(frames.len() >= 3, "playback did not advance visually");
-    evidence("after-video-playing", &latest);
-    reader.keys(&["space"]);
-    reader.shows("Paused");
-    reaped(&lab, decoder);
+        eprintln!("{} distinct frames in 8 Rex captures over {:.0?}", frames.len(), began.elapsed());
+        assert!(frames.len() >= 3, "playback did not advance visually");
+        evidence("after-video-playing", &latest);
+        reader.keys(&["space"]);
+        reader.shows("Paused");
+        reaped(&lab, decoder);
 
-    reader.keys(&["left"]);
-    reader.wait("html", "a return to the first MP4 frame", |html| picture(html).eq(picture(&first)));
-    reader.keys(&["right"]);
-    reader.shows("Paused 0:05 / 0:09");
-    let seek = reader.wait("html", "the MP4 frame at five seconds", |html| {
-        picture(html).next().is_some() && !picture(html).eq(picture(&first))
-    });
-    evidence("after-video-seek", &seek);
+        reader.keys(&["left"]);
+        reader.wait("html", "a return to the first MP4 frame", |html| picture(html).eq(picture(&first)));
+        reader.keys(&["right"]);
+        reader.shows("Paused 0:05 / 0:09");
+        let seek = reader.wait("html", "the MP4 frame at five seconds", |html| {
+            picture(html).next().is_some() && !picture(html).eq(picture(&first))
+        });
+        evidence("after-video-seek", &seek);
 
-    // A background reader tab stops the decoder and stays paused on return.
-    reader.keys(&["space"]);
-    let (decoder, _) = active_decoder(&lab, reader_pid);
-    reader.keys(&["ctrl+p"]);
-    reader.shows("480×270");
-    reaped(&lab, decoder);
-    reader.keys(&["ctrl+n"]);
-    reader.shows("Paused 0:05 / 0:09");
+        // A background reader tab stops the decoder and stays paused on return.
+        reader.keys(&["space"]);
+        let (decoder, _) = active_decoder(&lab, reader_pid);
+        reader.keys(&["ctrl+p"]);
+        reader.shows("480×270");
+        reaped(&lab, decoder);
+        reader.keys(&["ctrl+n"]);
+        reader.shows("Paused 0:05 / 0:09");
+        Some(player_pid)
+    };
+    // The tab that sits before the notes in the reader.
+    let before_notes = if player_pid.is_some() { "Paused" } else { "480×270" };
 
     outline.keys(&["down", "enter"]);
     let rendered = reader.shows("m source");
@@ -256,22 +294,26 @@ pub(super) fn verify() {
     reader.shows("Lab: # Riverside field notes");
     assert_eq!(fs::read_to_string(dir.join(MARKDOWN)).unwrap(), NOTES);
     reader.keys(&["ctrl+p"]);
-    reader.shows("Paused");
+    reader.shows(before_notes);
     reader.keys(&["ctrl+n"]);
     reader.shows("Lab: # Riverside field notes");
     reader.keys(&["ctrl+s"]);
     assert!(soon(|| fs::read_to_string(dir.join(MARKDOWN)).unwrap() == format!("Lab: {NOTES}")));
 
     reader.keys(&["ctrl+w"]);
-    reader.shows("Paused");
-    reader.keys(&["space"]);
-    let (decoder, _) = active_decoder(&lab, reader_pid);
-    reader.keys(&["ctrl+w"]);
-    reader.shows("480×270");
-    reaped(&lab, decoder);
+    reader.shows(before_notes);
+    if player_pid.is_some() {
+        reader.keys(&["space"]);
+        let (decoder, _) = active_decoder(&lab, reader_pid);
+        reader.keys(&["ctrl+w"]);
+        reader.shows("480×270");
+        reaped(&lab, decoder);
+    }
     reader.keys(&["q"]);
     reader.dismiss_exited(&tab, reader_pid);
-    reaped(&lab, player_pid);
+    if let Some(player_pid) = player_pid {
+        reaped(&lab, player_pid);
+    }
 
     // The other supported image formats use the same fallback and each paints its own pixels.
     let mut previous = image;

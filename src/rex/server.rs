@@ -88,8 +88,9 @@ fn rex_command(exe: &OsStr, wait: &str) -> Command {
     command
 }
 
-/// A `rex` that never starts a server. With a host, the session and pane of
-/// this terminal are left out: they belong to another server.
+/// A `rex` that starts no server itself. With a host, the session and pane of
+/// this terminal are left out: they belong to another server. With none, the
+/// caller first checks that the server here is not dormant.
 fn rex(host: Option<&OsStr>, wait: &str) -> Command {
     rex_from(OsStr::new("rex"), host, wait)
 }
@@ -127,7 +128,7 @@ pub(crate) fn parse_server(output: &[u8]) -> Option<ServerReport> {
 }
 
 fn ask_server(host: Option<&OsStr>) -> Option<ServerReport> {
-    if !ASKS_REX {
+    if !ASKS_REX || host.is_none() && super::dormant() {
         return None;
     }
     let (wait, deadline) = if host.is_some() { ("10s", HOST_WAIT) } else { ("3s", PROBE_WAIT) };
@@ -182,7 +183,7 @@ fn parse_viewers(output: &[u8]) -> Option<Viewers> {
 
 /// Whether a Rex app on this computer is connected to the server of this terminal.
 pub(crate) fn viewers() -> Option<Viewers> {
-    if !ASKS_REX {
+    if !ASKS_REX || super::dormant() {
         return None;
     }
     parse_viewers(&probe_output(rex(None, "3s").args(["client", "ls", "--json"]), PROBE_WAIT)?)

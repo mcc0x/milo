@@ -726,7 +726,7 @@ impl Screen {
                 if cell.glyph == CONT
                     || same
                         && (!palette_changed
-                            || !cell.st.wash_id().checked_sub(1).is_some_and(|i| washes[i] != prev_washes[i]))
+                            || cell.st.wash_id().checked_sub(1).is_none_or(|i| washes[i] == prev_washes[i]))
                 {
                     continue;
                 }
