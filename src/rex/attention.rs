@@ -1,8 +1,9 @@
 //! Rex calls for the menu's Needs you section: the script that says which
 //! terminals ask for the person, and the jump that shows one of them.
 //!
-//! Both speak only to the Rex server on this computer, never start one, and
-//! never turn on a Rex setting. Block and session IDs are used whole.
+//! Both speak only to the Rex server on this computer, never start one (a
+//! dormant server is treated as one that is not running), and never turn on
+//! a Rex setting. Block and session IDs are used whole.
 
 use crate::sys::{AsRawFd as _, RawFd};
 use std::ffi::OsStr;
@@ -19,7 +20,7 @@ const LINE_LIMIT: usize = 1 << 16;
 /// All of a jump's calls together. Each is also limited by Rex's own `--timeout`.
 const JUMP_WAIT: Duration = Duration::from_secs(4);
 
-/// A `rex` that never starts a server and belongs to no session, pane or app. The menu app
+/// A `rex` that starts no server itself and belongs to no session, pane or app. The menu app
 /// starts Milo with a short system path that has no `rex`, so on a Mac this is the one
 /// `program` finds inside Rex for Mac. `NotFound` when there is none.
 fn rex(wait: &str) -> io::Result<Command> {
@@ -45,6 +46,9 @@ impl AttentionWatch {
     pub(crate) fn start() -> io::Result<Self> {
         if !ASKS_REX {
             return Err(io::ErrorKind::Unsupported.into());
+        }
+        if super::dormant() {
+            return Err(io::ErrorKind::NotConnected.into());
         }
         let mut child = program::command()?
             .args(["--autostart=false", "do", "--all", "--fail-fast", "-e", include_str!("../rex_attention.lua")])
@@ -202,7 +206,7 @@ pub(crate) fn jump(host: &str, block: &str) -> Jump {
     if exact_id(OsStr::new(host), "").is_none() || exact_id(OsStr::new(block), "block:").is_none() {
         return Jump::Unavailable(PANE_GONE);
     }
-    if !ASKS_REX {
+    if !ASKS_REX || super::dormant() {
         return Jump::Unavailable(NO_REX);
     }
     let deadline = Instant::now() + JUMP_WAIT;

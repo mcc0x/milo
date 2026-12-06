@@ -1,5 +1,6 @@
 //! Calls Rex for floating readers, Markdown previews, setup, and the new-tab listener.
 
+mod activation;
 mod attention;
 #[cfg(unix)]
 mod local;
@@ -37,14 +38,14 @@ fn anchor_argument() -> Option<&'static str> {
     None
 }
 
-#[cfg(test)]
-pub(crate) use server::CommandVersion;
 #[cfg(target_os = "macos")]
 pub(crate) use server::native_app;
 #[cfg_attr(windows, allow(unused_imports))]
 pub(crate) use server::{
     ApiRange, CommandReport, RemoteEditor, ServerReport, Viewers, command_version, server, server_report, viewers,
 };
+#[cfg(test)]
+pub(crate) use server::{CommandVersion, parse_server};
 
 use crate::sys::{AsRawFd, RawFd};
 use std::borrow::Cow;
@@ -67,9 +68,19 @@ const CALL_WAIT: Duration = Duration::from_secs(15);
 /// How long the thread writing a script may take to report, once the program has ended.
 const PIPE_GRACE: Duration = Duration::from_millis(200);
 
-/// Inspect the server catalog, not the foreground app. Doctor must not start a server.
+/// Whether the Rex server of this terminal is dormant: on Linux, held back by systemd until
+/// the first connection, which any request would be. `--autostart=false` keeps a `rex` command
+/// from starting a server itself and cannot keep systemd from starting one, so every call that
+/// may run with no server yet checks this first and leaves a dormant server unasked. A call
+/// made for a pane that a server drew needs no check: that server is running.
+pub(crate) fn dormant() -> bool {
+    ASKS_REX && activation::dormant(None)
+}
+
+/// Inspect the server catalog, not the foreground app. Doctor must not start a server, so a
+/// dormant one is not asked.
 pub(crate) fn layout_available() -> Option<bool> {
-    if !ASKS_REX {
+    if !ASKS_REX || dormant() {
         return None;
     }
     let mut command = program::command().ok()?;
@@ -312,7 +323,7 @@ pub(crate) struct AlertServer {
 
 impl AlertServer {
     fn local(selected: &str) -> Option<Self> {
-        if !ASKS_REX {
+        if !ASKS_REX || activation::dormant(Some(selected)) {
             return None;
         }
         let socket = if selected == "localhost" { None } else { Some(socket_identity(selected)?) };
@@ -464,11 +475,18 @@ impl AlertSource {
         }
     }
 
+    /// Whether systemd would start this source's server at the first connection.
+    fn dormant(&self) -> bool {
+        activation::dormant(self.endpoint())
+    }
+
     /// A separate bounded request distinguishes an idle stream from Rex
-    /// being down. This never starts Rex or uses a delivery credential.
+    /// being down. This never starts Rex or uses a delivery credential: a
+    /// dormant server is down, and stays down however often this is asked.
     pub(crate) fn available(&self) -> bool {
         let Ok(mut command) = alert_command(self.endpoint()) else { return false };
         self.is_current()
+            && !self.dormant()
             && finished(
                 command
                     .args(["--timeout=2s", "ls", "--json"])
@@ -486,7 +504,7 @@ impl AlertSource {
         if !ASKS_REX {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        if !self.is_current() {
+        if !self.is_current() || self.dormant() {
             return Err(io::ErrorKind::NotConnected.into());
         }
         fs_ops::spawn(
@@ -843,7 +861,7 @@ impl AppObserver {
     /// `rex` is the program to run, since the Rex server's own path leaves it out.
     /// With no `parts`, the script asks Rex for nothing but its connected apps.
     pub fn start(rex: &OsStr, parts: FrontParts) -> Option<Self> {
-        if !ASKS_REX {
+        if !ASKS_REX || dormant() {
             return None;
         }
         let args = format!(r#"{{"session":{},"directory":{}}}"#, parts.session, parts.directory);

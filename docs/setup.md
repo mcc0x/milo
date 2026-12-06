@@ -119,7 +119,7 @@ Turn on **Arrange new shell tabs** to apply the layout to new shell tabs, includ
 
 Use the appearance choices to preview icons, choose text change marks, and turn animated activity marks off. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
 
-**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but on Rex preview.23 (server API 19) the running programs do not. To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
+**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but without the resume rule below the running programs do not. That was so on Rex preview.23 (server API 19) and is still so on Rex 1.0.2-preview.1 (server API 37). To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
 
 **Optional: let Rex start Milo's panes again after a restart.** Rex Server 0.1.0-preview.26 or later (the server your Rex app runs may be older than the app) can start a program again when the server restarts, if your own [resume rule](https://www.superlogical.com/rex/docs/customize/resume-rules) trusts it. Milo never writes this rule and does not turn it on. To try it, add the rule below to your Rex `init.lua` ([file location](https://www.superlogical.com/rex/docs/customize/config#file-location)) and replace the path with the launcher you keep installed: `/opt/homebrew/opt/milo/bin/milo` for Homebrew on Apple Silicon (`$(brew --prefix)/opt/milo/bin/milo` elsewhere), or the full path of `~/.local/bin/milo` for the shell installer. Milo saves the same stable launcher in its own Rex files. Never use a versioned `Cellar` path or just `milo`: Rex then no longer matches the panes, and they come back as shells.
 
@@ -239,12 +239,20 @@ Several Rex apps attached to one server, such as a Mac and a phone, are one host
 
 ```
 Host: studio (Rex host d4744373)
-Rex server: 0.1.0-preview.23, API 19; rex command: same reported version and API
-Rex compatibility: checked with API 19. Milo’s checked revision is inside the reported API range.
+Rex server: 1.0.1, API 0–31; rex command: same reported version and API
+Rex compatibility: checked with API 31. Milo’s checked revision is inside the reported API range.
 Rex apps: open on this computer
 ```
 
-Milo’s Rex files are checked against API revision 19 (Rex Server & CLI 0.1.0-preview.23). Doctor and Health report the server’s API range. A newer range that still covers 19 is not a warning. A range that ends below or starts above 19 is a warning; if the server reports too little to tell, Milo says so. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
+Milo never starts a Rex server to answer these. On Linux, a Rex set up with `rex server install` or its `rex.socket` unit is started by systemd at the first connection, so while that server is not running Milo does not connect to it. Doctor then says so, and the browser editor shows no server answering:
+
+```
+Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; any rex command starts it
+```
+
+The same holds for `milo task new`, which stops before creating anything, and for [alert mirroring](#mirror-rex-alerts), which waits. Run any `rex` command, or open a Rex app, to start the server. A server started some other way, and Rex on macOS, are asked as before.
+
+Milo’s Rex files are checked against API revision 31 (Rex Server & CLI 1.0.0 and 1.0.1), and the same checks pass on Rex 1.0.2-preview.1 (API 37). Doctor and Health report the server’s API range. A server that leaves out its minimum revision, as Rex 1.0 does, is read as starting at 0, and one that leaves out both revisions as revision 0: that is what [Rex’s API reference](https://www.superlogical.com/rex/docs/reference/api.md) says a missing revision means. A newer range that still covers 31 is not a warning, and Doctor says that this Rex is newer. A range that ends below or starts above 31 is a warning; if a revision the server sent cannot be read, Milo says that it cannot tell. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
 
 To ask Rex anything, Milo runs the `rex` command. It looks first in the folder Rex names in `REX_BIN_DIR`, which Rex sets in every terminal and which holds the `rex` that matches that terminal’s server; then in the folders of `PATH`; and on a Mac inside Rex for Mac in `/Applications`, which keeps its command in the app and puts none on the login `PATH`. So in a shell that is not a Rex terminal, such as an SSH login, `milo doctor` still finds a running Rex for Mac. When the `rex` Milo ran is not the one your shell would run, Doctor names it:
 
@@ -262,6 +270,16 @@ The computer’s name stays on that computer and in the pages its editor serves.
   <source media="(max-width: 600px)" srcset="img/web-hosts-mobile.webp">
   <img src="img/web-hosts.webp" width="760" alt="The Hosts page of the browser editor on an example computer named studio: its Rex version, API revision and host ID with a Checked mark, the command that opens another host's settings, and the start of Copy settings between hosts">
 </picture>
+
+### Milo’s actions in a session on another host
+
+Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. The Milo that action would start, its saved layouts and the folders it knows are your computer’s, not that host’s. So in such a session every **Milo:** action stops before it asks, opens or closes anything, and says:
+
+```
+This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.
+```
+
+This holds whether or not Milo is installed on that host. To start an agent task there, use `milo task new --host HOST` as [described above](#start-an-agent-task).
 
 ### Open another host’s settings
 
@@ -451,7 +469,7 @@ Deduplication lasts for one continuous Rex subscription. Changing the label or c
 
 **When things go wrong.** Ordinary alerts are spaced about a second apart and limited to 20 a minute. Milo drops excess alerts and says how many were omitted in the next message. If a destination asks it to slow down, Milo waits and retries the alert if the requested wait is within a minute. A failing destination gets up to three attempts per alert. After a confirmed credential refusal, Milo stops automatic sends to that destination, including notices. Check the connection, then re-save it or turn that provider off and on to retry. A refusal by Telegram does not pause Discord, or vice versa. `milo alerts` reports the last outcome.
 
-**When Rex goes away.** Milo keeps your forwarding choices. One worker listens for fresh events; if it exits unexpectedly, Milo retries it, and if Rex disconnects, Milo waits and reconnects. Repeated failures increase the wait up to 30 seconds. When Rex starts again and starts Milo’s [saved layout listener](#in-rex), a waiting worker reconnects within a few seconds instead of finishing that wait; without the layout integration it reconnects at its next retry. Rex does not repeat an alert raised before Milo reconnects. `milo alerts` and Settings distinguish waiting for Rex or retrying the worker from a user pause. `milo alerts off` pauses both destinations, even during a retry. Use `milo alerts off discord` (or `telegram`) to pause just one. Reconnecting Rex or starting the login listener does not undo a pause.
+**When Rex goes away.** Milo keeps your forwarding choices. One worker listens for fresh events; if it exits unexpectedly, Milo retries it, and if Rex disconnects, Milo waits and reconnects. Repeated failures increase the wait up to 30 seconds. When Rex starts again and starts Milo’s [saved layout listener](#in-rex), a waiting worker reconnects within a few seconds instead of finishing that wait; without the layout integration it reconnects at its next retry. On Linux with Rex’s `rex.socket` unit, Milo asks systemd whether the server is running before each retry and connects only once it is, so mirroring left on does not start a Rex server or bring back one you stopped. Rex does not repeat an alert raised before Milo reconnects. `milo alerts` and Settings distinguish waiting for Rex or retrying the worker from a user pause. `milo alerts off` pauses both destinations, even during a retry. Use `milo alerts off discord` (or `telegram`) to pause just one. Reconnecting Rex or starting the login listener does not undo a pause.
 
 Use **Refresh status** in the browser or `r` in the setup panel to check again without changing forwarding. See [Waiting for Rex and per-destination lifecycle notices](img/alert-forwarding-after.webp) in desktop and mobile Settings.
 

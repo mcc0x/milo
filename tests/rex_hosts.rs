@@ -417,12 +417,9 @@ fn doctor_names_each_host_and_its_rex() {
         let (_, version) = reply.split_once("\"rex_version\":").unwrap();
         let version = version.trim_start().split('"').nth(1).unwrap();
         let max = number(reply, "api_revision");
-        let api = if reply.contains("\"api_min_revision\":") {
-            let min = number(reply, "api_min_revision");
-            if min == max { format!("{max}") } else { format!("{min}–{max}") }
-        } else {
-            format!("{max} (minimum not reported)")
-        };
+        // A reply that leaves the minimum out means 0, as Rex 1.0 does.
+        let min = if reply.contains("\"api_min_revision\":") { number(reply, "api_min_revision") } else { 0 };
+        let api = if min == max { format!("{max}") } else { format!("{min}–{max}") };
         format!("{version}, API {api}")
     };
     for (host, report) in [(&lab.a, &a), (&lab.b, &b)] {

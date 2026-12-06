@@ -32,8 +32,10 @@ impl<'a> Preview<'a> {
         let usage_part = if usage && count > 1 {
             let rows = size.map_or(ASSUMED_TAB_ROWS, |(_, rows)| rows);
             (number(&layout.usage_rows, f64::from(DEFAULT_USAGE_ROWS)) / rows as f64).min(0.4)
+        } else if usage {
+            1.0
         } else {
-            if usage { 1.0 } else { 0.0 }
+            0.0
         };
         let outline_part = if outline && history {
             number(&layout.outline_share, 0.7)

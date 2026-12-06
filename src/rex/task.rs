@@ -2,8 +2,9 @@
 //!
 //! A session made here is never shown, selected or focused: Rex's `new`
 //! creates it on the server and asks no app to display it. Nothing here
-//! starts a server, and every word of a command reaches Rex as an argument
-//! of its own, so a prompt is never read by a shell.
+//! starts a server: a dormant one counts as not reachable. Every word of a
+//! command reaches Rex as an argument of its own, so a prompt is never read
+//! by a shell.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -29,8 +30,10 @@ fn rex(host: Option<&OsStr>) -> Option<Command> {
 }
 
 /// Whether the Rex server of this terminal, or the one a host names, answers.
+/// A dormant server here is not asked, since asking would start it.
 pub(crate) fn reachable(host: Option<&OsStr>) -> bool {
-    rex(host).is_some_and(|mut rex| probe_output(rex.args(["whoami", "--json"]), WAIT).is_some())
+    (host.is_some() || !super::dormant())
+        && rex(host).is_some_and(|mut rex| probe_output(rex.args(["whoami", "--json"]), WAIT).is_some())
 }
 
 /// A session Rex made and the one terminal in it.

@@ -33,6 +33,8 @@ cargo fmt -- --check               # no diff; the settings are in rustfmt.toml
 cargo test                         # everything passes
 ```
 
+CI runs `cargo clippy --all-targets --locked -- -D warnings` on Linux with Rust 1.91.0, the same toolchain as the portable tests, and a warning there fails the pull request. Those are the warnings that count. A newer toolchain can report others: fix one when the fix still builds with Rust 1.91.0, but it does not hold up a pull request.
+
 After changing the source or macOS installer, also run `sh tests/install.sh`; for Linux run `sh tests/linux-install.sh`. On Windows, use the installer fixture in the [Windows workflow](.github/workflows/windows.yml) in a disposable user profile. `cargo test` alone does not exercise the installers.
 
 Then run the program and look at what you changed. Text checks cannot tell you whether a pane looks right.
@@ -73,7 +75,7 @@ CI selects checks based on changed paths. Shared inputs such as the menu icon, l
 
 **It keeps untrusted repositories safe.** Keep the user's Git settings, but disable hooks, filters, external diffs, text converters, file-system monitors and on-demand fetching. Do not follow a folder link out of the project to show a file or let names and messages send terminal controls.
 
-**It keeps subprocesses in one place per tool.** Start Git through `src/git/run.rs`, the login shell that is asked for its search path through `src/task/harness.rs`, `/usr/bin/sips` through `src/picture/sips.rs`, FFmpeg and FFprobe through `src/reader/video/decode.rs`, `/usr/bin/sqlite3` through `src/usage/sqlite.rs`, `/usr/bin/curl` through `src/usage/http.rs` or `src/alerts/send.rs`, `/usr/bin/security` through `src/alerts/secret.rs`, Rex through `src/rex.rs`, which finds the `rex` to run in `src/rex/program.rs` and nowhere else, `ssh` through `src/ssh.rs`, and formatters through `src/format.rs`. Use their existing safeguards. Never run a command named by project files or Git settings.
+**It keeps subprocesses in one place per tool.** Start Git through `src/git/run.rs`, the login shell that is asked for its search path through `src/task/harness.rs`, `/usr/bin/sips` through `src/picture/sips.rs`, FFmpeg and FFprobe through `src/reader/video/decode.rs`, `/usr/bin/sqlite3` through `src/usage/sqlite.rs`, `/usr/bin/curl` through `src/usage/http.rs` or `src/alerts/send.rs`, `/usr/bin/security` through `src/alerts/secret.rs`, Rex through `src/rex.rs`, which finds the `rex` to run in `src/rex/program.rs` and nowhere else, `systemctl` through `src/rex/activation.rs`, `ssh` through `src/ssh.rs`, and formatters through `src/format.rs`. Use their existing safeguards. Never run a command named by project files or Git settings.
 
 **It writes to a project only when the user saves or starts a task.** Every git command milo runs only reads, except the `git worktree add` of `milo task new`, which goes through `change` in `src/git/run.rs` and has no other caller. The one thing that changes a project's files is `Ctrl-S` in the reader's editor, and it goes through `src/reader/disk.rs`: the file is opened without following a link, read again, and written only if it is still what the edit started from or the user says to overwrite it. Do not add a second way to write, and do not let anything else (a formatter, a cache, a temporary file) write into the project. What milo keeps for itself, such as a draft from a reader that was ended, goes in its state folder.
 
@@ -125,6 +127,12 @@ a save replaces only files it recognises as Milo's. Before changing
 the list beside it, or installations holding that version are told their file
 was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 0.1.2, kept so that a test can save over it.
+
+Register every action with `action` in `actions.lua`, never with `rex.action`
+directly. Rex for Mac and Rex for Windows run an action on the app's computer
+even when its session is on another host, and name that host's server in
+`ctx.server`; `action` refuses such a session before the action's own code
+runs. The Lua fixtures count the actions and check each one.
 
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.
@@ -185,6 +193,10 @@ A third hands `milo review --float` a patch from a process with no terminal,
 as an agent's shell would. It sees only the handed-over edits marked beside a
 person's uncommitted lines in the same file, a path outside the project
 refused, and a reason in place of the diff once the agent's line is rewritten.
+A fourth, on macOS, opens an image, an MP4 and a Markdown file as tabs of one
+floating reader. Its MP4 part needs FFmpeg and FFprobe 8.0 or later, in the
+folders `src/reader/video/decode.rs` lists. Without them that part is skipped
+with a printed reason, and the image and Markdown parts still run.
 
 ### Changing the output action
 
@@ -218,7 +230,7 @@ It gives back what it borrowed. A pane lends its terminal (`Pane::lend`, `Sessio
 
 ### Changing alert mirroring
 
-`src/alerts.rs` and the files under `src/alerts/` mirror Rex alerts to Telegram or Discord. An *alert* is an event Rex itself draws attention to; `event.rs` lists them and is the only place that decides. Hear Rex only through `rex events`, as `src/rex.rs` starts it: never read a terminal's screen, a system notification or Rex's socket for an alert.
+`src/alerts.rs` and the files under `src/alerts/` mirror Rex alerts to Telegram or Discord. An *alert* is an event Rex itself draws attention to; `event.rs` lists them and is the only place that decides. Hear Rex only through `rex events`, as `src/rex.rs` starts it: never read a terminal's screen, a system notification or Rex's socket for an alert. The worker looks for Rex again every 30 seconds at most, so its probe must never start a server: keep the [dormant check](#asking-a-rex-server-that-may-not-be-running) in `AlertSource`.
 
 Mirroring stays off until the user turns it on. The setup screen and the browser editor say what will be sent and ask first; `milo alerts` says it before and `milo alerts on` as it starts. A new field leaves the machine only behind a choice that is off by default, and `message.rs` says so in `sends`. Whatever a program supplied, its short name included, is untrusted: send it through `literal`, and its text through `plain` first.
 
@@ -240,11 +252,21 @@ Lifecycle notice consent is bound to the exact provider credential and, for Tele
 
 `src/rex/program.rs` decides which `rex` every call runs: the one in `REX_BIN_DIR`, then `PATH`, then the Rex server that started Milo, then Rex for Mac. Never start `rex` by its bare name, and never from the current directory or the Git project around it. A `rex` that only a variable or a fixed place names must pass `native::trusted::file`; do not loosen that to make a path work. `MILO_REX_APP` names Rex for Mac when it is not in `/Applications`, under the same rule as `REX_BIN_DIR`. A development build looks for the app only there, so a test on a Mac with Rex installed is never handed the Rex its developer works in; a test that must find no `rex`, or that runs a release build, sets it to a folder of its own. A test's stand-in for `rex` goes in a folder of `PATH` beside the folder Milo is run in, not in it.
 
-`src/web/remote.rs` opens another host's editor here. The host's `milo web --forwarded-port N` accepts exactly one authority on the computer carrying the forward, `127.0.0.1:N` (or `127.0.0.1` for HTTP port 80), in place of its own and never beside it. Do not add a second accepted name, a wildcard, or a bind address other than loopback at either end. Keep the session key out of arguments: it reaches this computer only by reading the terminal the host's editor printed it in. Wait for Rex's forward process to confirm the expected listener before exposing that link; another local process listening there is not confirmation. Every Rex call for it is in `src/rex/server.rs`, never starts a server, and keeps only whole IDs, numbers and plain version words from what a server answers. Whichever way `remote::run` leaves, dropping `Carried` ends the forward and the host's session.
+`src/web/remote.rs` opens another host's editor here. The host's `milo web --forwarded-port N` accepts exactly one authority on the computer carrying the forward, `127.0.0.1:N` (or `127.0.0.1` for HTTP port 80), in place of its own and never beside it. Do not add a second accepted name, a wildcard, or a bind address other than loopback at either end. Keep the session key out of arguments: it reaches this computer only by reading the terminal the host's editor printed it in. Wait for Rex's forward process to confirm the expected listener before exposing that link; another local process listening there is not confirmation. Every Rex call for it is in `src/rex/server.rs`, [never starts a server](#asking-a-rex-server-that-may-not-be-running), and keeps only whole IDs, numbers and plain version words from what a server answers. Whichever way `remote::run` leaves, dropping `Carried` ends the forward and the host's session.
 
 `src/setup/transfer.rs` writes and reads bundles. A key travels only if a `Group` lists it. Never list an account, a token, a destination, an integration switch or anything from the state folder, and keep the test that seeds those and searches the bundle for them. An import changes files only through `files::install`, so that it is all or nothing and stops when a file is not what the preview read; its undo record may name only files below the settings folder. A project is matched by `git::root_commit` or by the person, never by a name or a path.
 
 Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
+
+### Asking a Rex server that may not be running
+
+Milo never starts a Rex server. Every `rex` it runs carries `--autostart=false`, which keeps the command from starting a server of its own. That is not enough on Linux. `rex server install` and Rex's packages turn on the systemd unit `rex.socket`; systemd then holds the server's socket and starts the server at the first connection, whatever is asked: Rex's [shared server guide](https://www.superlogical.com/rex/docs/linux/shared-server.md) says so of `rex server status`. A server in that state is *dormant*.
+
+`src/rex/activation.rs` asks systemd instead, as that guide says to: `systemctl is-active rex.socket rex.service`, with `--user` for a personal server. `rex::dormant()` is true while the socket unit is active and the service is not running or starting. Every call that can run when no server is up checks it first and treats a dormant server as one that is not running: Doctor and the host report of the browser editor, the alerts worker's probe and stream, the task launcher, the presence helper, and the menu's watch and jump. A new call of that kind must check it too. A call made for a pane that a server drew needs no check, because that server is running. Saving a layout still asks Rex to reload its settings, which is the save the person asked for.
+
+Keep the check narrow. `systemctl` is run from one of three fixed paths, never by name, with an empty environment but the person's runtime folder, and is given a second. Only the two sockets of Rex's own units are recognised: the personal one in the runtime folder, unless `REX_RUNTIME_DIR` moves it, and the shared server's `/run/rex/server.sock`. For any other server, off Linux, and where there is no `systemctl`, nothing is asked and `--autostart=false` is the whole guard.
+
+`cargo test --bin milo rex::activation` runs the unit tests. `tests/alerts.rs`, `tests/task.rs` and `tests/listener.rs` each run the real command beside a stand-in `rex` that notes every request and a stand-in `systemctl`, and fail if a dormant server is asked anything. A development build runs the program `MILO_TEST_SYSTEMCTL` names in place of `systemctl`, on any system; a release build does not read it, so with `--release` those tests do nothing. Check a real socket unit by hand on a Linux host with Rex installed: `systemctl --user stop rex.service` leaves the server dormant, and `systemctl --user is-active rex.service` must still say `inactive` after `milo doctor`.
 
 ### Changing Discord presence
 
@@ -522,6 +544,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/review/note_tests.rs` | Checks what notes hold, what is copied and when, and that the reading position survives. |
 | `src/review/notes.rs` | Keeps a review's notes with the lines they quote, and words them for copying. |
 | `src/rex.rs` | Calls Rex for setup, floating readers, the listener, and the presence helper's watch. |
+| `src/rex/activation.rs` | Asks systemd whether a Rex server it starts on demand is running, so that Milo's calls never start one. |
 | `src/rex/task.rs` | Creates a task's background session, watches for an agent that exits at once, and runs the launcher on another host. |
 | `src/rex/attention.rs` | Starts the script that reports terminals needing the person, and shows one pane in Rex after checking its host and block. |
 | `src/rex/program.rs` | Finds the `rex` every Rex call runs: beside its server, on the search path or inside Rex for Mac, and never in the current directory or project. |
