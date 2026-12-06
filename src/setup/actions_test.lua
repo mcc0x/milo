@@ -128,6 +128,28 @@ rex = {
 }
 assert(loadstring(prefix .. code))()
 
+-- Rex for Mac runs an action on the Mac even when its session is on another
+-- host, and names that host's server in the context. Every action refuses
+-- such a session before it reads, asks, makes or closes anything there.
+do
+  local reached = { call = rex.call, exec = rex.exec, ui = rex.ui, session = rex.session }
+  local function reach() error("an action reached Rex for a session on another host") end
+  local nothing = setmetatable({}, { __index = function() return reach end })
+  rex.call, rex.exec, rex.ui, rex.session = reach, reach, nothing, nothing
+  local refused = 0
+  for name, run in pairs(actions) do
+    for _, server in ipairs{ "ssh://studio", { host_id = "host:remote" } } do
+      local done, err = pcall(run, { session_id = ctx.session_id, block_id = ctx.block_id, server = server },
+        { scope = "global", choice = "src/disk.rs", agent = "claude", worktree = "/my project", prompt = "x" })
+      assert(not done and err == "This session is on another Rex host, so Milo did nothing. "
+        .. "Milo's actions work only in sessions on this computer.", name .. ": " .. tostring(err))
+    end
+    refused = refused + 1
+  end
+  assert(refused == 15, refused .. " actions")
+  rex.call, rex.exec, rex.ui, rex.session = reached.call, reached.exec, reached.ui, reached.session
+end
+
 -- What a question does for each reason Rex gives when it gets no answer.
 -- `ask` runs the action with that reason, and Rex's detail for a failure, as
 -- the reply to its question, and returns what pcall does. A prompt that was

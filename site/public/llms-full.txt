@@ -412,6 +412,16 @@ The computer’s name stays on that computer and in the pages its editor serves.
   <img src="https://github.com/mcc0x/milo/blob/main/docs/img/web-hosts.webp" width="760" alt="The Hosts page of the browser editor on an example computer named studio: its Rex version, API revision and host ID with a Checked mark, the command that opens another host's settings, and the start of Copy settings between hosts">
 </picture>
 
+### Milo’s actions in a session on another host
+
+Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. The Milo that action would start, its saved layouts and the folders it knows are your computer’s, not that host’s. So in such a session every **Milo:** action stops before it asks, opens or closes anything, and says:
+
+```
+This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.
+```
+
+This holds whether or not Milo is installed on that host. To start an agent task there, use `milo task new --host HOST` as [described above](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
+
 ### Open another host’s settings
 
 On the computer you are using, run:
@@ -2129,6 +2139,12 @@ a save replaces only files it recognises as Milo's. Before changing
 the list beside it, or installations holding that version are told their file
 was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 0.1.2, kept so that a test can save over it.
+
+Register every action with `action` in `actions.lua`, never with `rex.action`
+directly. Rex for Mac and Rex for Windows run an action on the app's computer
+even when its session is on another host, and name that host's server in
+`ctx.server`; `action` refuses such a session before the action's own code
+runs. The Lua fixtures count the actions and check each one.
 
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.

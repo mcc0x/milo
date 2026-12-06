@@ -128,6 +128,12 @@ the list beside it, or installations holding that version are told their file
 was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 0.1.2, kept so that a test can save over it.
 
+Register every action with `action` in `actions.lua`, never with `rex.action`
+directly. Rex for Mac and Rex for Windows run an action on the app's computer
+even when its session is on another host, and name that host's server in
+`ctx.server`; `action` refuses such a session before the action's own code
+runs. The Lua fixtures count the actions and check each one.
+
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.
 
