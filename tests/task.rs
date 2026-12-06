@@ -129,8 +129,9 @@ impl Scene {
         let (mut master, mut slave) = (0, 0);
         let mut size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: Both descriptors and the size are live, and the optional name and settings are null.
-        let opened =
-            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+        let opened = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size)
+        };
         assert_eq!(opened, 0, "no terminal");
         // SAFETY: openpty returned these descriptors and nothing else owns them.
         let master = unsafe { fs::File::from_raw_fd(master) };

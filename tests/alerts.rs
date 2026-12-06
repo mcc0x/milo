@@ -502,10 +502,10 @@ impl Home {
         };
         // SAFETY: A flock is numbers; zeros cover the whole file from the start.
         let mut owner: libc::flock = unsafe { std::mem::zeroed() };
-        owner.l_type = libc::F_WRLCK as _;
+        owner.l_type = lock_kind(libc::F_WRLCK);
         // SAFETY: The descriptor is open and F_GETLK fills in this writable flock.
         assert_eq!(unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_GETLK, &raw mut owner) }, 0);
-        (owner.l_type != libc::F_UNLCK as _ && owner.l_pid > 1).then_some(owner.l_pid)
+        (owner.l_type != lock_kind(libc::F_UNLCK) && owner.l_pid > 1).then_some(owner.l_pid)
     }
 
     fn worker(&self) -> Option<libc::pid_t> {
@@ -1412,4 +1412,10 @@ fn pause_can_finish_during_a_test_and_forget_can_cancel_its_orphaned_transport()
     assert_eq!(home.lock_holder("alerts-discord-test.lock"), Some(transport));
     home.run(&["alerts", "forget", "discord"]);
     socket.assert_cancelled();
+}
+
+/// A POSIX lock constant as `l_type` holds it. The constants are int on
+/// Linux and short on macOS; `l_type` is short on both.
+fn lock_kind(constant: impl TryInto<libc::c_short>) -> libc::c_short {
+    constant.try_into().unwrap_or_else(|_| panic!("a lock kind fits in a short"))
 }

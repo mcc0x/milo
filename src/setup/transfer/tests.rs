@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::fixture::Fixture;
 
+/// Files with their bytes, in path order.
+type Files = Vec<(PathBuf, Vec<u8>)>;
+
 /// One host: settings folders of its own, and optionally a checkout it is working in.
 struct Host {
     folder: Fixture,
@@ -48,8 +51,8 @@ impl Host {
     }
 
     /// Every file below the settings folder with its bytes, to compare a host with itself later.
-    fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+    fn snapshot(&self) -> Files {
+        fn walk(dir: &Path, out: &mut Files) {
             let Ok(entries) = fs::read_dir(dir) else { return };
             for entry in entries.map(Result::unwrap) {
                 let path = entry.path();
@@ -368,7 +371,7 @@ fn record(host: &Host) -> Option<Vec<u8>> {
 }
 
 /// The second import as a stopped Milo left it, after publishing its first `stop` files.
-fn stopped_import(stop: usize) -> (Host, Vec<(PathBuf, Vec<u8>)>, Option<Vec<u8>>) {
+fn stopped_import(stop: usize) -> (Host, Files, Option<Vec<u8>>) {
     let (host, bundle) = before_second_import();
     let earlier = (host.snapshot(), record(&host));
     let steps = host.with(|place| import_steps(place, plan(place, &bundle, &[]).unwrap().changes)).unwrap();
