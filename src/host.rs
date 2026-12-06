@@ -348,8 +348,12 @@ fn short_name(full: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, NOT_FOUND, Rex, short_name};
-    use crate::rex::program::{Found, Search, Source};
+    #[cfg(unix)]
+    use super::NOT_FOUND;
+    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, Rex, short_name};
+    use crate::rex::program::Search;
+    #[cfg(unix)]
+    use crate::rex::program::{Found, Source};
     use crate::rex::{ApiRange, CommandReport, CommandVersion, ServerReport, Viewers};
 
     fn host(max: u64, viewers: Viewers) -> Host {
