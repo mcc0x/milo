@@ -859,15 +859,44 @@ impl Scene {
 
         // The lab's measuring client isn't a Rex app and cannot answer a
         // real picker. Stub only the answer in a one-off copy of its Lua.
+        // A Rex app also answers each closed pane a moment later, which the
+        // measuring client does not: here the focus moves away and back while
+        // the next shell's processes are being listed. That changes no pane,
+        // and raises the session's revision on the server as an app's answer does.
         let generated = lab.read("home/.config/milo/rex.lua");
         let answer = |reply: &str| {
             let script = lab.root.join("restore-reply.lua");
             let lua = format!(
-                r#"local rex = setmetatable({{ args = {{}}, ui = {{ pick = function(prompt)
+                r#"local real, closed_in = rex, nil
+                local function app_answers(session_id)
+                    local view = real.session.view{{ session_id = session_id }}
+                    for _, window in ipairs(view.windows) do
+                        for _, layer in ipairs(window.layers) do
+                            for _, block in ipairs(layer.blocks) do
+                                if window.focused_block_id == "{shell}" and block.block_id ~= "{shell}" then
+                                    assert(real.session.focus_block{{ session_id = session_id, block_id = block.block_id }})
+                                    assert(real.session.focus_block{{ session_id = session_id, block_id = "{shell}" }})
+                                    assert(real.session.view{{ session_id = session_id }}.revision > view.revision)
+                                    return
+                                end
+                            end
+                        end
+                    end
+                end
+                local rex = setmetatable({{ args = {{}}, ui = {{ pick = function(prompt)
                     assert(prompt.title == "Rebuild Milo sidebar?")
                     assert(prompt.items[2].subtitle:find("Closes 3 restored shells", 1, true))
                     {reply}
-                end }} }}, {{ __index = rex }})
+                end }}, call = function(name, args)
+                    if name == "block.close" then closed_in = args.session_id end
+                    return real.call(name, args)
+                end, exec = function(argv, options)
+                    if closed_in and argv[1] == "/bin/ps" then
+                        app_answers(closed_in)
+                        closed_in = nil
+                    end
+                    return real.exec(argv, options)
+                end }}, {{ __index = real }})
                 {generated}"#
             );
             fs::write(&script, lua).unwrap();
