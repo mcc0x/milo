@@ -39,6 +39,7 @@ local errors = {
   not_offered = "That file is not in this pane's recent output.",
   no_picker = "Choose a file in a connected Rex app, or pass choice.",
   no_reader = "Rex could not open the reader.",
+  other_server = "This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.",
 }
 
 local function raise(why)
@@ -944,6 +945,21 @@ local function diagnose(ctx, window, layer)
     usage and (rows or "-") or "absent", expected or "-", different and "different" or "ok" }, " ")
 end
 
+-- Registers an action that works only in sessions of this computer's Rex
+-- server. Rex for Mac and Rex for Windows run every action here, from this
+-- file, even when its session belongs to a server on another host, and name
+-- that server in `ctx.server`. Milo's path, its saved layouts and the
+-- processes it can look up are all this computer's, so such a session is
+-- refused before anything is read, asked, made or closed.
+local function action(spec)
+  local run = spec.run
+  spec.run = function(ctx, args)
+    if ctx and ctx.server ~= nil then raise("other_server") end
+    return run(ctx, args)
+  end
+  rex.action(spec)
+end
+
 -- Setup uses a private script copy of these exact operations before installing anything.
 local operation = rex.args and rex.args.milo_operation
 if operation then
@@ -1036,18 +1052,18 @@ if operation then
   return
 end
 
-rex.action{ name = "milo_layout", title = "Milo: Arrange This Tab",
+action{ name = "milo_layout", title = "Milo: Arrange This Tab",
   description = "Add or rebuild the Milo sidebar panes in this tab, for example after Rex restarts and brings them back as shells.",
   keywords = "sidebar rail restore rebuild restart shells outline history usage layout", run = function(ctx) arrange(ctx) end }
-rex.action{ name = "milo_outline", title = "Milo: Add the Outline", keywords = "sidebar rail pane files", run = function(ctx) arrange(ctx, "outline") end }
-rex.action{ name = "milo_history", title = "Milo: Add the History", keywords = "sidebar rail pane commits git", run = function(ctx) arrange(ctx, "history") end }
-rex.action{ name = "milo_usage", title = "Milo: Add the Usage", keywords = "sidebar rail pane limits agent", run = function(ctx) arrange(ctx, "usage") end }
-rex.action{ name = "milo_remember_layout", title = "Milo: Remember This Layout…", args = { scope = "string?" },
+action{ name = "milo_outline", title = "Milo: Add the Outline", keywords = "sidebar rail pane files", run = function(ctx) arrange(ctx, "outline") end }
+action{ name = "milo_history", title = "Milo: Add the History", keywords = "sidebar rail pane commits git", run = function(ctx) arrange(ctx, "history") end }
+action{ name = "milo_usage", title = "Milo: Add the Usage", keywords = "sidebar rail pane limits agent", run = function(ctx) arrange(ctx, "usage") end }
+action{ name = "milo_remember_layout", title = "Milo: Remember This Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, false) end }
-rex.action{ name = "milo_reset_layout", title = "Milo: Reset Saved Layout…", args = { scope = "string?" },
+action{ name = "milo_reset_layout", title = "Milo: Reset Saved Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, true) end }
-rex.action{ name = "milo_peek_outline", title = "Milo: Peek Outline", keywords = "sidebar rail files floating", run = function(ctx) peek(ctx, false) end }
-rex.action{ name = "milo_close_peek", title = "Milo: Dismiss Outline Peek", run = function(ctx) peek(ctx, true) end }
+action{ name = "milo_peek_outline", title = "Milo: Peek Outline", keywords = "sidebar rail files floating", run = function(ctx) peek(ctx, false) end }
+action{ name = "milo_close_peek", title = "Milo: Dismiss Outline Peek", run = function(ctx) peek(ctx, true) end }
 
 -- Opens the lists of Reader tabs remembered for the project of this tab's
 -- shell, in a floating pane. It reads no terminal, and starts nothing a list
@@ -1066,9 +1082,9 @@ local function reader_tabs(ctx, last)
   }
   if not made or not made.block_ids or not made.block_ids[1] then raise(err or "Rex could not open the Reader tabs.") end
 end
-rex.action{ name = "milo_reopen_tabs", title = "Milo: Reopen Last Reader Tabs…",
+action{ name = "milo_reopen_tabs", title = "Milo: Reopen Last Reader Tabs…",
   run = function(ctx) reader_tabs(ctx, true) end }
-rex.action{ name = "milo_tab_sets", title = "Milo: Open a Reader Tab Set…",
+action{ name = "milo_tab_sets", title = "Milo: Open a Reader Tab Set…",
   run = function(ctx) reader_tabs(ctx, false) end }
 
 -- The only place Milo names a session: the one this action was run in, and
@@ -1087,7 +1103,7 @@ local function name_session(ctx)
   if not named then raise(err or "Rex could not rename this session.") end
   return "Named this session " .. label .. "."
 end
-rex.action{ name = "milo_name_session", title = "Milo: Name Session from This Project", run = name_session }
+action{ name = "milo_name_session", title = "Milo: Name Session from This Project", run = name_session }
 
 -- How much of a pane's most recent output is read when someone asks to open a
 -- file from it. Nothing is read before that, and nothing is kept afterwards.
@@ -1253,7 +1269,7 @@ local function open_output(ctx, args)
   end
   show_place(ctx, source, place)
 end
-rex.action{ name = "milo_open_output", title = "Milo: Open File from Terminal Output…", args = { choice = "string?" },
+action{ name = "milo_open_output", title = "Milo: Open File from Terminal Output…", args = { choice = "string?" },
   description = "Open a project file, at the line printed with it, from this pane's recent output.",
   keywords = "error diagnostic compiler path line reader",
   run = function(ctx, args) return open_output(ctx, args or {}) end }
@@ -1380,10 +1396,10 @@ local function new_task(ctx, args)
   if not session then raise(first_line(reply, "Could not start the task.")) end
   return { worktree = path, session_id = session }
 end
-rex.action{ name = "milo_new_agent_task", title = "Milo: New Agent Task…",
+action{ name = "milo_new_agent_task", title = "Milo: New Agent Task…",
   args = { agent = "string?", worktree = "string?", branch = "string?", base = "string?", prompt = "string?" },
   run = function(ctx, args) return new_task(ctx, args or {}) end }
-rex.action{
+action{
   name = "milo_close", title = "Milo: Close Panes in This Tab", keywords = "sidebar rail hide remove",
   run = function(ctx)
     local window = tab(ctx)
@@ -1454,7 +1470,7 @@ do
     if not made or not made.window_id then raise(err or "Rex could not open the worktree tab.") end
   end
 
-  rex.action{ name = "milo_open_worktree", title = "Milo: " .. title .. "…",
+  action{ name = "milo_open_worktree", title = "Milo: " .. title .. "…",
     description = "Open a normal shell in an existing Git worktree in this session.",
     keywords = "git checkout branch shell terminal",
     run = open_worktree }

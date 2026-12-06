@@ -255,6 +255,16 @@ The computer’s name stays on that computer and in the pages its editor serves.
   <img src="img/web-hosts.webp" width="760" alt="The Hosts page of the browser editor on an example computer named studio: its Rex version, API revision and host ID with a Checked mark, the command that opens another host's settings, and the start of Copy settings between hosts">
 </picture>
 
+### Milo’s actions in a session on another host
+
+Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. The Milo that action would start, its saved layouts and the folders it knows are your computer’s, not that host’s. So in such a session every **Milo:** action stops before it asks, opens or closes anything, and says:
+
+```
+This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.
+```
+
+This holds whether or not Milo is installed on that host. To start an agent task there, use `milo task new --host HOST` as [described above](#start-an-agent-task).
+
 ### Open another host’s settings
 
 On the computer you are using, run:
