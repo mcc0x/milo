@@ -36,14 +36,14 @@ fn anchor_argument() -> Option<&'static str> {
     None
 }
 
-#[cfg(test)]
-pub(crate) use server::CommandVersion;
 #[cfg(target_os = "macos")]
 pub(crate) use server::native_app;
 #[cfg_attr(windows, allow(unused_imports))]
 pub(crate) use server::{
     ApiRange, CommandReport, RemoteEditor, ServerReport, Viewers, command_version, server, server_report, viewers,
 };
+#[cfg(test)]
+pub(crate) use server::{CommandVersion, parse_server};
 
 use crate::sys::{AsRawFd, RawFd};
 use std::borrow::Cow;
