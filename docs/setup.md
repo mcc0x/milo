@@ -254,6 +254,14 @@ The same holds for `milo task new`, which stops before creating anything, and fo
 
 Milo’s Rex files are checked against API revision 31 (Rex Server & CLI 1.0.0 and 1.0.1), and the same checks pass on Rex 1.0.2-preview.1 (API 37). Doctor and Health report the server’s API range. A server that leaves out its minimum revision, as Rex 1.0 does, is read as starting at 0, and one that leaves out both revisions as revision 0: that is what [Rex’s API reference](https://www.superlogical.com/rex/docs/reference/api.md) says a missing revision means. A newer range that still covers 31 is not a warning, and Doctor says that this Rex is newer. A range that ends below or starts above 31 is a warning; if a revision the server sent cannot be read, Milo says that it cannot tell. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
 
+To ask Rex anything, Milo runs the `rex` command. It looks first in the folder Rex names in `REX_BIN_DIR`, which Rex sets in every terminal and which holds the `rex` that matches that terminal’s server; then in the folders of `PATH`; and on a Mac inside Rex for Mac in `/Applications`, which keeps its command in the app and puts none on the login `PATH`. So in a shell that is not a Rex terminal, such as an SSH login, `milo doctor` still finds a running Rex for Mac. When the `rex` Milo ran is not the one your shell would run, Doctor names it:
+
+```
+Rex command used: /Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex (inside Rex for Mac; no rex is on PATH)
+```
+
+Milo never runs a `rex` from the folder you are in or from the Git project around it, and it skips a `PATH` entry that is not written in full. It uses the folder in `REX_BIN_DIR`, or the app, only when the file and every folder above it belong to you or to root and nobody else can change them; `/Applications` itself may be writable by administrators, as macOS sets it up. If Rex for Mac is installed somewhere else, set `MILO_REX_APP` to the app, such as `~/Applications/Rex.app` written in full. When a `rex` on `PATH` is passed over, Doctor says which.
+
 Milo acts on the pane it was run in, never on whichever pane has focus. It knows that pane from `REX_BLOCK`, which Rex sets in every terminal, and lets Rex find the session that holds it. Rex before preview.23 also set `REX_SESSION`; where a terminal still has it, Milo uses that session as before.
 
 The computer’s name stays on that computer and in the pages its editor serves. It is not sent to Telegram, Discord or the relay.

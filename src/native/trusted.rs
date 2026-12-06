@@ -37,7 +37,7 @@ pub(crate) fn find(
     let trust = ToolTrust {
         // SAFETY: geteuid has no caller preconditions.
         user: unsafe { libc::geteuid() },
-        cwd,
+        cwd: Some(cwd),
         root,
     };
     if let Some(parent) = parent.filter(|file| file.file_name() == Some(OsStr::new(program)))
@@ -72,6 +72,50 @@ pub(crate) fn find(_: &str, _: Option<&Path>, _: &Path, _: Option<&Path>, _: &Os
     None
 }
 
+/// One program that something other than the search path names, such as a variable or the
+/// place an app installs itself in, for a caller that may be run from any folder.
+///
+/// As in `find`, the file and every folder on the way to it must belong to root or this user
+/// and be changeable by them alone, and the way may not lead through the project. The current
+/// directory may be on the way, as a home folder is to everything installed below it, but it
+/// may not be the folder that holds the file.
+///
+/// `applications` is the folder apps are installed in, which the system lets its
+/// administrators write to. A file below it is checked from there down, once the folder
+/// itself is seen to be a real folder of root's that not everyone can write to.
+#[cfg(unix)]
+pub(crate) fn file(file: &Path, project: Option<&Path>, cwd: &Path, applications: Option<&Path>) -> Option<PathBuf> {
+    if !absolute_candidate(file) {
+        return None;
+    }
+    let root = match project {
+        Some(path) => Some(directory_id(path)?),
+        None => None,
+    };
+    // SAFETY: geteuid has no caller preconditions.
+    let trust = ToolTrust { user: unsafe { libc::geteuid() }, cwd: None, root };
+    let mut resolved = PathBuf::new();
+    let mut links = 40;
+    let below = applications.and_then(|folder| Some((folder, file.strip_prefix(folder).ok()?)));
+    let metadata = if let Some((folder, rest)) = below {
+        let entry = folder.symlink_metadata().ok()?;
+        if !entry.is_dir() || entry.uid() != 0 || entry.mode() & 0o002 != 0 {
+            return None;
+        }
+        resolved.push(folder);
+        trust.resolve(rest, &mut resolved, &mut links)?
+    } else {
+        trust.resolve(file, &mut resolved, &mut links)?
+    };
+    let holder = directory_id(resolved.parent()?)?;
+    (executable(&resolved, &metadata) && Some(holder) != directory_id(cwd)).then_some(resolved)
+}
+
+#[cfg(windows)]
+pub(crate) fn file(_: &Path, _: Option<&Path>, _: &Path, _: Option<&Path>) -> Option<PathBuf> {
+    None
+}
+
 #[cfg(unix)]
 fn absolute_candidate(path: &Path) -> bool {
     path.is_absolute() && safe_path_text(path) && !path.components().any(|part| part == Component::ParentDir)
@@ -101,7 +145,8 @@ fn directory_id(path: &Path) -> Option<(u64, u64)> {
 #[cfg(unix)]
 struct ToolTrust {
     user: libc::uid_t,
-    cwd: (u64, u64),
+    /// The current directory, where the way to a program may not lead through it.
+    cwd: Option<(u64, u64)>,
     root: Option<(u64, u64)>,
 }
 
@@ -138,7 +183,7 @@ impl ToolTrust {
             }
             if entry.is_dir() {
                 let id = (entry.dev(), entry.ino());
-                if id == self.cwd || Some(id) == self.root {
+                if Some(id) == self.cwd || Some(id) == self.root {
                     return None;
                 }
             } else if parts.peek().is_some() {

@@ -457,7 +457,7 @@ impl Control {
     /// that presence comes up with Rex. While presence is off it only reads the choice.
     pub(crate) fn start_if_enabled(&self) {
         if self.setting().is_ok_and(|setting| setting.enabled) {
-            let _ = self.launch(&rex::program());
+            let _ = rex::program::find().map(|rex| self.launch(rex.path.as_os_str()));
         }
     }
 
@@ -479,7 +479,8 @@ impl Control {
         const STARTING: Duration = Duration::from_millis(1500);
         // A helper showing other names or another application, or one that Discord refused, makes way.
         let _ = lock::stop_holder(&self.state, lock::PRESENCE_LOCK);
-        if !self.starts_helper || self.launch(&rex::program()).is_err() {
+        let launched = || rex::program::find().is_some_and(|rex| self.launch(rex.path.as_os_str()).is_ok());
+        if !self.starts_helper || !launched() {
             return State::Stopped.sentence().into();
         }
         let began = Instant::now();

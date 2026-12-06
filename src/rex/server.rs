@@ -8,12 +8,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-#[cfg(any(target_os = "macos", test))]
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::{ASKS_REX, PROBE_WAIT, exact_id, output_within, probe_output};
+use super::{ASKS_REX, PROBE_WAIT, exact_id, output_within, probe_output, program};
 use crate::json::Value;
 
 /// A host over SSH or a tailnet can take longer to answer than the server of this terminal.
@@ -90,18 +90,15 @@ fn rex_command(exe: &OsStr, wait: &str) -> Command {
 
 /// A `rex` that starts no server itself. With a host, the session and pane of
 /// this terminal are left out: they belong to another server. With none, the
-/// caller first checks that the server here is not dormant.
-fn rex(host: Option<&OsStr>, wait: &str) -> Command {
-    rex_from(OsStr::new("rex"), host, wait)
-}
-
-/// As `rex`, for a caller that has found which `rex` program to run.
-pub(super) fn rex_from(exe: &OsStr, host: Option<&OsStr>, wait: &str) -> Command {
-    let mut command = rex_command(exe, wait);
+/// caller first checks that the server here is not dormant. `NotFound` when
+/// there is no `rex` to run.
+pub(super) fn rex(host: Option<&OsStr>, wait: &str) -> io::Result<Command> {
+    let exe = program::find().ok_or(io::ErrorKind::NotFound)?.path;
+    let mut command = rex_command(exe.as_os_str(), wait);
     if let Some(host) = host {
         command.arg("-S").arg(host).env_remove("REX_SESSION").env_remove("REX_BLOCK").env_remove("REX_SERVER");
     }
-    command
+    Ok(command)
 }
 
 /// A version as Rex writes one, such as `0.1.0-preview.21`, and nothing a terminal would act on.
@@ -132,7 +129,7 @@ fn ask_server(host: Option<&OsStr>) -> Option<ServerReport> {
         return None;
     }
     let (wait, deadline) = if host.is_some() { ("10s", HOST_WAIT) } else { ("3s", PROBE_WAIT) };
-    parse_server(&probe_output(rex(host, wait).args(["whoami", "--json"]), deadline)?)
+    parse_server(&probe_output(rex(host, wait).ok()?.args(["whoami", "--json"]), deadline)?)
 }
 
 pub(crate) fn server(host: Option<&OsStr>) -> Option<Server> {
@@ -151,12 +148,13 @@ fn parse_command_version(output: &[u8]) -> Option<CommandVersion> {
     (version.is_some() || revision).then_some(CommandVersion { version, api: ApiRange::from_fields(min, max) })
 }
 
-/// The `rex` command on the search path. It asks no server.
+/// The `rex` command Milo runs. It asks no server.
 pub(crate) fn command_version() -> CommandReport {
     if !ASKS_REX {
         return CommandReport::Unavailable;
     }
-    match output_within(Command::new("rex").args(["version", "--json"]), None, PROBE_WAIT) {
+    let Ok(mut command) = program::command() else { return CommandReport::Missing };
+    match output_within(command.args(["version", "--json"]), None, PROBE_WAIT) {
         Ok(Some(output)) => parse_command_version(&output).map_or(CommandReport::Unavailable, CommandReport::Reported),
         Err(err) if err.kind() == io::ErrorKind::NotFound => CommandReport::Missing,
         _ => CommandReport::Unavailable,
@@ -186,7 +184,7 @@ pub(crate) fn viewers() -> Option<Viewers> {
     if !ASKS_REX || super::dormant() {
         return None;
     }
-    parse_viewers(&probe_output(rex(None, "3s").args(["client", "ls", "--json"]), PROBE_WAIT)?)
+    parse_viewers(&probe_output(rex(None, "3s").ok()?.args(["client", "ls", "--json"]), PROBE_WAIT)?)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -289,13 +287,6 @@ fn native_clients(output: &[u8], session: &str, uid: u64) -> Option<Result<(), &
     })
 }
 
-/// Prefer the executable the kernel reports for a direct Rex parent. Otherwise
-/// use an absolute PATH entry, never a launcher or executable in the project.
-#[cfg(any(target_os = "macos", test))]
-fn native_program(root: &Path, cwd: &Path, parent: Option<&Path>, path: &OsStr) -> Option<PathBuf> {
-    crate::native::trusted::find("rex", Some(root), cwd, parent, path)
-}
-
 /// Check the same session and pane the local CLI sees, then count the apps
 /// attached to that session. The web editor's server-wide viewer hint is not an authorization check.
 #[cfg(target_os = "macos")]
@@ -306,7 +297,7 @@ pub(crate) fn native_app(root: &Path, session: Option<&OsStr>, block: &OsStr) ->
     let block = exact_id(block, "block:").ok_or(NATIVE_UNKNOWN)?;
     let parent = super::parent_program();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let exe = native_program(root, Path::new("."), parent.as_deref(), &path).ok_or(NATIVE_UNKNOWN)?;
+    let exe = program::native(root, Path::new("."), parent.as_deref(), &path).ok_or(NATIVE_UNKNOWN)?;
     // Both probes run in the input loop, so they share one short deadline.
     let deadline = Instant::now() + Duration::from_millis(600);
     let probe = |args: &[&str]| {
@@ -354,7 +345,7 @@ impl RemoteEditor {
         if !ASKS_REX {
             return None;
         }
-        let mut command = rex(Some(host), "10s");
+        let mut command = rex(Some(host), "10s").ok()?;
         command.args(["new", "milo-settings", "--json"]);
         if let Some(project) = project {
             command.arg("-c").arg(project);
@@ -364,14 +355,14 @@ impl RemoteEditor {
         Some(Self { host: host.to_owned(), session, block })
     }
 
-    fn rex(&self, wait: &str) -> Command {
+    fn rex(&self, wait: &str) -> io::Result<Command> {
         rex(Some(&self.host), wait)
     }
 
     /// What the editor's terminal shows. The editor prints its private link
     /// there, as `milo web` does in any terminal.
     pub(crate) fn screen(&self) -> Option<String> {
-        let mut command = self.rex("10s");
+        let mut command = self.rex("10s").ok()?;
         command.args(["capture", "--trim", "--unwrap", "-s", &self.session, "-b", &self.block]);
         String::from_utf8(probe_output(&mut command, HOST_WAIT)?).ok()
     }
@@ -380,8 +371,11 @@ impl RemoteEditor {
     /// connection to the editor's port on the host's loopback address. The
     /// forward lives in the editor's session, so ending that session ends it.
     pub(crate) fn forward(&self, local_port: u16, host_port: u16) -> io::Result<Child> {
-        let help = probe_output(rex(None, "3s").args(["forward", "open", "--help"]), PROBE_WAIT).unwrap_or_default();
-        self.rex("10s")
+        let help = rex(None, "3s")
+            .ok()
+            .and_then(|mut rex| probe_output(rex.args(["forward", "open", "--help"]), PROBE_WAIT))
+            .unwrap_or_default();
+        self.rex("10s")?
             .args(["forward", "open", print_only(&help), "--bind", "127.0.0.1", "-s", &self.session, "-p"])
             .arg(local_port.to_string())
             .arg(format!("127.0.0.1:{host_port}"))
@@ -393,7 +387,7 @@ impl RemoteEditor {
 
     /// A process that ends when the editor on the host does.
     pub(crate) fn watch(&self) -> io::Result<Child> {
-        self.rex("10s")
+        self.rex("10s")?
             .args(["wait", "-s", &self.session, &self.block])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -403,7 +397,7 @@ impl RemoteEditor {
 
     /// Ends the editor's session on the host: the editor, and the forward kept in it.
     pub(crate) fn end(&self) -> bool {
-        let mut command = self.rex("10s");
+        let Ok(mut command) = self.rex("10s") else { return false };
         command.args(["kill", &self.session]);
         probe_output(&mut command, HOST_WAIT).is_some()
     }
@@ -423,7 +417,7 @@ mod tests {
     use std::path::Path;
 
     #[cfg(unix)]
-    use super::native_program;
+    use super::program::native as native_program;
     #[cfg(unix)]
     use crate::fixture::Fixture;
 

@@ -64,7 +64,10 @@ async function openEditor(context, url) {
 }
 
 async function checkRexHealth(binary, context, cwd, env) {
-  const rex = join(cwd, 'rex');
+  // Beside the folder Milo is run in, never in it: Milo runs no rex from there.
+  const bin = join(cwd, 'bin');
+  await mkdir(bin);
+  const rex = join(bin, 'rex');
   const host = {rex_version: '0.1.0-test.1', host_id: 'd4744373-81e8-4cdb-a5be-9a5be80c2c4a'};
   const cli = {rex_version: host.rex_version, api_revision: 31, api_min_revision: 0};
   const cases = [
@@ -93,7 +96,8 @@ esac
     } else {
       await rm(rex);
     }
-    const isolated = {...env, PATH: cwd, MILO_TELEMETRY: '0', REX_SERVER: `unix://${join(cwd, 'unused.sock')}`};
+    // A packaged Milo on a Mac would otherwise find Rex for Mac in /Applications.
+    const isolated = {...env, PATH: bin, MILO_REX_APP: join(cwd, 'no-app'), MILO_TELEMETRY: '0', REX_SERVER: `unix://${join(cwd, 'unused.sock')}`};
     const report = execFileSync(binary, ['doctor'], {cwd, env: isolated, encoding: 'utf8'});
     assert.match(report, expected);
     await withMilo(binary, cwd, isolated, async url => {

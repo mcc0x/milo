@@ -6,6 +6,7 @@ mod attention;
 mod local;
 #[cfg(unix)]
 mod preview;
+pub(crate) mod program;
 mod server;
 pub(crate) mod task;
 #[cfg(windows)]
@@ -82,7 +83,7 @@ pub(crate) fn layout_available() -> Option<bool> {
     if !ASKS_REX || dormant() {
         return None;
     }
-    let mut command = Command::new("rex");
+    let mut command = program::command().ok()?;
     command.args(["--autostart=false", "--timeout", "3s", "actions", "--json"]).env_remove("REX_CLIENT");
     let output = probe_output(&mut command, PROBE_WAIT)?;
     layout_catalog(&output)
@@ -154,7 +155,7 @@ pub(crate) fn script(
     if !ASKS_REX {
         return None;
     }
-    let mut command = Command::new("rex");
+    let mut command = program::command().ok()?;
     command.args(["--autostart=false", "--timeout", "3s", "do", "-", "-s"]).arg(session);
     if let Some(target) = target {
         command.arg("-b").arg(&target.block);
@@ -175,7 +176,7 @@ pub(crate) fn diagnostic_script(target: &Target, lua: &str, caller: &str) -> Opt
     if !ASKS_REX {
         return None;
     }
-    let mut command = Command::new("rex");
+    let mut command = program::command().ok()?;
     command
         .args(["--autostart=false", "--timeout", "3s", "do", "-e", lua, "-s"])
         .arg(target.selector())
@@ -259,7 +260,7 @@ pub fn run(args: &[&OsStr]) -> bool {
     if !ASKS_REX {
         return false;
     }
-    let mut command = Command::new("rex");
+    let Ok(mut command) = program::command() else { return false };
     command.stdout(Stdio::null()).stderr(Stdio::null());
     if let [config, check, path] = args
         && *config == "config"
@@ -295,20 +296,14 @@ fn finished(command: &mut Command, wait: Duration) -> bool {
 /// Replaces milo without releasing the listener's inherited lock.
 ///
 /// The Rex server starts the listener with a short system path that leaves
-/// `rex` out, so when it is not found by name, the server's own program is used.
+/// `rex` out. `program` then finds the server's own program.
 #[cfg(unix)]
 pub fn exec_listener(script: &Path) -> io::Error {
     use std::os::unix::process::CommandExt as _;
 
-    let listen = |rex: &OsStr| {
-        Command::new(rex).arg("do").arg(script).arg("--all").stdin(Stdio::null()).stdout(Stdio::null()).exec()
-    };
-    let error = listen(OsStr::new("rex"));
-    match parent_program() {
-        Some(parent) if error.kind() == io::ErrorKind::NotFound && parent.file_name() == Some(OsStr::new("rex")) => {
-            listen(parent.as_os_str())
-        }
-        _ => error,
+    match program::command() {
+        Ok(mut rex) => rex.arg("do").arg(script).arg("--all").stdin(Stdio::null()).stdout(Stdio::null()).exec(),
+        Err(error) => error,
     }
 }
 
@@ -333,7 +328,7 @@ impl AlertServer {
         }
         let socket = if selected == "localhost" { None } else { Some(socket_identity(selected)?) };
         let reply = probe_output(
-            alert_command(Some(selected)).args(["--timeout", "400ms", "whoami", "--json"]),
+            alert_command(Some(selected)).ok()?.args(["--timeout", "400ms", "whoami", "--json"]),
             Duration::from_millis(500),
         )?;
         let [principal, endpoint, host] =
@@ -355,7 +350,7 @@ impl AlertServer {
         exact_id(OsStr::new(id), "session:")?;
         self.is_current().then_some(())?;
         let reply = probe_output(
-            alert_command(Some(&self.endpoint)).args(["--timeout", "400ms", "session", "inspect", id, "--json"]),
+            alert_command(Some(&self.endpoint)).ok()?.args(["--timeout", "400ms", "session", "inspect", id, "--json"]),
             Duration::from_millis(500),
         )?;
         self.is_current().then_some(reply)
@@ -413,8 +408,8 @@ fn socket_identity(_endpoint: &str) -> Option<(u64, u64)> {
     None
 }
 
-fn alert_command(endpoint: Option<&str>) -> Command {
-    let mut command = Command::new("rex");
+fn alert_command(endpoint: Option<&str>) -> io::Result<Command> {
+    let mut command = program::command()?;
     command.arg("--autostart=false");
     if let Some(endpoint) = endpoint {
         command.args(["-S", endpoint]);
@@ -422,7 +417,7 @@ fn alert_command(endpoint: Option<&str>) -> Command {
             command.env_remove(key);
         }
     }
-    command
+    Ok(command)
 }
 
 /// One subscription attempt, with the same endpoint for its health probe,
@@ -489,10 +484,11 @@ impl AlertSource {
     /// being down. This never starts Rex or uses a delivery credential: a
     /// dormant server is down, and stays down however often this is asked.
     pub(crate) fn available(&self) -> bool {
+        let Ok(mut command) = alert_command(self.endpoint()) else { return false };
         self.is_current()
             && !self.dormant()
             && finished(
-                alert_command(self.endpoint())
+                command
                     .args(["--timeout=2s", "ls", "--json"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -512,7 +508,7 @@ impl AlertSource {
             return Err(io::ErrorKind::NotConnected.into());
         }
         fs_ops::spawn(
-            alert_command(self.endpoint())
+            alert_command(self.endpoint())?
                 .args(["--timeout=2s", "events", "--all", "--json"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -526,14 +522,12 @@ pub(crate) const ALERTS_CONNECT: Duration = Duration::from_millis(2500);
 
 /// A search path on which a program started from here finds `rex`, when
 /// this one's does not. The Rex server starts programs with a short system
-/// path that leaves `rex` out; its own program's folder is added to it.
+/// path that leaves `rex` out, and Rex for Mac puts none on the login path;
+/// the folder of the `rex` found another way is added to it.
 pub(crate) fn path_with_rex() -> Option<OsString> {
+    let found = program::find().filter(|found| found.source != program::Source::Path)?;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    if std::env::split_paths(&path).any(|dir| dir.join("rex").is_file()) {
-        return None;
-    }
-    let parent = parent_program().filter(|parent| parent.file_name() == Some(OsStr::new("rex")))?;
-    std::env::join_paths(std::env::split_paths(&path).chain([parent.parent()?.to_owned()])).ok()
+    std::env::join_paths(std::env::split_paths(&path).chain([found.path.parent()?.to_owned()])).ok()
 }
 
 /// The program that started milo, if the system will say.
@@ -795,7 +789,8 @@ impl ShellObserver {
         let anchor = exact_block(anchor)?;
         let pane = exact_block(&target.block)?;
         let args = format!(r#"{{"anchor":{},"pane":{}}}"#, json(anchor), json(pane));
-        let mut child = Command::new("rex")
+        let mut child = program::command()
+            .ok()?
             .args(["--autostart=false", "do", "--session"])
             .arg(target.selector())
             .args(["--fail-fast", "--args", &args, "-e", include_str!("rex_shell.lua")])
@@ -901,17 +896,6 @@ impl Drop for AppObserver {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-/// The `rex` to run from a process that Rex may have started with a path
-/// that leaves `rex` out: the one on the path, or else that Rex itself.
-pub fn program() -> OsString {
-    let on_path =
-        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("rex").is_file()));
-    match parent_program() {
-        Some(parent) if !on_path && parent.file_name() == Some(OsStr::new("rex")) => parent.into_os_string(),
-        _ => "rex".into(),
     }
 }
 

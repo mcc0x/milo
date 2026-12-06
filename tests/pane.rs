@@ -328,6 +328,73 @@ fn modes(slave: &File) -> libc::termios {
     modes
 }
 
+/// A stand-in for the `rex` of a running Rex 1.0 server, which answers what Doctor asks.
+fn answering_rex(file: &Path) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let script = r#"#!/bin/sh
+case "$*" in
+    "version --json") echo '{"rex_version":"1.0.1","api_revision":31,"api_min_revision":0}' ;;
+    *"whoami --json") echo '{"rex_version":"1.0.1","api_revision":31,"api_min_revision":0,"host_id":"d4744373-81e8-4cdb-a5be-9a5be80c2c4a"}' ;;
+    *"client ls --json") echo '{"clients":[]}' ;;
+    *) exit 1 ;;
+esac
+"#;
+    fs::write(file, script).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn doctor_outside_a_rex_terminal_finds_rex_where_rex_keeps_it_and_says_which_it_ran() {
+    let project = Project::new();
+    // The app is looked for in this test's folder, never in /Applications.
+    let no_app = project.0.join("Applications/Rex.app");
+    let doctor = |command: &mut Command| {
+        if command.get_envs().all(|(name, _)| name != "MILO_REX_APP") {
+            command.env("MILO_REX_APP", &no_app);
+        }
+        let output = command.arg("doctor").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // A login shell has no `rex` on its search path, and Rex has set nothing.
+    let nowhere = doctor(&mut project.standalone());
+    assert!(nowhere.contains("Rex server: none answered; the panes work without it\nRex command: not found on PATH"));
+
+    // The folder Rex names holds the `rex` of its server, even when the shell's path lost it.
+    let beside_server = project.0.join("rex-server/bin/rex");
+    answering_rex(&beside_server);
+    let beside_server = beside_server.canonicalize().unwrap();
+    let named = doctor(project.standalone().env("REX_BIN_DIR", beside_server.parent().unwrap()));
+    let answered = "Rex server: 1.0.1, API 0–31; rex command: same reported version and API\n";
+    let used = format!("Rex command used: {} (named by REX_BIN_DIR; no rex is on PATH)\n", beside_server.display());
+    assert!(named.contains(&format!("{answered}{used}")), "{named}");
+
+    // A `rex` in the folder Milo is run in, or anywhere in its Git project, is not run, whatever names it.
+    let here = project.0.join("project");
+    fs::create_dir(here.join(".git")).unwrap();
+    for planted in [here.join("rex"), here.join("tools/rex")] {
+        answering_rex(&planted);
+        let folder = planted.parent().unwrap();
+        let refused = doctor(project.standalone().env("REX_BIN_DIR", folder).env("PATH", folder));
+        assert!(
+            refused.contains("Rex server: none answered") && refused.contains("\nRex command: not found. "),
+            "{refused}"
+        );
+        assert!(refused.contains("is on PATH, but Milo runs no rex from the current project or folder"), "{refused}");
+        fs::remove_file(planted).unwrap();
+    }
+
+    // Rex for Mac ships its command inside the app.
+    if cfg!(target_os = "macos") {
+        let in_app = no_app.join("Contents/Helpers/Rex Server.rex/Contents/MacOS/rex");
+        answering_rex(&in_app);
+        let in_app = in_app.canonicalize().unwrap();
+        let from_app = doctor(&mut project.standalone());
+        let used = format!("Rex command used: {} (inside Rex for Mac; no rex is on PATH)\n", in_app.display());
+        assert!(from_app.contains(&format!("{answered}{used}")), "{from_app}");
+    }
+}
+
 #[test]
 fn retrying_a_failed_reader_replaces_the_still_open_block() {
     let project = Project::new();

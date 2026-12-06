@@ -1,13 +1,11 @@
 //! Runs scripts through a trusted local Rex executable with a clean environment.
 
-use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::{Target, exact_block, exact_id, parent_program, scripted, socket_path};
-use crate::native::trusted;
+use super::{Target, exact_block, exact_id, program, scripted, socket_path};
 
 const WAIT: Duration = Duration::from_secs(3);
 
@@ -31,15 +29,6 @@ impl Project {
     }
 }
 
-fn trusted_rex(root: &Path) -> Option<PathBuf> {
-    let cwd = Path::new(".");
-    let from_parent = parent_program();
-    let from_rex = std::env::var_os("REX_BIN_DIR").map(|dir| PathBuf::from(dir).join("rex"));
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    trusted::find("rex", Some(root), cwd, from_parent.as_deref(), OsStr::new(""))
-        .or_else(|| trusted::find("rex", Some(root), cwd, from_rex.as_deref(), &path))
-}
-
 pub(super) struct Rex {
     exe: PathBuf,
     pub(super) project: Project,
@@ -60,7 +49,7 @@ impl Rex {
         };
         let caller = exact_block(&target.block)?.to_owned();
         let project = Project::open(root)?;
-        let exe = trusted_rex(root)?;
+        let exe = program::for_project(root)?;
         let endpoint = match std::env::var_os("REX_SERVER") {
             Some(endpoint) if !endpoint.is_empty() && endpoint != "localhost" => {
                 let path = socket_path(endpoint.to_str()?)?.canonicalize().ok()?;
