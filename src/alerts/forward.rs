@@ -179,8 +179,11 @@ impl Worker {
 
     fn reap(&mut self) -> io::Result<ExitStatus> {
         let mut child = self.0.take().expect("unreaped worker");
-        // SAFETY: This direct child started a private group and has not been reaped.
-        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        // A process ID always fits; one that did not would name some other group, so none is signalled.
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: This direct child started a private group and has not been reaped.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
         child.wait()
     }
 }

@@ -268,7 +268,7 @@ Turn on **Arrange new shell tabs** to apply the layout to new shell tabs, includ
 
 Use the appearance choices to preview icons, choose text change marks, and turn animated activity marks off. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](https://github.com/mcc0x/milo/blob/main/docs/usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
 
-**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but on Rex preview.23 (server API 19) the running programs do not. To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
+**After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but without the resume rule below the running programs do not. That was so on Rex preview.23 (server API 19) and is still so on Rex 1.0.2-preview.1 (server API 37). To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
 
 **Optional: let Rex start Milo's panes again after a restart.** Rex Server 0.1.0-preview.26 or later (the server your Rex app runs may be older than the app) can start a program again when the server restarts, if your own [resume rule](https://www.superlogical.com/rex/docs/customize/resume-rules) trusts it. Milo never writes this rule and does not turn it on. To try it, add the rule below to your Rex `init.lua` ([file location](https://www.superlogical.com/rex/docs/customize/config#file-location)) and replace the path with the launcher you keep installed: `/opt/homebrew/opt/milo/bin/milo` for Homebrew on Apple Silicon (`$(brew --prefix)/opt/milo/bin/milo` elsewhere), or the full path of `~/.local/bin/milo` for the shell installer. Milo saves the same stable launcher in its own Rex files. Never use a versioned `Cellar` path or just `milo`: Rex then no longer matches the panes, and they come back as shells.
 
@@ -388,12 +388,20 @@ Several Rex apps attached to one server, such as a Mac and a phone, are one host
 
 ```
 Host: studio (Rex host d4744373)
-Rex server: 0.1.0-preview.23, API 19; rex command: same reported version and API
-Rex compatibility: checked with API 19. Milo’s checked revision is inside the reported API range.
+Rex server: 1.0.1, API 0–31; rex command: same reported version and API
+Rex compatibility: checked with API 31. Milo’s checked revision is inside the reported API range.
 Rex apps: open on this computer
 ```
 
-Milo’s Rex files are checked against API revision 19 (Rex Server & CLI 0.1.0-preview.23). Doctor and Health report the server’s API range. A newer range that still covers 19 is not a warning. A range that ends below or starts above 19 is a warning; if the server reports too little to tell, Milo says so. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
+Milo never starts a Rex server to answer these. On Linux, a Rex set up with `rex server install` or its `rex.socket` unit is started by systemd at the first connection, so while that server is not running Milo does not connect to it. Doctor then says so, and the browser editor shows no server answering:
+
+```
+Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; any rex command starts it
+```
+
+The same holds for `milo task new`, which stops before creating anything, and for [alert mirroring](https://github.com/mcc0x/milo/blob/main/docs/setup.md#mirror-rex-alerts), which waits. Run any `rex` command, or open a Rex app, to start the server. A server started some other way, and Rex on macOS, are asked as before.
+
+Milo’s Rex files are checked against API revision 31 (Rex Server & CLI 1.0.0 and 1.0.1), and the same checks pass on Rex 1.0.2-preview.1 (API 37). Doctor and Health report the server’s API range. A server that leaves out its minimum revision, as Rex 1.0 does, is read as starting at 0, and one that leaves out both revisions as revision 0: that is what [Rex’s API reference](https://www.superlogical.com/rex/docs/reference/api.md) says a missing revision means. A newer range that still covers 31 is not a warning, and Doctor says that this Rex is newer. A range that ends below or starts above 31 is a warning; if a revision the server sent cannot be read, Milo says that it cannot tell. A version mismatch between the `rex` command and server is reported separately. Restart or update Rex before saving a layout in that case: Milo validates its Rex files with the command, but the server reads them.
 
 Milo acts on the pane it was run in, never on whichever pane has focus. It knows that pane from `REX_BLOCK`, which Rex sets in every terminal, and lets Rex find the session that holds it. Rex before preview.23 also set `REX_SESSION`; where a terminal still has it, Milo uses that session as before.
 
@@ -602,7 +610,7 @@ Deduplication lasts for one continuous Rex subscription. Changing the label or c
 
 **When things go wrong.** Ordinary alerts are spaced about a second apart and limited to 20 a minute. Milo drops excess alerts and says how many were omitted in the next message. If a destination asks it to slow down, Milo waits and retries the alert if the requested wait is within a minute. A failing destination gets up to three attempts per alert. After a confirmed credential refusal, Milo stops automatic sends to that destination, including notices. Check the connection, then re-save it or turn that provider off and on to retry. A refusal by Telegram does not pause Discord, or vice versa. `milo alerts` reports the last outcome.
 
-**When Rex goes away.** Milo keeps your forwarding choices. One worker listens for fresh events; if it exits unexpectedly, Milo retries it, and if Rex disconnects, Milo waits and reconnects. Repeated failures increase the wait up to 30 seconds. When Rex starts again and starts Milo’s [saved layout listener](https://github.com/mcc0x/milo/blob/main/docs/setup.md#in-rex), a waiting worker reconnects within a few seconds instead of finishing that wait; without the layout integration it reconnects at its next retry. Rex does not repeat an alert raised before Milo reconnects. `milo alerts` and Settings distinguish waiting for Rex or retrying the worker from a user pause. `milo alerts off` pauses both destinations, even during a retry. Use `milo alerts off discord` (or `telegram`) to pause just one. Reconnecting Rex or starting the login listener does not undo a pause.
+**When Rex goes away.** Milo keeps your forwarding choices. One worker listens for fresh events; if it exits unexpectedly, Milo retries it, and if Rex disconnects, Milo waits and reconnects. Repeated failures increase the wait up to 30 seconds. When Rex starts again and starts Milo’s [saved layout listener](https://github.com/mcc0x/milo/blob/main/docs/setup.md#in-rex), a waiting worker reconnects within a few seconds instead of finishing that wait; without the layout integration it reconnects at its next retry. On Linux with Rex’s `rex.socket` unit, Milo asks systemd whether the server is running before each retry and connects only once it is, so mirroring left on does not start a Rex server or bring back one you stopped. Rex does not repeat an alert raised before Milo reconnects. `milo alerts` and Settings distinguish waiting for Rex or retrying the worker from a user pause. `milo alerts off` pauses both destinations, even during a retry. Use `milo alerts off discord` (or `telegram`) to pause just one. Reconnecting Rex or starting the login listener does not undo a pause.
 
 Use **Refresh status** in the browser or `r` in the setup panel to check again without changing forwarding. See [Waiting for Rex and per-destination lifecycle notices](https://github.com/mcc0x/milo/blob/main/docs/img/alert-forwarding-after.webp) in desktop and mobile Settings.
 
@@ -2037,6 +2045,8 @@ cargo fmt -- --check               # no diff; the settings are in rustfmt.toml
 cargo test                         # everything passes
 ```
 
+CI runs `cargo clippy --all-targets --locked -- -D warnings` on Linux with Rust 1.91.0, the same toolchain as the portable tests, and a warning there fails the pull request. Those are the warnings that count. A newer toolchain can report others: fix one when the fix still builds with Rust 1.91.0, but it does not hold up a pull request.
+
 After changing the source or macOS installer, also run `sh tests/install.sh`; for Linux run `sh tests/linux-install.sh`. On Windows, use the installer fixture in the [Windows workflow](https://github.com/mcc0x/milo/blob/main/.github/workflows/windows.yml) in a disposable user profile. `cargo test` alone does not exercise the installers.
 
 Then run the program and look at what you changed. Text checks cannot tell you whether a pane looks right.
@@ -2077,7 +2087,7 @@ CI selects checks based on changed paths. Shared inputs such as the menu icon, l
 
 **It keeps untrusted repositories safe.** Keep the user's Git settings, but disable hooks, filters, external diffs, text converters, file-system monitors and on-demand fetching. Do not follow a folder link out of the project to show a file or let names and messages send terminal controls.
 
-**It keeps subprocesses in one place per tool.** Start Git through `src/git/run.rs`, the login shell that is asked for its search path through `src/task/harness.rs`, `/usr/bin/sips` through `src/picture/sips.rs`, FFmpeg and FFprobe through `src/reader/video/decode.rs`, `/usr/bin/sqlite3` through `src/usage/sqlite.rs`, `/usr/bin/curl` through `src/usage/http.rs` or `src/alerts/send.rs`, `/usr/bin/security` through `src/alerts/secret.rs`, Rex through `src/rex.rs`, `ssh` through `src/ssh.rs`, and formatters through `src/format.rs`. Use their existing safeguards. Never run a command named by project files or Git settings.
+**It keeps subprocesses in one place per tool.** Start Git through `src/git/run.rs`, the login shell that is asked for its search path through `src/task/harness.rs`, `/usr/bin/sips` through `src/picture/sips.rs`, FFmpeg and FFprobe through `src/reader/video/decode.rs`, `/usr/bin/sqlite3` through `src/usage/sqlite.rs`, `/usr/bin/curl` through `src/usage/http.rs` or `src/alerts/send.rs`, `/usr/bin/security` through `src/alerts/secret.rs`, Rex through `src/rex.rs`, `systemctl` through `src/rex/activation.rs`, `ssh` through `src/ssh.rs`, and formatters through `src/format.rs`. Use their existing safeguards. Never run a command named by project files or Git settings.
 
 **It writes to a project only when the user saves or starts a task.** Every git command milo runs only reads, except the `git worktree add` of `milo task new`, which goes through `change` in `src/git/run.rs` and has no other caller. The one thing that changes a project's files is `Ctrl-S` in the reader's editor, and it goes through `src/reader/disk.rs`: the file is opened without following a link, read again, and written only if it is still what the edit started from or the user says to overwrite it. Do not add a second way to write, and do not let anything else (a formatter, a cache, a temporary file) write into the project. What milo keeps for itself, such as a draft from a reader that was ended, goes in its state folder.
 
@@ -2195,6 +2205,10 @@ A third hands `milo review --float` a patch from a process with no terminal,
 as an agent's shell would. It sees only the handed-over edits marked beside a
 person's uncommitted lines in the same file, a path outside the project
 refused, and a reason in place of the diff once the agent's line is rewritten.
+A fourth, on macOS, opens an image, an MP4 and a Markdown file as tabs of one
+floating reader. Its MP4 part needs FFmpeg and FFprobe 8.0 or later, in the
+folders `src/reader/video/decode.rs` lists. Without them that part is skipped
+with a printed reason, and the image and Markdown parts still run.
 
 ### Changing the output action
 
@@ -2228,7 +2242,7 @@ It gives back what it borrowed. A pane lends its terminal (`Pane::lend`, `Sessio
 
 ### Changing alert mirroring
 
-`src/alerts.rs` and the files under `src/alerts/` mirror Rex alerts to Telegram or Discord. An *alert* is an event Rex itself draws attention to; `event.rs` lists them and is the only place that decides. Hear Rex only through `rex events`, as `src/rex.rs` starts it: never read a terminal's screen, a system notification or Rex's socket for an alert.
+`src/alerts.rs` and the files under `src/alerts/` mirror Rex alerts to Telegram or Discord. An *alert* is an event Rex itself draws attention to; `event.rs` lists them and is the only place that decides. Hear Rex only through `rex events`, as `src/rex.rs` starts it: never read a terminal's screen, a system notification or Rex's socket for an alert. The worker looks for Rex again every 30 seconds at most, so its probe must never start a server: keep the [dormant check](https://github.com/mcc0x/milo/blob/main/CONTRIBUTING.md#asking-a-rex-server-that-may-not-be-running) in `AlertSource`.
 
 Mirroring stays off until the user turns it on. The setup screen and the browser editor say what will be sent and ask first; `milo alerts` says it before and `milo alerts on` as it starts. A new field leaves the machine only behind a choice that is off by default, and `message.rs` says so in `sends`. Whatever a program supplied, its short name included, is untrusted: send it through `literal`, and its text through `plain` first.
 
@@ -2248,11 +2262,21 @@ Lifecycle notice consent is bound to the exact provider credential and, for Tele
 
 `src/host.rs` reports the computer and its Rex. `CHECKED_API` is the control API revision Milo's Lua files and calls were checked against: raise it only after running the Lua fixtures and both Rex labs against that Rex. A newer server is a note, never a warning. The computer's name is shown on that computer and in pages its editor serves, and goes nowhere else.
 
-`src/web/remote.rs` opens another host's editor here. The host's `milo web --forwarded-port N` accepts exactly one authority on the computer carrying the forward, `127.0.0.1:N` (or `127.0.0.1` for HTTP port 80), in place of its own and never beside it. Do not add a second accepted name, a wildcard, or a bind address other than loopback at either end. Keep the session key out of arguments: it reaches this computer only by reading the terminal the host's editor printed it in. Wait for Rex's forward process to confirm the expected listener before exposing that link; another local process listening there is not confirmation. Every Rex call for it is in `src/rex/server.rs`, never starts a server, and keeps only whole IDs, numbers and plain version words from what a server answers. Whichever way `remote::run` leaves, dropping `Carried` ends the forward and the host's session.
+`src/web/remote.rs` opens another host's editor here. The host's `milo web --forwarded-port N` accepts exactly one authority on the computer carrying the forward, `127.0.0.1:N` (or `127.0.0.1` for HTTP port 80), in place of its own and never beside it. Do not add a second accepted name, a wildcard, or a bind address other than loopback at either end. Keep the session key out of arguments: it reaches this computer only by reading the terminal the host's editor printed it in. Wait for Rex's forward process to confirm the expected listener before exposing that link; another local process listening there is not confirmation. Every Rex call for it is in `src/rex/server.rs`, [never starts a server](https://github.com/mcc0x/milo/blob/main/CONTRIBUTING.md#asking-a-rex-server-that-may-not-be-running), and keeps only whole IDs, numbers and plain version words from what a server answers. Whichever way `remote::run` leaves, dropping `Carried` ends the forward and the host's session.
 
 `src/setup/transfer.rs` writes and reads bundles. A key travels only if a `Group` lists it. Never list an account, a token, a destination, an integration switch or anything from the state folder, and keep the test that seeds those and searches the bundle for them. An import changes files only through `files::install`, so that it is all or nothing and stops when a file is not what the preview read; its undo record may name only files below the settings folder. A project is matched by `git::root_commit` or by the person, never by a name or a path.
 
 Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
+
+### Asking a Rex server that may not be running
+
+Milo never starts a Rex server. Every `rex` it runs carries `--autostart=false`, which keeps the command from starting a server of its own. That is not enough on Linux. `rex server install` and Rex's packages turn on the systemd unit `rex.socket`; systemd then holds the server's socket and starts the server at the first connection, whatever is asked: Rex's [shared server guide](https://www.superlogical.com/rex/docs/linux/shared-server.md) says so of `rex server status`. A server in that state is *dormant*.
+
+`src/rex/activation.rs` asks systemd instead, as that guide says to: `systemctl is-active rex.socket rex.service`, with `--user` for a personal server. `rex::dormant()` is true while the socket unit is active and the service is not running or starting. Every call that can run when no server is up checks it first and treats a dormant server as one that is not running: Doctor and the host report of the browser editor, the alerts worker's probe and stream, the task launcher, the presence helper, and the menu's watch and jump. A new call of that kind must check it too. A call made for a pane that a server drew needs no check, because that server is running. Saving a layout still asks Rex to reload its settings, which is the save the person asked for.
+
+Keep the check narrow. `systemctl` is run from one of three fixed paths, never by name, with an empty environment but the person's runtime folder, and is given a second. Only the two sockets of Rex's own units are recognised: the personal one in the runtime folder, unless `REX_RUNTIME_DIR` moves it, and the shared server's `/run/rex/server.sock`. For any other server, off Linux, and where there is no `systemctl`, nothing is asked and `--autostart=false` is the whole guard.
+
+`cargo test --bin milo rex::activation` runs the unit tests. `tests/alerts.rs`, `tests/task.rs` and `tests/listener.rs` each run the real command beside a stand-in `rex` that notes every request and a stand-in `systemctl`, and fail if a dormant server is asked anything. A development build runs the program `MILO_TEST_SYSTEMCTL` names in place of `systemctl`, on any system; a release build does not read it, so with `--release` those tests do nothing. Check a real socket unit by hand on a Linux host with Rex installed: `systemctl --user stop rex.service` leaves the server dormant, and `systemctl --user is-active rex.service` must still say `inactive` after `milo doctor`.
 
 ### Changing Discord presence
 
@@ -2530,6 +2554,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/review/note_tests.rs` | Checks what notes hold, what is copied and when, and that the reading position survives. |
 | `src/review/notes.rs` | Keeps a review's notes with the lines they quote, and words them for copying. |
 | `src/rex.rs` | Calls Rex for setup, floating readers, the listener, and the presence helper's watch. |
+| `src/rex/activation.rs` | Asks systemd whether a Rex server it starts on demand is running, so that Milo's calls never start one. |
 | `src/rex/task.rs` | Creates a task's background session, watches for an agent that exits at once, and runs the launcher on another host. |
 | `src/rex/attention.rs` | Starts the script that reports terminals needing the person, and shows one pane in Rex after checking its host and block. |
 | `src/rex/server.rs` | Asks a Rex server for its version, host ID and connected apps, and starts, forwards and ends another host's settings editor. |

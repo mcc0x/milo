@@ -46,6 +46,25 @@ local function raise(why)
   error(errors[why] or why, 0)
 end
 
+-- Ends a question that got no answer, given what Rex returned beside the
+-- missing answer. A prompt someone closed and one nobody answered in time
+-- both end quietly, so this returns. Every other reason is said in its own
+-- words: `no_app` is the caller's message for when no Rex app is connected,
+-- which also says how to go on without one.
+local function unanswered(why, detail, no_app)
+  if why == "cancelled" or why == "timeout" then return end
+  if why == "no_client" then raise(no_app) end
+  if why == "busy" then raise("A Rex app is already showing another question. Answer or close it, then try again.") end
+  -- Rex says this of an app older than its server, and of a script run with `rex do`.
+  if why == "unsupported" then
+    raise("No connected Rex app can show this question. If a Rex app is open, update it. " .. (errors[no_app] or no_app))
+  end
+  -- Rex gives a sentence of its own for a failure. A reason it adds later is named as it is.
+  local said = why ~= "failed" and why or detail
+  said = type(said) == "string" and said:match("[^\r\n]+")
+  raise("Rex could not show this question" .. (said and ": " .. said:gsub("%.$", "") .. "." or "."))
+end
+
 local function view(ctx)
   local result, err = rex.session.view{ session_id = ctx.session_id }
   if err then raise(err) end
@@ -510,13 +529,13 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   end
   require_quiet(live, shells)
   local count = #live.order
-  local answer, why = rex.ui.pick{ title = "Rebuild Milo sidebar?", items = {
+  local answer, why, detail = rex.ui.pick{ title = "Rebuild Milo sidebar?", items = {
     { id = "keep", title = "Keep shells", subtitle = "Choose this if there is anything in them you want to keep." },
     { id = "rebuild", title = "Rebuild sidebar", icon = "terminal",
       subtitle = "Closes " .. count .. " restored " .. (count == 1 and "shell" or "shells") .. " and discards their input and scrollback." },
   } }
-  if not answer and why ~= "cancelled" then
-    raise("Run Milo: Arrange This Tab in a connected Rex app to confirm the rebuild. Without an app, check the restored shells and close only those you no longer need before arranging.")
+  if not answer then
+    return unanswered(why, detail, "Run Milo: Arrange This Tab in a connected Rex app to confirm the rebuild. Without an app, check the restored shells and close only those you no longer need before arranging.")
   end
   if answer ~= "rebuild" then return end
 
@@ -532,14 +551,18 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   -- Recheck the whole rail after confirmation, then recheck again before
   -- each close: another client can change panes while a Rex call is pending.
   local work_ctx = { session_id = ctx.session_id, block_id = source }
-  for _, role in ipairs(live.order) do
-    local current, session = tab(work_ctx)
+  local function unchanged_rail()
+    local current = tab(work_ctx)
     if not current or current.window_id ~= window_id or current.zoomed_block_id then raise(changed) end
     local rail = inspect_rail(tiled(current))
     if not rail or rail.work ~= live.work or rail.side ~= live.side then raise(changed) end
     for _, name in ipairs(roles) do
       if rail.present[name] ~= live.present[name] then raise(changed) end
     end
+    return rail
+  end
+  for _, role in ipairs(live.order) do
+    local rail = unchanged_rail()
     local verdict, processes = rail_processes(ctx, rail)
     if verdict ~= "restored" then raise(changed) end
     for name, info in pairs(processes) do
@@ -548,7 +571,10 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
         or info.cwd ~= before.cwd or info.user ~= before.user then raise(changed) end
     end
     require_quiet(rail, processes)
-    if type(session.revision) ~= "number" or view(ctx).revision ~= session.revision then raise(changed) end
+    -- Those checks took time, so look at the panes once more. The session's
+    -- revision cannot stand in for this: it also rises when a client only
+    -- moves the focus or claims a pane, as a Rex app may after the last close.
+    unchanged_rail()
     local done, err = close_block(ctx, live.present[role])
     if not done then raise(err or "Rex could not close a restored shell.") end
     live.present[role] = nil
@@ -829,8 +855,9 @@ local function scope_for(args, cwd, resetting)
   end
   items[#items + 1] = { id = "global", title = resetting and "Reset my global default" or "As my global default",
     subtitle = "Where there is no worktree override", icon = "gear" }
-  local picked, why = rex.ui.pick{ title = resetting and "Reset Milo layout" or "Remember this Milo layout", items = items }
-  if not picked and why ~= "cancelled" then raise("Choose a scope with a connected Rex app, or pass scope explicitly.") end
+  local picked, why, detail = rex.ui.pick{ title = resetting and "Reset Milo layout" or "Remember this Milo layout",
+    items = items }
+  if not picked then unanswered(why, detail, "Choose a scope with a connected Rex app, or pass scope explicitly.") end
   return picked
 end
 
@@ -1259,13 +1286,10 @@ local function open_output(ctx, args)
   elseif #items == 1 then
     place = items[1].id
   else
-    local why
-    place, why = rex.ui.pick{ title = "Open file from terminal output", placeholder = "Filter files and messages",
-      items = items }
-    if not place then
-      if why == "cancelled" then return end
-      raise("no_picker")
-    end
+    local why, detail
+    place, why, detail = rex.ui.pick{ title = "Open file from terminal output",
+      placeholder = "Filter files and messages", items = items }
+    if not place then return unanswered(why, detail, "no_picker") end
   end
   show_place(ctx, source, place)
 end
@@ -1314,12 +1338,12 @@ local function task_options(cwd)
   return found
 end
 
--- An answer, or nothing when the person closed the question. Any other
--- reason for having no answer is an error: the action never guesses one.
-local function answered(value, why)
+-- An answer, or nothing when the person closed the question or left it
+-- unanswered. Any other reason for having no answer is an error: the action
+-- never guesses one.
+local function answered(value, why, detail)
   if value ~= nil then return value end
-  if why == "cancelled" then return nil end
-  raise("Answer in a connected Rex app, or pass every choice as an argument.")
+  unanswered(why, detail, "Answer in a connected Rex app, or pass every choice as an argument.")
 end
 
 local function task_agent(found)
@@ -1454,9 +1478,8 @@ do
       end
     end
     if not project or #items == 0 then raise("There are no available worktrees for this shell.") end
-    local picked, why = rex.ui.pick{ title = title, placeholder = "Filter by branch or path", items = items }
-    if why == "cancelled" then return end
-    if picked == nil then raise("Choose the worktree in a connected Rex app.") end
+    local picked, why, detail = rex.ui.pick{ title = title, placeholder = "Filter by branch or path", items = items }
+    if picked == nil then return unanswered(why, detail, "Choose the worktree in a connected Rex app.") end
     local path = paths[picked]
     if not path then raise("That worktree was not offered.") end
     local after = source_shell(ctx)

@@ -169,6 +169,54 @@ fn doctor_does_not_suggest_stopping_a_listener_when_the_rex_layout_is_unknown() 
     assert!(!report.contains("listen --stop"), "{report}");
 }
 
+/// On Linux a socket unit starts the Rex server at any connection, whatever `--autostart=false`
+/// says. Doctor asks systemd first, here a stand-in, and reports such a server without asking it.
+#[test]
+fn doctor_reports_a_rex_server_that_systemd_would_start_without_asking_it() {
+    // Only a development build can be pointed at a stand-in for systemctl.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    // This `rex` answers as a running server would, so a Doctor that asked would show it.
+    let home = Home::new(
+        "echo \"$*\" >> \"$HOME/asked\"\n\
+         echo '{\"rex_version\":\"1.0.1\",\"api_revision\":31,\"api_min_revision\":0,\"clients\":[],\"actions\":[]}'\n",
+    );
+    let systemctl = home.root.join("bin/systemctl");
+    let doctor = |service: &str| {
+        fs::write(&systemctl, format!("#!/bin/sh\nprintf 'active\\n{service}\\n'\n")).unwrap();
+        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_file(home.root.join("asked"));
+        let output = home
+            .milo(&["doctor"])
+            .current_dir(&home.root)
+            .env("MILO_TEST_SYSTEMCTL", &systemctl)
+            .env_remove("REX_SERVER")
+            .env_remove("REX_RUNTIME_DIR")
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let asked = fs::read_to_string(home.root.join("asked")).unwrap_or_default();
+        (String::from_utf8(output.stdout).unwrap(), asked)
+    };
+
+    let (report, asked) = doctor("inactive");
+    assert!(
+        report.contains(
+            "\nRex server: not running. systemd starts it at the first connection, so Milo did not ask it; \
+             any rex command starts it\nRex command: 1.0.1, API 0–31\n"
+        ),
+        "{report}"
+    );
+    // The command's own version is read from the program and connects to nothing.
+    assert_eq!(asked, "version --json\n", "a dormant Rex server was asked, which starts it");
+
+    let (report, asked) = doctor("active");
+    assert!(report.contains("\nRex server: 1.0.1, API 0–31; rex command: same reported version and API\n"), "{report}");
+    assert!(asked.contains("--autostart=false --timeout 3s whoami --json\n"), "{asked}");
+}
+
 #[test]
 fn doctor_and_repair_report_a_loader_conflict_without_stopping_the_listener() {
     let home = Home::new(&format!("[ \"$1\" = do ] || exit 1\n{STAYS}"));

@@ -29,8 +29,9 @@ impl Terminal {
         let (mut master, mut slave) = (-1, -1);
         let mut size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: Both descriptor outputs and the size are live, and optional outputs are null.
-        let opened =
-            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+        let opened = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size)
+        };
         assert_eq!(opened, 0, "{}", io::Error::last_os_error());
         // SAFETY: Successful openpty gives the caller ownership of this descriptor.
         let terminal = unsafe { File::from_raw_fd(master) };

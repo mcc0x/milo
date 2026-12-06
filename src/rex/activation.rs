@@ -1,0 +1,221 @@
+//! Asks systemd whether the Rex server it starts on demand is running.
+//!
+//! On Linux, `rex server install` and Rex's packages turn on a socket unit:
+//! systemd holds the server's socket and starts the server at the first
+//! connection. `--autostart=false` does not prevent that, because the `rex`
+//! command starts nothing there: connecting does, whatever is asked. A server
+//! in that state is *dormant*. Rex's documentation says to ask systemd about
+//! it instead, so Milo does, and leaves a dormant server unasked.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use super::{output_within, socket_path};
+
+/// systemd answers from memory. A manager that takes longer is not waited for.
+const WAIT: Duration = Duration::from_secs(1);
+/// Where Rex's system units have the shared server listen.
+const SHARED_SOCKET: &str = "/run/rex/server.sock";
+/// Where a distribution installs `systemctl`. It is never looked for by name.
+const SYSTEMCTL: [&str; 3] = ["/usr/bin/systemctl", "/bin/systemctl", "/run/current-system/sw/bin/systemctl"];
+/// Rex's unit names, the same for a personal server and the shared one.
+const UNITS: [&str; 2] = ["rex.socket", "rex.service"];
+
+/// Which systemd runs the units of the server a call would reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Manager {
+    /// The person's own, for their personal server.
+    User,
+    /// The system's, for the shared server.
+    System,
+}
+
+/// What decides which server a `rex` command reaches, and where its systemd is.
+struct Surroundings {
+    /// `REX_SERVER`, which a call without `-S` follows.
+    server: Option<OsString>,
+    /// Whether `REX_RUNTIME_DIR` moves the personal socket away from the one systemd holds.
+    moved: bool,
+    /// The person's runtime folder, where the personal socket and their systemd are.
+    runtime: Option<PathBuf>,
+}
+
+impl Surroundings {
+    fn current() -> Self {
+        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute()).or_else(login_runtime);
+        Self { server: set("REX_SERVER"), moved: set("REX_RUNTIME_DIR").is_some(), runtime }
+    }
+
+    /// `endpoint` is what the call gives `-S`. Only the two sockets that Rex's
+    /// units listen on have a manager: any other server is not systemd's to start.
+    fn manager(&self, endpoint: Option<&str>) -> Option<Manager> {
+        let endpoint = match (endpoint, &self.server) {
+            (Some(endpoint), _) => endpoint,
+            (None, Some(server)) => server.to_str()?,
+            (None, None) => "localhost",
+        };
+        if endpoint == "localhost" {
+            return (!self.moved).then_some(Manager::User);
+        }
+        let socket = socket_path(endpoint)?;
+        if socket.as_ref() == Path::new(SHARED_SOCKET) {
+            Some(Manager::System)
+        } else {
+            (socket.as_ref() == self.runtime.as_ref()?.join("rex/server.sock")).then_some(Manager::User)
+        }
+    }
+}
+
+/// The runtime folder a login gives this user, for a process started without `XDG_RUNTIME_DIR`.
+fn login_runtime() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        // SAFETY: Getting our own effective user ID touches no memory.
+        let uid = unsafe { libc::geteuid() };
+        Some(PathBuf::from(format!("/run/user/{uid}")))
+    }
+    #[cfg(windows)]
+    None
+}
+
+/// The `systemctl` to ask, on Linux only. A development build asks the
+/// stand-in that `MILO_TEST_SYSTEMCTL` names instead, on any system, so that
+/// a test needs no systemd. A release build does not read that variable.
+fn systemctl() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(stand_in) = std::env::var_os("MILO_TEST_SYSTEMCTL").map(PathBuf::from) {
+        return stand_in.is_absolute().then_some(stand_in);
+    }
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    SYSTEMCTL.iter().map(Path::new).find(|path| path.is_file()).map(Path::to_owned)
+}
+
+/// What `systemctl is-active rex.socket rex.service` printed: a state a line.
+/// The server is dormant while its socket is held and its service is not
+/// running or on its way up. A service on its way down counts: the socket
+/// outlives it, and the next connection starts another.
+fn dormant_states(output: &[u8]) -> bool {
+    let Ok(output) = std::str::from_utf8(output) else { return false };
+    let mut states = output.lines();
+    let (socket, service) = (states.next(), states.next());
+    states.next().is_none()
+        && socket == Some("active")
+        && matches!(service, Some("inactive" | "failed" | "deactivating"))
+}
+
+fn ask(systemctl: &Path, manager: Manager, runtime: Option<&Path>) -> bool {
+    let mut command = Command::new(systemctl);
+    // Nothing inherited can choose another manager, a pager or a search path.
+    command.env_clear().current_dir("/");
+    if manager == Manager::User {
+        let Some(runtime) = runtime else { return false };
+        command.env("XDG_RUNTIME_DIR", runtime).arg("--user");
+    }
+    command.arg("is-active").args(UNITS);
+    // `is-active` succeeds when either unit is active, which a dormant server's socket is.
+    output_within(&mut command, None, WAIT).ok().flatten().is_some_and(|output| dormant_states(&output))
+}
+
+/// Whether the local server a `rex` call would reach is dormant, so that
+/// asking it anything would start it. `endpoint` is what the call gives `-S`;
+/// with none, the call follows `REX_SERVER`. False wherever that cannot be
+/// told: off Linux, without `systemctl`, or for a socket that is not one of
+/// Rex's units'. There `--autostart=false` is what keeps a call from starting a server.
+pub(super) fn dormant(endpoint: Option<&str>) -> bool {
+    let Some(systemctl) = systemctl() else { return false };
+    let surroundings = Surroundings::current();
+    surroundings.manager(endpoint).is_some_and(|manager| ask(&systemctl, manager, surroundings.runtime.as_deref()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use super::{Manager, Surroundings, ask, dormant_states};
+    use crate::fixture::Fixture;
+
+    fn surroundings(server: Option<&str>, moved: bool) -> Surroundings {
+        Surroundings { server: server.map(Into::into), moved, runtime: Some("/run/user/1000".into()) }
+    }
+
+    #[test]
+    fn a_server_is_dormant_only_while_its_socket_waits_without_a_service() {
+        assert!(dormant_states(b"active\ninactive\n"));
+        assert!(dormant_states(b"active\nfailed\n"));
+        assert!(dormant_states(b"active\ndeactivating\n"));
+        for running in ["active\nactive\n", "active\nactivating\n", "active\nreloading\n"] {
+            assert!(!dormant_states(running.as_bytes()), "{running}");
+        }
+        // With no socket unit, nothing but a `rex` command could start a server.
+        for unheld in ["inactive\ninactive\n", "inactive\nactive\n", "failed\ninactive\n"] {
+            assert!(!dormant_states(unheld.as_bytes()), "{unheld}");
+        }
+        for unknown in ["", "active\n", "active\ninactive\nactive\n", "active\nunknown\n"] {
+            assert!(!dormant_states(unknown.as_bytes()), "{unknown:?}");
+        }
+        assert!(!dormant_states(b"active\n\xff\n"));
+    }
+
+    #[test]
+    fn only_the_sockets_of_rex_units_have_a_manager() {
+        let personal = surroundings(None, false);
+        assert_eq!(personal.manager(None), Some(Manager::User));
+        assert_eq!(surroundings(Some("localhost"), false).manager(None), Some(Manager::User));
+        assert_eq!(personal.manager(Some("unix:///run/user/1000/rex/server.sock")), Some(Manager::User));
+        assert_eq!(personal.manager(Some("/run/user/1000/rex/server.sock")), Some(Manager::User));
+        assert_eq!(surroundings(Some("/run/rex/server.sock"), false).manager(None), Some(Manager::System));
+        assert_eq!(personal.manager(Some("unix:///run/rex/server.sock")), Some(Manager::System));
+        // What a call gives `-S` wins over the variable.
+        assert_eq!(surroundings(Some("studio"), false).manager(Some("/run/rex/server.sock")), Some(Manager::System));
+        // A socket moved by REX_RUNTIME_DIR is not the one systemd holds.
+        assert_eq!(surroundings(None, true).manager(None), None);
+        for other in ["studio", "ssh://studio", "127.0.0.1:2411", "/tmp/lab/rex.sock", "/run/user/1001/rex/server.sock"]
+        {
+            assert_eq!(surroundings(Some(other), false).manager(None), None, "{other}");
+            assert_eq!(personal.manager(Some(other)), None, "{other}");
+        }
+        let unknown_runtime = Surroundings { server: None, moved: false, runtime: None };
+        assert_eq!(unknown_runtime.manager(Some("/run/user/1000/rex/server.sock")), None);
+    }
+
+    /// A stand-in for `systemctl` that notes how it was run and prints `states`.
+    fn stand_in(fixture: &Fixture, states: &str, status: u8) -> std::path::PathBuf {
+        let log = fixture.root.join("asked");
+        let script = format!(
+            "{{ echo \"$*\"; echo \"runtime=${{XDG_RUNTIME_DIR-}} pager=${{SYSTEMD_PAGER-}}\"; }} >> '{}'\n\
+             printf '{states}'\nexit {status}",
+            log.display()
+        );
+        // Waits until the new file can be run: `ask` reads a stand-in that cannot start as no answer.
+        crate::format::tests::stand_in(&fixture.root, "systemctl", &script);
+        fixture.root.join("systemctl")
+    }
+
+    #[test]
+    fn systemd_is_asked_about_both_units_with_nothing_inherited() {
+        let fixture = Fixture::folder();
+        let runtime = fixture.root.join("runtime");
+        let waiting = stand_in(&fixture, "active\\ninactive\\n", 0);
+        assert!(ask(&waiting, Manager::User, Some(&runtime)));
+        assert!(ask(&waiting, Manager::System, None));
+        assert!(!ask(&waiting, Manager::User, None), "the person's systemd cannot be found without a runtime folder");
+        let asked = fs::read_to_string(fixture.root.join("asked")).unwrap();
+        assert_eq!(
+            asked,
+            format!(
+                "--user is-active rex.socket rex.service\nruntime={} pager=\n\
+                 is-active rex.socket rex.service\nruntime= pager=\n",
+                runtime.display()
+            )
+        );
+        assert!(!ask(&stand_in(&fixture, "active\\nactive\\n", 0), Manager::User, Some(&runtime)));
+        // Neither unit active, as on a computer where Rex's units were never turned on.
+        assert!(!ask(&stand_in(&fixture, "inactive\\ninactive\\n", 3), Manager::User, Some(&runtime)));
+        assert!(!ask(&fixture.root.join("missing"), Manager::User, Some(&runtime)));
+    }
+}
