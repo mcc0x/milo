@@ -13,8 +13,11 @@ struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
         if matches!(self.0.try_wait(), Ok(None)) {
-            // SAFETY: This is our unreaped disposable server child, not a discovered PID.
-            unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+            // A process ID always fits; one that did not is left to the kill below.
+            if let Ok(pid) = libc::pid_t::try_from(self.0.id()) {
+                // SAFETY: This is our unreaped disposable server child, not a discovered PID.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
             if !soon(|| self.0.try_wait().is_ok_and(|status| status.is_some())) {
                 let _ = self.0.kill();
             }

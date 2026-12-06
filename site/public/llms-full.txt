@@ -2027,6 +2027,8 @@ cargo fmt -- --check               # no diff; the settings are in rustfmt.toml
 cargo test                         # everything passes
 ```
 
+CI runs `cargo clippy --all-targets --locked -- -D warnings` on Linux with Rust 1.91.0, the same toolchain as the portable tests, and a warning there fails the pull request. Those are the warnings that count. A newer toolchain can report others: fix one when the fix still builds with Rust 1.91.0, but it does not hold up a pull request.
+
 After changing the source or macOS installer, also run `sh tests/install.sh`; for Linux run `sh tests/linux-install.sh`. On Windows, use the installer fixture in the [Windows workflow](https://github.com/mcc0x/milo/blob/main/.github/workflows/windows.yml) in a disposable user profile. `cargo test` alone does not exercise the installers.
 
 Then run the program and look at what you changed. Text checks cannot tell you whether a pane looks right.
