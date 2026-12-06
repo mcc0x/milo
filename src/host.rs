@@ -358,7 +358,7 @@ mod tests {
         let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api: server.api });
         let rex = Some(Rex { server, viewers: Some(Viewers::Nobody) });
         let mut out = String::new();
-        Host { name: "studio".into(), rex, command, forwarded: false }.report(&mut out);
+        Host { name: "studio".into(), rex, command, forwarded: false, dormant: false }.report(&mut out);
         out
     }
 
