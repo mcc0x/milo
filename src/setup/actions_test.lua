@@ -122,6 +122,36 @@ rex = {
 }
 assert(loadstring(prefix .. code))()
 
+-- What a question does for each reason Rex gives when it gets no answer.
+-- `ask` runs the action with that reason, and Rex's detail for a failure, as
+-- the reply to its question, and returns what pcall does. A prompt that was
+-- closed and one nobody answered in time both end the action with no error;
+-- only a missing app is told to connect one.
+local function unanswered(ask, no_app)
+  for _, reason in ipairs{ "cancelled", "timeout" } do
+    local done, result = ask(reason)
+    assert(done and result == nil, reason .. ": " .. tostring(result))
+  end
+  local said = {
+    no_client = no_app,
+    busy = "A Rex app is already showing another question. Answer or close it, then try again.",
+    unsupported = "No connected Rex app can show this question. If a Rex app is open, update it. " .. no_app,
+    failed = "Rex could not show this question: The prompt could not be drawn.",
+    later_reason = "Rex could not show this question: later_reason.",
+  }
+  for reason, message in pairs(said) do
+    local done, err = ask(reason, reason == "failed" and "The prompt could not be drawn.\nmore" or nil)
+    -- The caller's own message may go on to say what to do without an app.
+    assert(not done and (err == message or (reason == "no_client" or reason == "unsupported")
+      and err:find(message, 1, true) == 1), reason .. ": " .. tostring(err))
+  end
+  local done, err = ask("failed")
+  assert(not done and err == "Rex could not show this question.", tostring(err))
+end
+local function no_pick(reason, detail)
+  return function() return nil, reason, detail end
+end
+
 -- Commit geometry, not Rex IDs or unrelated work-area dimensions.
 actions.milo_remember_layout(ctx, { scope = "worktree" })
 local argv = commands[1]
@@ -129,6 +159,19 @@ assert(argv[2] == "layout-profile" and argv[3] == "save" and argv[4] == "worktre
 assert(argv[6] == "v1 r 0.320000 0.7 2 uho 111 438000 292000 270000")
 actions.milo_reset_layout(ctx, { scope = "worktree" })
 assert(commands[2][3] == "reset" and commands[2][4] == "worktree")
+
+-- Without a scope both actions ask for one, and save nothing when the question gets no answer.
+for _, name in ipairs{ "milo_remember_layout", "milo_reset_layout" } do
+  unanswered(function(reason, detail)
+    pick_answer = no_pick(reason, detail)
+    local done, result = pcall(actions[name], ctx, {})
+    -- Asking whether the folder is a worktree is the only command run.
+    local last = table.remove(commands)
+    assert(last[3] == "worktree" and #commands == 2)
+    return done, result
+  end, "Choose a scope with a connected Rex app, or pass scope explicitly.")
+end
+pick_answer = nil
 
 -- A user block mixed into the rail must be refused visibly without writing.
 tiled.layout = tree("horizontal", 0.68, leaf(shell), tree("vertical", 0.7, rail, leaf(editor)))
@@ -556,9 +599,24 @@ options_reply = { ok = false, stdout = "", stderr = "This shell is not in a Git 
 ok, why = pcall(actions.milo_new_agent_task, ctx, {})
 assert(not ok and why == "This shell is not in a Git project." and #task_commands() == 4)
 options_reply = { ok = true, stdout = two_agents }
-pick_answer = function() return nil, "no_client" end
-ok, why = pcall(actions.milo_new_agent_task, ctx, {})
-assert(not ok and why:match("connected Rex app") and #task_commands() == 4)
+-- Each of the five questions, a list or a line of text, says why it got no answer and starts nothing.
+for _, given in ipairs{ { {}, {} }, { { "opencode" }, {} }, { { "opencode", "new" }, {} },
+  { { "opencode", "new" }, { "feature/y" } }, { { "opencode", "new", "main" }, { "feature/y" } } } do
+  unanswered(function(reason, detail)
+    local picks, inputs = { unpack(given[1]) }, { unpack(given[2]) }
+    pick_answer = function()
+      if #picks == 0 then return nil, reason, detail end
+      return table.remove(picks, 1)
+    end
+    input_answer = function()
+      if #inputs == 0 then return nil, reason, detail end
+      return table.remove(inputs, 1)
+    end
+    local done, result = pcall(actions.milo_new_agent_task, ctx, {})
+    assert(#task_commands() == 4)
+    return done, result
+  end, "Answer in a connected Rex app, or pass every choice as an argument.")
+end
 task_reply = { ok = false, stdout = "", stderr = "milo: Codex (codex) is not installed on this computer; nothing was created\n" }
 ok, why = pcall(actions.milo_new_agent_task, ctx, { agent = "codex", branch = "b", base = "main", prompt = "" })
 assert(not ok and why == "Codex (codex) is not installed on this computer; nothing was created")
@@ -608,10 +666,15 @@ pick_answer = function(prompt) inspect_prompt(prompt); return nil, "cancelled" e
 actions.milo_layout(ctx)
 pick_answer = function(prompt) inspect_prompt(prompt); return "keep" end
 actions.milo_layout(ctx)
-pick_answer = function(prompt) inspect_prompt(prompt); return nil, "no_client" end
-aborted("in a connected Rex app to confirm")
+unanswered(function(reason, detail)
+  pick_answer = function(prompt) inspect_prompt(prompt); return nil, reason, detail end
+  local done, result = pcall(actions.milo_layout, ctx)
+  assert(#closed == close_count and #splits == add_count)
+  return done, result
+end, "Run Milo: Arrange This Tab in a connected Rex app to confirm the rebuild.")
+local asked = picked
 aborted("Run Milo: Arrange This Tab to rebuild", "milo_outline")
-assert(picked == 3)
+assert(picked == asked)
 
 -- A busy, nested, unreadable, or mixed rail does not ask to close anything.
 local idle_outline = processes[outline.block_id]
@@ -619,7 +682,7 @@ local function unsupported(process)
   processes[outline.block_id] = process
   assert(observe() == "unverified")
   aborted("could not verify what is running")
-  assert(picked == 3)
+  assert(picked == asked)
 end
 unsupported(nil)
 unsupported(running)
@@ -776,7 +839,7 @@ aborted("could not verify that the restored shells are idle")
 ps_reply.stdout = quiet_ps .. "22 1 ttys001\n"
 aborted("could not verify that the restored shells are idle")
 ps_reply.stdout = quiet_ps
-assert(picked == 3)
+assert(picked == asked)
 
 -- Recheck the identity, membership, and any newly started jobs after the picker yields.
 pick_answer = function() processes[outline.block_id] = mac_shell(51, 50); return "rebuild" end
@@ -892,12 +955,13 @@ assert(view[5] == "/my project/docs/migration.md" and #view == 5 and floats[#flo
 window.focused_block_id, session.active_window_id, processes[shell.block_id] = shell.block_id, window.window_id, build
 opened_before = #floats
 
--- Closing the palette opens nothing; no connected app is said; a choice can be passed instead.
-pick_answer = function() return nil, "cancelled" end
-assert(actions.milo_open_output(ctx, {}) == nil)
-pick_answer = function() return nil, "no_client" end
-ok, why = pcall(actions.milo_open_output, ctx, {})
-assert(not ok and why:find("or pass choice", 1, true))
+-- A list that gets no answer opens nothing and says why; a choice can be passed instead.
+unanswered(function(reason, detail)
+  pick_answer = no_pick(reason, detail)
+  local done, result = pcall(actions.milo_open_output, ctx, {})
+  assert(#floats == opened_before)
+  return done, result
+end, "Choose a file in a connected Rex app, or pass choice.")
 pick_answer = nil
 ok, why = pcall(actions.milo_open_output, ctx, { choice = "/etc/passwd" })
 assert(not ok and why == "That file is not in this pane's recent output.")
@@ -1042,10 +1106,15 @@ do
   rex.ui.pick = nil
   refuses("This Rex version cannot open worktrees")
   rex.ui.pick = picker
-  pick_answer = function() return nil, "cancelled" end
-  assert(open_worktree(ctx) == nil and called == 1 and opened == 0)
-  pick_answer = function() return nil, "no_client" end
-  refuses("connected Rex app")
+  local listed = 0
+  unanswered(function(reason, detail)
+    pick_answer = no_pick(reason, detail)
+    local done, result = pcall(open_worktree, ctx)
+    listed = listed + 1
+    -- The worktrees were listed once for the question, and none was checked or opened.
+    assert(called == listed and opened == 0)
+    return done, result
+  end, "Choose the worktree in a connected Rex app.")
   pick_answer = function() return "/not offered" end
   refuses("not offered")
   pick_answer = pick
