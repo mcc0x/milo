@@ -348,7 +348,13 @@ fn doctor_warns_about_settings_shared_by_rex_terminals() {
     let project = Project::new();
     let rex = project.0.join("bin/rex");
     answering_rex(&rex);
+    // Every Rex server looks dormant, so Doctor contacts none, and the host's systemd
+    // is not asked.
+    let systemctl = project.0.join("systemctl");
+    fs::write(&systemctl, "#!/bin/sh\nprintf 'active\\ninactive\\n'\n").unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
     for (endpoint, runtime, shared) in [
+        ("unix:///run/rex/rex.sock", "/run/rex", true),
         ("", "/run/rex", true),
         ("unix:///run/rex/server.sock", "", true),
         ("unix:///run/rex/accounts/alice/server.sock", "/run/rex", false),
@@ -360,6 +366,7 @@ fn doctor_warns_about_settings_shared_by_rex_terminals() {
             .env("REX_BIN_DIR", rex.parent().unwrap())
             .env("REX_SERVER", endpoint)
             .env("REX_RUNTIME_DIR", runtime)
+            .env("MILO_TEST_SYSTEMCTL", &systemctl)
             .arg("doctor")
             .output()
             .unwrap();

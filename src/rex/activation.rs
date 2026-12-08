@@ -73,6 +73,25 @@ impl Surroundings {
     }
 }
 
+impl Surroundings {
+    /// The shared server's own terminals keep `REX_RUNTIME_DIR` at `/run/rex` even when
+    /// the server listens on a custom socket there. Account terminals of the login
+    /// server use a folder under `accounts`.
+    fn shared(&self) -> bool {
+        match self.service(None) {
+            Some(service) => service == Service::Shared,
+            None => self.rex_runtime.as_deref().is_some_and(|dir| {
+                system_service(&dir.join("server.sock")) == Some(Service::Shared)
+                    && !self
+                        .server
+                        .as_deref()
+                        .and_then(|server| socket_path(server.to_str()?))
+                        .is_some_and(|socket| socket.starts_with(dir.join("accounts")))
+            }),
+        }
+    }
+}
+
 fn system_service(socket: &Path) -> Option<Service> {
     let name = socket.strip_prefix("/run/rex").or_else(|_| socket.strip_prefix("/var/run/rex")).ok()?;
     match name.to_str()? {
@@ -84,7 +103,7 @@ fn system_service(socket: &Path) -> Option<Service> {
 
 /// Whether Rex uses the packaged shared server, including from its own shells.
 pub(super) fn shared() -> bool {
-    Surroundings::current().service(None) == Some(Service::Shared)
+    Surroundings::current().shared()
 }
 
 /// How to restart the server at `endpoint`, a server on this computer: the person's own
@@ -235,6 +254,21 @@ mod tests {
         }
         let unknown_runtime = Surroundings { server: None, rex_runtime: None, runtime: None };
         assert_eq!(unknown_runtime.service(Some("/run/user/1000/rex/server.sock")), None);
+    }
+
+    #[test]
+    fn a_shared_terminal_is_known_by_its_runtime_folder_too() {
+        assert!(surroundings(None, Some("/run/rex")).shared());
+        assert!(surroundings(Some("/run/rex/server.sock"), None).shared());
+        // A shared server moved to a custom socket still runs its terminals as one account.
+        assert!(surroundings(Some("unix:///run/rex/rex.sock"), Some("/run/rex")).shared());
+        assert!(surroundings(Some("unix:///var/run/rex/rex.sock"), Some("/var/run/rex")).shared());
+        assert!(!surroundings(Some("unix:///run/rex/accounts/alice/server.sock"), Some("/run/rex")).shared());
+        assert!(!surroundings(Some("unix:///run/rex/login-server.sock"), Some("/run/rex")).shared());
+        assert!(!surroundings(Some("unix:///run/rex/rex.sock"), None).shared());
+        assert!(!surroundings(Some("unix:///run/rex/rex.sock"), Some("/run/rex/accounts/alice")).shared());
+        assert!(!surroundings(None, None).shared());
+        assert!(!surroundings(Some("/tmp/lab/rex.sock"), Some("/tmp/rex")).shared());
     }
 
     /// A stand-in for `systemctl` that notes how it was run and prints `states`.
