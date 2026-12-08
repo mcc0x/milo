@@ -194,39 +194,56 @@ local function pane_changed(ctx, event)
   retitle(window_id)
 end
 
--- Tabs the listener has just arranged, by window ID, with the sizes it asked
--- for. Rex for Mac's Autobalance splits evens out new panes right after they
--- open. That is not a resize anyone chose, so for two seconds nothing in the
--- tab is remembered, and each divider found at an even split is put back, as
--- the app then keeps it. A drag in those two seconds is not remembered either.
--- When they are over, the tab as it then is becomes the starting point, and
--- the next change is remembered as usual. A listener that restarts in between
--- forgets the tab, so the app's balancing is then remembered as on Rex
--- without this.
-local arranged, rebaseline = {}, {}
+-- Tabs the listener has just arranged, with the sizes it asked for, found by
+-- the panes Milo made: a tab moved to another session keeps them and its
+-- watch. Rex for Mac's Autobalance splits evens out new panes right after they
+-- open. That is not a resize anyone chose, so for two seconds after Milo adds
+-- the sidebar nothing in the tab is remembered, and each divider found at an
+-- even split is put back, as the app then keeps it. A drag in those two
+-- seconds is not remembered either. When they are over, the tab as it then is
+-- becomes the starting point, and the next change is remembered as usual. A
+-- listener that restarts in between forgets the tab, so the app's balancing is
+-- then remembered as on Rex without this.
+local watched, rebaseline = {}, {}
 local settle_seconds = 2
 
+-- The watch on a window, if it holds panes Milo arranged and is still watched.
+local function watch_of(window)
+  for _, layer in ipairs(window.layers or {}) do
+    for _, block in ipairs(layer.blocks or {}) do
+      local entry = watched[block.block_id]
+      if entry then return entry end
+    end
+  end
+end
+
 -- Take the window as it is now as the baseline, without comparing it with
--- anything. If Rex cannot show it now, the next view that has it does.
+-- anything. If Rex cannot show the session now, the next view that has the
+-- window does. A window that is gone needs no baseline.
 local function take_baseline(session_id, window_id)
   local view = rex.session.view{ session_id = session_id }
-  local window = view and find_window(view, window_id)
   local last = sessions[session_id]
-  if not window or not last then
-    rebaseline[window_id] = true
+  if not view or not last then
+    rebaseline[window_id] = session_id
     return
   end
-  last.windows[window_id] = memory.snapshot(window)
+  local window = find_window(view, window_id)
+  if window then last.windows[window_id] = memory.snapshot(window) end
 end
 
 local function watch(session_id, window_id, asked)
   if not rex.after or not memory.drifted then return end
-  local entry = { asked = asked, restored = {} }
-  arranged[window_id] = entry
+  local entry = { asked = asked, restored = {}, session_id = session_id, window_id = window_id }
+  for block_id in pairs(asked.blocks) do watched[block_id] = entry end
+  -- Pin which pane sits where now, before anyone could swap them.
+  local view = rex.session.view{ session_id = session_id }
+  local window = view and find_window(view, window_id)
+  if window then memory.drifted(window, asked) end
   rex.after(settle_seconds, function()
-    if arranged[window_id] ~= entry then return end
-    arranged[window_id] = nil
-    take_baseline(session_id, window_id)
+    for block_id, found in pairs(watched) do
+      if found == entry then watched[block_id] = nil end
+    end
+    take_baseline(entry.session_id, entry.window_id)
   end)
 end
 
@@ -234,14 +251,19 @@ end
 -- divider someone else moves meanwhile stays where they put it. Rex has no
 -- conditional resize: a drag that lands between that read and the resize is
 -- still overwritten. A divider counts as put back only once Rex has done it,
--- so a resize that failed is tried again on a later view.
+-- so a resize that failed is tried again on a later view. A tab whose panes
+-- are no longer where Milo put them is left alone for the rest of the watch.
 local function restore(session_id, window_id, entry)
   local tried = {}
-  while true do
+  while not entry.left do
     local view = rex.session.view{ session_id = session_id }
     local window = view and find_window(view, window_id)
-    local dividers = window and memory.drifted(window, entry.asked)
-    if not dividers then return end
+    if not window then return end
+    local dividers = memory.drifted(window, entry.asked)
+    if not dividers then
+      entry.left = true
+      return
+    end
     local move
     for _, found in ipairs(dividers) do
       if found.even and not entry.restored[found.path] and not tried[found.path] then
@@ -268,8 +290,11 @@ local function observe(session_id, revision)
   for _, window in ipairs(view.windows or {}) do
     local id = window.window_id
     local after = memory.snapshot(window)
-    local entry = arranged[id]
-    if entry and memory.drifted(window, entry.asked) then restore(session_id, id, entry) end
+    local entry = watch_of(window)
+    if entry then
+      entry.session_id, entry.window_id = session_id, id
+      restore(session_id, id, entry)
+    end
     local fresh = rebaseline[id]
     rebaseline[id] = nil
     if after then
@@ -449,7 +474,8 @@ rex.on("window_closed", function(ctx, event)
   for block, tab in pairs(waiting[ctx.session_id] or {}) do
     if tab.window_id == event.window_id then forget(ctx.session_id, block) end
   end
-  arranged[event.window_id], rebaseline[event.window_id] = nil, nil
+  -- A tab moved to another session is closed here and keeps its watch there.
+  rebaseline[event.window_id] = nil
   if pending[event.window_id] then flush() end
 end)
 
@@ -457,6 +483,9 @@ rex.on("session_destroyed", function(_, event)
   local id = event.session_id
   if id then
     sessions[id], waiting[id] = nil, nil
+    for window_id, session_id in pairs(rebaseline) do
+      if session_id == id then rebaseline[window_id] = nil end
+    end
     drop_titles(id)
   end
   if next(pending) then flush() end

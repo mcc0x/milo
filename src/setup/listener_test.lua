@@ -1,10 +1,16 @@
 -- Run with Lua 5.1 against listener.lua from a saved layout with new shell tabs on.
 local handlers, timers, splits, windows, processes = {}, {}, {}, {}, {}
+-- The tabs of a second session, "away", that a tab can be moved to.
+local away = {}
+local function tabs_of(session_id)
+  assert(session_id == "project" or session_id == "away", session_id)
+  return session_id == "away" and away or windows
+end
 local saves, revision = {}, 1
 local measured = { rows = 50, owner = "app", desired = {{ client_id = "app", rows = 50 }} }
 local sizes, process_reads = {}, 0
 local function terminal(method, args)
-  assert(args.session_id == "project")
+  tabs_of(args.session_id)
   if method == "size" then return sizes[args.block_id] or measured end
   assert(method == "process")
   process_reads = process_reads + 1
@@ -56,13 +62,13 @@ rex = {
         return nil, "timeout"
       end
       assert(attached, "cannot read a baseline before attach_all")
-      assert(args.session_id == "project")
-      for _, window in ipairs(windows) do
+      local list = tabs_of(args.session_id)
+      for _, window in ipairs(list) do
         for _, block in ipairs(window.layers[1].blocks) do
           block.owner = (sizes[block.block_id] or measured).owner
         end
       end
-      return { windows = windows, revision = revision }
+      return { windows = list, revision = revision }
     end,
     new_split = function(args)
       table.insert(splits, args)
@@ -92,7 +98,7 @@ rex = {
     if method == "server.status" then return { host_id = "host:local" } end
     if method == "session.resize_pane" then
       -- Like Rex, move the split between the two blocks. Milo names the first block on each side.
-      assert(args.session_id == "project")
+      local list = tabs_of(args.session_id)
       resizes[#resizes + 1] = args
       if failing_resizes > 0 or resize_budget == 0 then
         failing_resizes = math.max(failing_resizes - 1, 0)
@@ -112,7 +118,7 @@ rex = {
         end
         return find(split.before) or find(split.after)
       end
-      for _, window in ipairs(windows) do
+      for _, window in ipairs(list) do
         local split = find(window.layers[1].layout)
         if split then
           split.ratio = args.ratio
@@ -711,6 +717,72 @@ width.before.split.before.split.ratio = 0.6666674
 changed()
 close_auto()
 assert(#resizes == 0 and #saves == 1 and saves[1][5]:find(" 600001 299999 100000$"), saves[1] and saves[1][5])
+
+-- Another client moves the tab to another session in its first two seconds.
+-- Rex closes it here and opens it there with the same panes. The watch goes
+-- with the panes: the app's balancing there is put back, and nothing is
+-- remembered in either session until the two seconds are over.
+local function changed_away()
+  revision = revision + 1
+  handlers.session_view_changed({ session_id = "away" }, { revision = revision })
+end
+width = arrange_auto()
+changed()
+local moved = table.remove(windows, 1)
+handlers.window_closed({ session_id = "project" }, { window_id = "auto" })
+changed()
+moved.window_id = "auto-moved"
+away = { moved }
+handlers.window_created({ session_id = "away" }, { window_id = "auto-moved" })
+changed_away()
+evened(width)
+changed_away()
+assert(#resizes == 3 and resizes[3].session_id == "away" and width.ratio == 0.20 and saved_rows(width))
+width.ratio = 0.3
+changed_away()
+assert(#saves == 0, "a drag in the first two seconds is not remembered in the other session either")
+flush_saves()
+assert(#saves == 0)
+width.ratio = 0.35
+changed_away()
+flush_saves()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.300000 ") and saves[1][5]:match("^v1 l 0%.350000 "))
+away = {}
+handlers.window_closed({ session_id = "away" }, { window_id = "auto-moved" })
+
+-- Another client swaps Outline and Usage. Milo's sizes belong to the places
+-- it put them, so the tab is left alone for the rest of the two seconds, also
+-- once the panes are back where they were.
+width = arrange_auto()
+local outline_leaf, usage_leaf = width.before.split.before.split.before, width.before.split.after
+local function swap() outline_leaf.block_id, usage_leaf.block_id = usage_leaf.block_id, outline_leaf.block_id end
+swap()
+evened(width)
+changed()
+assert(#resizes == 0, "swapped panes do not get each other's sizes")
+swap()
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 0)
+
+-- A session that ends without closing its tabs one by one leaves nothing
+-- behind for them, also when Rex could not show a tab as its two seconds ended.
+local function upvalue(fn, name)
+  for i = 1, math.huge do
+    local found, value = debug.getupvalue(fn, i)
+    if not found then return end
+    if found == name then return value end
+  end
+end
+local rebaselines = assert(upvalue(assert(upvalue(handlers.session_view_changed, "observe")), "rebaseline"))
+width = arrange_auto()
+changed()
+failing_views = 1
+flush_saves()
+assert(next(rebaselines), "a tab Rex could not show waits for its next view")
+windows = {}
+handlers.session_destroyed({}, { session_id = "project" })
+assert(next(rebaselines) == nil, "an ended session keeps no tab waiting")
 
 saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 

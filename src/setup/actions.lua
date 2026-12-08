@@ -887,12 +887,13 @@ if ... == "listener" then
   -- then "b" or "a" per side), the ratio asked for, whether it sits where an
   -- even split puts it (within 1e-9: Rex reports 0.5 and 2/3 as exact doubles),
   -- and the blocks on each side for a session.resize_pane request. Nil if the
-  -- tab no longer holds the panes Milo made (`asked.blocks`) in that shape.
+  -- tab no longer holds the panes Milo made (`asked.blocks`) in that shape,
+  -- each where it was the first time this was asked (`asked.leaves`).
   local function drifted(window, asked)
     if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
     local layer = tiled(window)
     if not layer then return end
-    local dividers = {}
+    local dividers, pinning = {}, false
     local function first(node)
       while node.split do node = node.split.before end
       return node.block_id
@@ -907,7 +908,12 @@ if ... == "listener" then
     end
     local function walk(node, want, path)
       if not node then return false end
-      if not want.direction then return node.block_id ~= nil and asked.blocks[node.block_id] == true end
+      if not want.direction then
+        local id = node.block_id
+        if not id or not asked.blocks[id] then return false end
+        if pinning then asked.leaves[path] = id end
+        return asked.leaves[path] == id
+      end
       local split = node.split
       if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
       if split.ratio ~= want.ratio then
@@ -919,7 +925,11 @@ if ... == "listener" then
       end
       return walk(split.before, want.before, path .. "b") and walk(split.after, want.after, path .. "a")
     end
+    -- The first call pins which pane sits at each place; later ones need the same.
+    pinning = not asked.leaves
+    if pinning then asked.leaves = {} end
     if walk(layer.layout, asked, "") then return dividers end
+    if pinning then asked.leaves = nil end
   end
 
   local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted }
