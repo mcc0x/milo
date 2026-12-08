@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod windows;
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, ErrorKind, IsTerminal, PipeReader, Write};
@@ -48,6 +49,11 @@ const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[?1
 // dark, for a pane whose colours are mixed from the terminal's background.
 const ENTER_WASHED: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?2031h";
 const ASK_BACKGROUND: &[u8] = b"\x1b]11;?\x1b\\";
+// Ask for the background after a light or dark switch, then for a device
+// report. OSC 11 answers carry nothing to tell them apart, but a terminal
+// answers in order and always gives the report, so the report marks the end
+// of each question's answer, or that it had none.
+const ASK_BACKGROUND_AGAIN: &[u8] = b"\x1b]11;?\x1b\\\x1b[c";
 const ASK_GRAPHICS: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 // Ask for cell size, then a device report to mark the end of the answers.
 const ASK_END: &[u8] = b"\x1b[16t\x1b[c";
@@ -62,6 +68,9 @@ const LEAVE_WASHED: &[u8] =
     b"\x18\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b[?2031l\x1b[?2004l\x1b[?1004l\x1b[?1003l\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l";
 /// How long after asking a terminal may take to answer and still be waited for on the way out.
 const ANSWER_WAIT: Duration = Duration::from_millis(250);
+/// How long a terminal that owes device reports may give none before Milo
+/// stops expecting them, so one that never answers cannot wedge the matching.
+const GIVE_UP: Duration = Duration::from_secs(3);
 /// How often a program the terminal is lent to is asked after.
 const LEND_LOOK: Duration = Duration::from_millis(250);
 
@@ -206,6 +215,15 @@ fn install(sig: libc::c_int, handler: extern "C" fn(libc::c_int)) -> io::Result<
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// A device report the terminal owes, for the questions it ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    /// The questions asked on the way in.
+    Startup,
+    /// A question about the background after a light or dark switch.
+    Background,
+}
+
 /// Owns the terminal modes until the pane returns or unwinds.
 pub struct Session {
     keyboard: Keyboard,
@@ -223,11 +241,17 @@ pub struct Session {
     /// The terminal switched between light and dark since the background was
     /// last asked for. The question waits for the end of the current frame.
     background_changed: bool,
-    /// Questions about the background sent after a switch and not yet
-    /// answered. The terminal answers in order, so only the last answer counts.
-    backgrounds_asked: usize,
-    /// When to stop waiting for the answers to those questions.
-    backgrounds_due: Option<Instant>,
+    /// A question waiting for room in the terminal. It is written only
+    /// between frames, or finished before the next frame starts.
+    unsent: Vec<u8>,
+    /// The device reports the terminal still owes, oldest first.
+    owed: VecDeque<Owed>,
+    /// The background given for the oldest background question, until its device report.
+    answer: Option<[u8; 3]>,
+    /// When the terminal last gave a device report, or was first owed one.
+    heard: Instant,
+    /// How long the way out waits for an answer to a background question.
+    answer_wait: Duration,
 }
 
 /// How many columns the terminal that standard output is has, or nothing
@@ -292,8 +316,11 @@ impl Session {
             capabilities,
             answers_due: None,
             background_changed: false,
-            backgrounds_asked: 0,
-            backgrounds_due: None,
+            unsent: Vec::new(),
+            owed: VecDeque::new(),
+            answer: None,
+            heard: Instant::now(),
+            answer_wait: ANSWER_WAIT,
         };
         session.engage()?;
         Ok(session)
@@ -332,8 +359,10 @@ impl Session {
         self.cancelled_output = false;
         // The questions below ask for the background as it is now.
         self.background_changed = false;
-        self.backgrounds_asked = 0;
-        self.backgrounds_due = None;
+        self.unsent.clear();
+        self.owed = VecDeque::from([Owed::Startup]);
+        self.answer = None;
+        self.heard = Instant::now();
         // There is no reliable distinction between a pasted control byte and a
         // key until the terminal receives the bracketed-paste mode request.
         let enter = if self.capabilities.asks_background() { ENTER_WASHED } else { ENTER };
@@ -357,67 +386,113 @@ impl Session {
     /// Waits on the keyboard and on what the pane waits for: in `extra`, its
     /// watcher, an external source and a check it left running.
     pub fn wait(&mut self, timeout_ms: i32, extra: [Option<RawFd>; 3]) -> Wait {
-        self.ask_background_again(None);
+        self.queue_background_question();
         if std::mem::take(&mut self.pending_interrupt) {
             return Wait::Interrupted;
         }
-        let wait = wait_for(
-            self.keyboard.as_raw_fd(),
-            &self.signal,
-            self.replies_wait(timeout_ms),
-            extra,
-            false,
-            !self.keys.is_empty(),
-        );
-        self.after_wait(wait)
+        self.wait_between_frames(timeout_ms, extra, false)
     }
 
     pub fn wait_for_open(&mut self, timeout_ms: i32, done: RawFd) -> Wait {
-        self.ask_background_again(Some(done));
+        self.queue_background_question();
         if std::mem::take(&mut self.pending_interrupt) {
             return Wait::Interrupted;
         }
-        let extra = [Some(done), None, None];
-        let wait = wait_for(
-            self.keyboard.as_raw_fd(),
-            &self.signal,
-            self.replies_wait(timeout_ms),
-            extra,
-            true,
-            !self.keys.is_empty(),
-        );
-        self.after_wait(wait)
+        self.wait_between_frames(timeout_ms, [Some(done), None, None], true)
     }
 
-    /// Asks for the background after the terminal switched between light and
-    /// dark. A pane only waits between frames, so the question never lands
-    /// inside one, and a full terminal is waited on as for a frame: keys are
-    /// still read, and `done` ends the wait.
-    fn ask_background_again(&mut self, done: Option<RawFd>) {
-        // The first answer is still due, and it describes the terminal as it is.
-        if !self.background_changed || self.answers_due.is_some() {
-            return;
-        }
-        if !self.capabilities.asks_background() {
-            self.background_changed = false;
-            return;
-        }
-        let written = if self.cancelled_output {
-            self.write_until(CANCEL_FRAME, done, true).map(|()| self.cancelled_output = false)
-        } else {
-            Ok(())
-        }
-        .and_then(|()| self.write_until(ASK_BACKGROUND, done, true));
-        match written {
-            Ok(()) => {
-                self.background_changed = false;
-                self.backgrounds_asked += 1;
-                self.backgrounds_due = Some(Instant::now() + ANSWER_WAIT);
+    /// Waits as `wait_for` does, and meanwhile writes an unsent question
+    /// whenever the terminal has room, never waiting on the terminal alone.
+    fn wait_between_frames(&mut self, timeout_ms: i32, extra: [Option<RawFd>; 3], opening: bool) -> Wait {
+        let until = u64::try_from(timeout_ms).ok().map(|ms| Instant::now() + Duration::from_millis(ms));
+        let mut timeout_ms = timeout_ms;
+        loop {
+            self.send_unsent();
+            let output = (!self.unsent.is_empty()).then(|| self.output.as_raw_fd());
+            let wait = wait_or_write(
+                self.keyboard.as_raw_fd(),
+                &self.signal,
+                self.replies_wait(timeout_ms),
+                extra,
+                opening,
+                !self.keys.is_empty(),
+                output,
+            );
+            if let Some(wait) = wait {
+                return self.after_wait(wait);
             }
-            // The pane opened while the terminal was full; ask after its first frame.
-            Err(_) if self.cancelled_output && !self.stopping() => {}
-            Err(_) => self.background_changed = false,
+            if let Some(until) = until {
+                let left = until.saturating_duration_since(Instant::now()).as_millis();
+                timeout_ms = i32::try_from(left).unwrap_or(i32::MAX);
+            }
         }
+    }
+
+    /// After the terminal switched between light and dark, queues a question
+    /// about its background for the gap before the next frame.
+    fn queue_background_question(&mut self) {
+        if !std::mem::take(&mut self.background_changed) {
+            return;
+        }
+        // A question still unsent is answered as the terminal is once it arrives.
+        if !self.capabilities.asks_background() || !self.unsent.is_empty() {
+            return;
+        }
+        if std::mem::take(&mut self.cancelled_output) {
+            self.unsent.extend_from_slice(CANCEL_FRAME);
+        }
+        self.unsent.extend_from_slice(ASK_BACKGROUND_AGAIN);
+    }
+
+    /// Writes as much of the unsent question as the terminal takes now.
+    fn send_unsent(&mut self) {
+        while !self.unsent.is_empty() && !self.stopping() {
+            match self.output.write(&self.unsent) {
+                Ok(0) => self.drop_unsent(),
+                Ok(n) => {
+                    self.unsent.drain(..n);
+                    if self.unsent.is_empty() {
+                        self.asked();
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => self.drop_unsent(),
+            }
+        }
+    }
+
+    /// Finishes the unsent question before a frame, waiting as the frame would.
+    fn finish_unsent(&mut self, done: Option<RawFd>) -> io::Result<()> {
+        if self.unsent.is_empty() {
+            return Ok(());
+        }
+        let unsent = std::mem::take(&mut self.unsent);
+        match self.write_until(&unsent, done, true) {
+            Ok(()) => {
+                self.asked();
+                Ok(())
+            }
+            Err(e) => {
+                // Ask again in the next gap; the next frame ends the part already written.
+                self.cancelled_output = true;
+                self.background_changed = true;
+                Err(e)
+            }
+        }
+    }
+
+    fn drop_unsent(&mut self) {
+        // Part of it may have been written.
+        self.unsent.clear();
+        self.cancelled_output = true;
+    }
+
+    fn asked(&mut self) {
+        if self.owed.is_empty() {
+            self.heard = Instant::now();
+        }
+        self.owed.push_back(Owed::Background);
     }
 
     fn replies_wait(&self, timeout_ms: i32) -> i32 {
@@ -432,11 +507,6 @@ impl Session {
     }
 
     fn expire_replies(&mut self) -> bool {
-        // A terminal that does not answer is not asked again until it next switches.
-        if self.backgrounds_due.is_some_and(|due| Instant::now() >= due) {
-            self.backgrounds_due = None;
-            self.backgrounds_asked = 0;
-        }
         if self.answers_due.is_some_and(|due| Instant::now() >= due) {
             self.answers_due = None;
             self.keys.push(Key::Answered);
@@ -450,35 +520,55 @@ impl Session {
         self.expire_replies();
         let at = self.keys.len();
         self.input.receive(&mut self.keyboard, &mut self.keys);
+        if !self.owed.is_empty() && self.heard.elapsed() >= GIVE_UP {
+            self.owed.clear();
+            self.answer = None;
+        }
+        // An answer read before a switch describes the appearance before it.
+        let last_switch = self.keys[at..].iter().rposition(|key| *key == Key::Appearance).map_or(at, |i| at + i);
         // Only the terminal we probed may enable uploads. Ignore unsolicited
         // and late replies, but consume their escape strings in the decoder.
         let mut kept = at;
         for read in at..self.keys.len() {
             let key = self.keys[read];
             let waiting = self.answers_due.is_some();
+            // Whether a newer switch is read or waiting to be asked about.
+            let switched = read < last_switch || self.background_changed || !self.unsent.is_empty();
             let keep = match key {
-                Key::Background(_) if waiting => self.capabilities.asks_background(),
-                // After quick switches, only the answer to the last question
-                // describes the terminal as it is now.
-                Key::Background(_) if self.backgrounds_asked > 0 => {
-                    self.backgrounds_asked -= 1;
-                    if self.backgrounds_asked == 0 {
-                        self.backgrounds_due = None;
+                Key::Background(rgb) => match self.owed.front() {
+                    Some(Owed::Startup) => {
+                        let superseded = switched || self.owed.contains(&Owed::Background);
+                        (waiting && self.capabilities.asks_background() && !superseded).then_some(key)
                     }
-                    self.backgrounds_asked == 0
+                    Some(Owed::Background) => {
+                        self.answer = Some(rgb);
+                        None
+                    }
+                    None => None,
+                },
+                Key::Pictures(_) => (waiting && self.capabilities.graphics).then_some(key),
+                Key::CellSize(..) => waiting.then_some(key),
+                Key::Answered => {
+                    self.heard = Instant::now();
+                    match self.owed.pop_front() {
+                        Some(Owed::Startup) => self.answers_due.take().map(|_| key),
+                        // Only the answer to the newest question describes the terminal as it is.
+                        Some(Owed::Background) => {
+                            let answer = self.answer.take();
+                            let superseded = switched || self.owed.contains(&Owed::Background);
+                            answer.filter(|_| !superseded).map(Key::Background)
+                        }
+                        None => None,
+                    }
                 }
-                Key::Background(_) => false,
-                Key::Pictures(_) => waiting && self.capabilities.graphics,
-                Key::CellSize(..) => waiting,
-                Key::Answered => self.answers_due.take().is_some(),
                 // The washes are mixed from the background, which the switch may have changed.
                 Key::Appearance => {
                     self.background_changed = true;
-                    false
+                    None
                 }
-                _ => true,
+                _ => Some(key),
             };
-            if keep {
+            if let Some(key) = keep {
                 self.keys[kept] = key;
                 kept += 1;
             }
@@ -509,6 +599,7 @@ impl Session {
 
     /// Make progress while the terminal is reading, but let termination interrupt backpressure.
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        self.finish_unsent(None)?;
         if self.cancelled_output {
             self.write_until(CANCEL_FRAME, None, true)?;
             self.cancelled_output = false;
@@ -518,6 +609,7 @@ impl Session {
 
     /// The opening thread must be able to hand the terminal back even if it stopped reading.
     pub(crate) fn write_while_open(&mut self, data: &[u8], done: RawFd) -> io::Result<()> {
+        self.finish_unsent(Some(done))?;
         self.write_until(data, Some(done), true)
     }
 
@@ -599,8 +691,11 @@ impl Session {
             capabilities: Capabilities::TEST,
             answers_due: None,
             background_changed: false,
-            backgrounds_asked: 0,
-            backgrounds_due: None,
+            unsent: Vec::new(),
+            owed: VecDeque::new(),
+            answer: None,
+            heard: Instant::now(),
+            answer_wait: ANSWER_WAIT,
         }
     }
 
@@ -617,13 +712,15 @@ impl Session {
         // A pane that closes at once, as when it cannot open, can leave before
         // the terminal has answered. Answers that arrive once the shell has the
         // keyboard back are shown at its prompt and read as typing.
-        // That includes the background asked for again after a switch.
+        // That includes a background asked for again after a switch. Every
+        // question ends in a device report, so wait for as many as are owed.
         let answers = self.answers_due.take();
-        let backgrounds = self.backgrounds_due.take();
-        let asked = if backgrounds.is_some() { std::mem::take(&mut self.backgrounds_asked) } else { 0 };
+        let asked = self.owed.contains(&Owed::Background) && self.heard.elapsed() < GIVE_UP;
+        let owed = std::mem::take(&mut self.owed).len();
+        self.unsent.clear();
         self.background_changed = false;
-        if let Some(due) = answers.into_iter().chain(backgrounds).max() {
-            self.input.drain_answers(&mut self.keyboard, due, answers.is_some(), asked);
+        if let Some(due) = answers.into_iter().chain(asked.then(|| Instant::now() + self.answer_wait)).max() {
+            self.input.drain_answers(&mut self.keyboard, due, owed);
         }
         let leave = if self.capabilities.asks_background() { LEAVE_WASHED } else { LEAVE };
         #[cfg(unix)]
@@ -827,6 +924,7 @@ fn drain_signal(reader: &PipeReader) {
 
 /// Waits for input, a signal, a watcher, an external source, a finished check or a timeout.
 /// Signals always take priority; loading also prioritizes completion over keystrokes.
+#[cfg(test)]
 fn wait_for(
     keyboard: RawFd,
     signal: &PipeReader,
@@ -835,6 +933,20 @@ fn wait_for(
     opening: bool,
     buffered: bool,
 ) -> Wait {
+    wait_or_write(keyboard, signal, timeout_ms, extra, opening, buffered, None).unwrap_or(Wait::Woken)
+}
+
+/// As `wait_for`, but also ends with nothing when `output` has room and
+/// nothing else is ready.
+fn wait_or_write(
+    keyboard: RawFd,
+    signal: &PipeReader,
+    timeout_ms: i32,
+    extra: [Option<RawFd>; 3],
+    opening: bool,
+    buffered: bool,
+    output: Option<RawFd>,
+) -> Option<Wait> {
     let mut fds = [
         crate::sys::pollfd { fd: keyboard, events: crate::sys::POLLIN, revents: 0 },
         // poll() ignores a negative descriptor.
@@ -842,9 +954,10 @@ fn wait_for(
         crate::sys::pollfd { fd: extra[1].unwrap_or(-1), events: crate::sys::POLLIN, revents: 0 },
         crate::sys::pollfd { fd: extra[2].unwrap_or(-1), events: crate::sys::POLLIN, revents: 0 },
         crate::sys::pollfd { fd: signal.as_raw_fd(), events: crate::sys::POLLIN, revents: 0 },
+        crate::sys::pollfd { fd: output.unwrap_or(-1), events: crate::sys::POLLOUT, revents: 0 },
     ];
     let ready = wait_ready(&mut fds, if buffered { 0 } else { timeout_ms });
-    if ready < 0 {
+    Some(if ready < 0 {
         if io::Error::last_os_error().kind() == ErrorKind::Interrupted { Wait::Interrupted } else { Wait::Closed }
     } else if fds[4].revents != 0 {
         drain_signal(signal);
@@ -859,11 +972,15 @@ fn wait_for(
         Wait::External
     } else if fds[3].revents != 0 {
         Wait::Checked
+    } else if fds[1].revents != 0 {
+        Wait::Woken
+    } else if fds[5].revents != 0 {
+        return None;
     } else if ready == 0 {
         Wait::Timeout
     } else {
         Wait::Woken
-    }
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -964,8 +1081,9 @@ mod tests {
     }
 
     /// Reads what the terminal was sent until it has been quiet for `quiet_ms`.
+    /// Only for checking that nothing more comes, which a slow machine cannot fake.
     #[cfg(unix)]
-    fn sent(master: &mut File, quiet_ms: i32) -> Vec<u8> {
+    fn quiet_output(master: &mut File, quiet_ms: i32) -> Vec<u8> {
         let mut output = Vec::new();
         let mut ready = [crate::sys::pollfd { fd: master.as_raw_fd(), events: crate::sys::POLLIN, revents: 0 }];
         while wait_ready(&mut ready, quiet_ms) > 0 {
@@ -977,6 +1095,38 @@ mod tests {
         output
     }
 
+    /// What the session has sent the terminal so far: everything before a
+    /// mark written straight to the terminal after it.
+    #[cfg(unix)]
+    fn sent(terminal: &Session, master: &mut File) -> Vec<u8> {
+        const MARK: &[u8] = b"<sent>";
+        (&terminal.output).write_all(MARK).unwrap();
+        let mut output = Vec::new();
+        while !output.ends_with(MARK) {
+            let mut ready = [crate::sys::pollfd { fd: master.as_raw_fd(), events: crate::sys::POLLIN, revents: 0 }];
+            assert!(wait_ready(&mut ready, 10_000) > 0, "the mark never came: {:?}", String::from_utf8_lossy(&output));
+            let mut byte = [0];
+            master.read_exact(&mut byte).unwrap();
+            output.push(byte[0]);
+        }
+        output.truncate(output.len() - MARK.len());
+        output
+    }
+
+    /// Sends what the terminal says and returns the keys the pane gets for it.
+    /// A last key marks the end, however the input is split.
+    #[cfg(unix)]
+    fn answer(terminal: &mut Session, master: &mut File, said: &[u8]) -> Vec<Key> {
+        master.write_all(&[said, b"\x1b[F"].concat()).unwrap();
+        let mut keys = Vec::new();
+        while keys.last() != Some(&Key::End) {
+            assert!(matches!(terminal.wait(10_000, [None; 3]), Wait::Input));
+            keys.extend(terminal.receive());
+        }
+        keys.pop();
+        keys
+    }
+
     /// A session on a PTY whose first questions have been read and answered.
     #[cfg(unix)]
     fn answered_pty() -> (Session, File, io::PipeWriter) {
@@ -985,21 +1135,23 @@ mod tests {
         master.read_exact(&mut startup).unwrap();
         assert!(startup.starts_with(ENTER_WASHED));
         // The device report ends the answers, as a real terminal's does.
-        master.write_all(b"\x1b[?62;22c").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Answered]);
+        assert_eq!(answer(&mut terminal, &mut master, b"\x1b[?62;22c"), [Key::Answered]);
         (terminal, master, wake)
     }
 
-    /// Sends a light (2) or dark (1) report and lets the pane wait once more,
+    /// Sends a light (2) or dark (1) report, and lets the pane wait once more,
     /// which is when it asks.
     #[cfg(unix)]
     fn switch(terminal: &mut Session, master: &mut File, report: &[u8]) {
-        master.write_all(report).unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().count(), 0, "the report is not a key");
+        assert_eq!(answer(terminal, master, report), [], "the report is not a key");
         assert!(matches!(terminal.wait(0, [None; 3]), Wait::Timeout));
     }
+
+    const LIGHT: &[u8] = b"\x1b[?997;2n";
+    const DARK: &[u8] = b"\x1b[?997;1n";
+    const DEVICE: &[u8] = b"\x1b[?62;22c";
+    const WHITE: &[u8] = b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\";
+    const GREY: &[u8] = b"\x1b]11;rgb:1010/1010/1010\x1b\\";
 
     #[test]
     fn only_a_pane_that_washes_follows_light_and_dark() {
@@ -1009,6 +1161,7 @@ mod tests {
         for sequence in [ENTER, LEAVE] {
             assert!(!sequence.windows(4).any(|w| w == b"2031"));
         }
+        assert_eq!(ASK_BACKGROUND_AGAIN, [ASK_BACKGROUND, b"\x1b[c"].concat());
     }
 
     #[cfg(unix)]
@@ -1016,56 +1169,101 @@ mod tests {
     fn switching_between_light_and_dark_asks_for_the_background_again() {
         let (mut terminal, mut master, _wake) = answered_pty();
 
-        // A background nobody asked for is not taken.
-        master.write_all(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\a").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Char('a')]);
+        // A background nobody asked for is not taken, nor is a device report.
+        assert_eq!(answer(&mut terminal, &mut master, &[WHITE, DEVICE].concat()), []);
 
-        // The switch is not a key, but Milo asks again before it next waits and takes the answer.
-        master.write_all(b"\x1b[?997;2nb").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Char('b')]);
-        assert!(sent(&mut master, 50).is_empty(), "asked before the frame for the key was drawn");
+        // The switch is not a key. Milo asks once the pane waits again, and takes the answer.
+        master.write_all(&[LIGHT, b"b"].concat()).unwrap();
+        let mut keys = Vec::new();
+        while keys.is_empty() {
+            // Read the keys without waiting as the pane does, which is when Milo asks.
+            let mut ready =
+                [crate::sys::pollfd { fd: terminal.keyboard.as_raw_fd(), events: crate::sys::POLLIN, revents: 0 }];
+            assert!(wait_ready(&mut ready, 10_000) > 0);
+            keys.extend(terminal.receive());
+        }
+        assert_eq!(keys, [Key::Char('b')]);
+        assert!(sent(&terminal, &mut master).is_empty(), "asked before the pane waited");
         assert!(matches!(terminal.wait(0, [None; 3]), Wait::Timeout));
-        assert_eq!(sent(&mut master, 200), ASK_BACKGROUND);
-        master.write_all(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Background([255; 3])]);
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        assert_eq!(answer(&mut terminal, &mut master, &[WHITE, DEVICE].concat()), [Key::Background([255; 3])]);
 
-        // One answer per question: a second, unasked one is dropped again.
-        master.write_all(b"\x1b]11;rgb:0/0/0\x1b\\c").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Char('c')]);
-
-        // A terminal that does not answer is not asked again on its own.
-        switch(&mut terminal, &mut master, b"\x1b[?997;1n");
-        assert_eq!(sent(&mut master, 200), ASK_BACKGROUND);
-        terminal.backgrounds_due = Some(Instant::now());
+        // A terminal that gives no background is not asked again on its own.
+        switch(&mut terminal, &mut master, DARK);
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        assert_eq!(answer(&mut terminal, &mut master, DEVICE), []);
         for _ in 0..3 {
             assert!(matches!(terminal.wait(0, [None; 3]), Wait::Timeout));
         }
-        assert!(sent(&mut master, 100).is_empty(), "asked again without a switch");
-        master.write_all(b"\x1b]11;rgb:0/0/0\x1b\\d").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Char('d')]);
+        assert!(sent(&terminal, &mut master).is_empty(), "asked again without a switch");
+        assert_eq!(answer(&mut terminal, &mut master, &[GREY, DEVICE].concat()), []);
     }
 
     #[cfg(unix)]
     #[test]
-    fn after_quick_switches_the_last_one_sets_the_background() {
+    fn a_late_answer_is_not_taken_for_a_newer_question() {
         let (mut terminal, mut master, _wake) = answered_pty();
-        // Light, then dark, before the terminal answers either question.
-        switch(&mut terminal, &mut master, b"\x1b[?997;2n");
-        switch(&mut terminal, &mut master, b"\x1b[?997;1n");
-        assert_eq!(sent(&mut master, 200), [ASK_BACKGROUND, ASK_BACKGROUND].concat());
-        // The answers come in the order asked: light, then dark.
-        master.write_all(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [], "took the answer to a superseded question");
-        master.write_all(b"\x1b]11;rgb:1010/1010/1010\x1b\\").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Background([16; 3])]);
-        assert!(sent(&mut master, 100).is_empty());
+        // Light, then dark, before the terminal answers the first question.
+        switch(&mut terminal, &mut master, LIGHT);
+        switch(&mut terminal, &mut master, DARK);
+        assert_eq!(sent(&terminal, &mut master), [ASK_BACKGROUND_AGAIN, ASK_BACKGROUND_AGAIN].concat());
+        // However long they take, the answers come in the order asked: light, then dark.
+        assert_eq!(answer(&mut terminal, &mut master, &[WHITE, DEVICE].concat()), [], "took a superseded answer");
+        assert_eq!(answer(&mut terminal, &mut master, &[GREY, DEVICE].concat()), [Key::Background([16; 3])]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_that_answers_only_the_newest_question_is_still_heard() {
+        let (mut terminal, mut master, _wake) = answered_pty();
+        switch(&mut terminal, &mut master, LIGHT);
+        switch(&mut terminal, &mut master, DARK);
+        assert_eq!(sent(&terminal, &mut master), [ASK_BACKGROUND_AGAIN, ASK_BACKGROUND_AGAIN].concat());
+        // No background for the first question, only its device report.
+        assert_eq!(answer(&mut terminal, &mut master, DEVICE), []);
+        assert_eq!(answer(&mut terminal, &mut master, &[GREY, DEVICE].concat()), [Key::Background([16; 3])]);
+        // And the same when it all comes at once.
+        switch(&mut terminal, &mut master, LIGHT);
+        switch(&mut terminal, &mut master, DARK);
+        assert_eq!(sent(&terminal, &mut master), [ASK_BACKGROUND_AGAIN, ASK_BACKGROUND_AGAIN].concat());
+        assert_eq!(answer(&mut terminal, &mut master, &[DEVICE, GREY, DEVICE].concat()), [Key::Background([16; 3])]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_read_with_a_newer_switch_is_not_drawn() {
+        let (mut terminal, mut master, _wake) = answered_pty();
+        switch(&mut terminal, &mut master, LIGHT);
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        // The light answer and the next switch to dark come in one read.
+        assert_eq!(answer(&mut terminal, &mut master, &[WHITE, DEVICE, DARK].concat()), []);
+        assert!(matches!(terminal.wait(0, [None; 3]), Wait::Timeout));
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        assert_eq!(answer(&mut terminal, &mut master, &[GREY, DEVICE].concat()), [Key::Background([16; 3])]);
+
+        // The same for the first answer, when a switch follows it in the same read.
+        let (mut terminal, mut master, _wake) = Session::test_pty();
+        let mut startup = [0; ENTER_WASHED.len() + ASK_BACKGROUND.len() + ASK_GRAPHICS.len() + ASK_END.len()];
+        master.read_exact(&mut startup).unwrap();
+        terminal.answers_due = terminal.answers_due.map(|due| due + Duration::from_secs(60));
+        assert_eq!(answer(&mut terminal, &mut master, &[WHITE, LIGHT, DEVICE].concat()), [Key::Answered]);
+        assert!(matches!(terminal.wait(0, [None; 3]), Wait::Timeout));
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        assert_eq!(answer(&mut terminal, &mut master, &[GREY, DEVICE].concat()), [Key::Background([16; 3])]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_that_stops_giving_device_reports_is_not_waited_on_for_ever() {
+        let (mut terminal, mut master, _wake) = answered_pty();
+        switch(&mut terminal, &mut master, LIGHT);
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        terminal.heard -= GIVE_UP;
+        // Milo no longer expects the report, so a later one matches nothing.
+        assert_eq!(answer(&mut terminal, &mut master, &[WHITE, DEVICE].concat()), []);
+        switch(&mut terminal, &mut master, DARK);
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
+        assert_eq!(answer(&mut terminal, &mut master, &[GREY, DEVICE].concat()), [Key::Background([16; 3])]);
     }
 
     #[cfg(unix)]
@@ -1079,26 +1277,93 @@ mod tests {
                 .unwrap();
         let mut startup = [0; ENTER_WASHED.len() + ASK_BACKGROUND.len() + ASK_GRAPHICS.len() + ASK_END.len()];
         master.read_exact(&mut startup).unwrap();
-        master.write_all(b"\x1b[?62;22c").unwrap();
-        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-        assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Answered]);
-        switch(&mut terminal, &mut master, b"\x1b[?997;1n");
-        assert_eq!(sent(&mut master, 200), ASK_BACKGROUND);
+        assert_eq!(answer(&mut terminal, &mut master, DEVICE), [Key::Answered]);
+        switch(&mut terminal, &mut master, DARK);
+        assert_eq!(sent(&terminal, &mut master), ASK_BACKGROUND_AGAIN);
         // However busy the machine is, the answer comes before the wait for it ends.
-        terminal.backgrounds_due = terminal.backgrounds_due.map(|due| due + Duration::from_secs(60));
+        terminal.answer_wait = Duration::from_secs(60);
         let answering = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            master.write_all(b"\x1b]11;rgb:0/0/0\x1b\\").unwrap();
+            master.write_all(&[GREY, DEVICE].concat()).unwrap();
             master
         });
         let started = Instant::now();
         terminal.restore();
-        assert!(started.elapsed() < Duration::from_secs(30), "waited out the deadline after the answer came");
+        assert!(started.elapsed() < Duration::from_secs(30), "waited out the wait after the answer came");
         let mut master = answering.join().unwrap();
         assert_eq!(modes(&keyboard), before);
         // The shell's terminal modes would echo a late answer after the leave sequence.
-        let output = sent(&mut master, 200);
+        let output = quiet_output(&mut master, 200);
         assert_eq!(output, LEAVE_WASHED, "{:?}", String::from_utf8_lossy(&output));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_terminal_does_not_hold_up_keys_or_watchers_while_a_question_waits() {
+        use std::os::fd::OwnedFd;
+        use std::sync::atomic::AtomicBool;
+
+        let (keyboard, mut input) = io::pipe().unwrap();
+        let (mut read, output) = io::pipe().unwrap();
+        let (signal, _signal_writer) = io::pipe().unwrap();
+        let (watcher, mut changed) = io::pipe().unwrap();
+        for fd in [keyboard.as_raw_fd(), output.as_raw_fd(), read.as_raw_fd()] {
+            // SAFETY: The descriptors are open; F_SETFL sets nonblocking mode.
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+        }
+        let mut output = File::from(OwnedFd::from(output));
+        let mut filled = 0;
+        while output.write(&[b'x'; 4096]).is_ok_and(|n| n > 0) {
+            filled += 1;
+        }
+        assert!(filled > 0);
+        let mut terminal = Session::bare(File::from(OwnedFd::from(keyboard)), output, signal);
+        input.write_all(DARK).unwrap();
+        assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
+        assert_eq!(terminal.receive().count(), 0);
+
+        // With the question unsent and no room for it, a key and the watcher still wake the pane.
+        input.write_all(b"q").unwrap();
+        changed.write_all(b"!").unwrap();
+        let extra = [Some(watcher.as_raw_fd()), None, None];
+        let finished = AtomicBool::new(false);
+        let (first, second, stalled) = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let first = terminal.wait(10_000, extra);
+                let keys = terminal.receive().collect::<Vec<_>>();
+                let second = terminal.wait(10_000, extra);
+                finished.store(true, Ordering::Relaxed);
+                ((first, keys), second)
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            while !finished.load(Ordering::Relaxed) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let stalled = !finished.load(Ordering::Relaxed);
+            if stalled {
+                // Make room so a stalled wait can end and the test can report it.
+                let mut chunk = vec![0; 1 << 16];
+                while !finished.load(Ordering::Relaxed) {
+                    let _ = read.read(&mut chunk);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            let (first, second) = waiting.join().unwrap();
+            (first, second, stalled)
+        });
+        assert!(!stalled, "a full terminal held up the pane's events");
+        assert!(matches!(first.0, Wait::Input));
+        assert_eq!(first.1, [Key::Char('q')]);
+        assert!(matches!(second, Wait::Woken));
+
+        // Once there is room, the question goes out before the next frame, never inside it.
+        let mut drained = Vec::new();
+        let _ = read.read_to_end(&mut drained);
+        terminal.write(b"Ready").unwrap();
+        let mut resumed = Vec::new();
+        assert_eq!(read.read_to_end(&mut resumed).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(drained.iter().all(|&b| b == b'x'));
+        assert_eq!(resumed, [ASK_BACKGROUND_AGAIN, b"Ready"].concat());
     }
 
     #[cfg(unix)]
@@ -1127,7 +1392,7 @@ mod tests {
                 written
             });
             // The terminal switches while the loading frame waits on a full terminal...
-            input.write_all(b"\x1b[?997;2n").unwrap();
+            input.write_all(LIGHT).unwrap();
             let until = Instant::now() + Duration::from_secs(5);
             let mut fds = [crate::sys::pollfd { fd: keyboard_fd, events: crate::sys::POLLIN, revents: 0 }];
             while wait_ready(&mut fds, 0) != 0 && Instant::now() < until {
@@ -1135,7 +1400,7 @@ mod tests {
             }
             // ...and then the pane finishes opening, which must end that wait.
             drop(completion);
-            let until = Instant::now() + Duration::from_secs(2);
+            let until = Instant::now() + Duration::from_secs(5);
             while !finished.load(Ordering::Relaxed) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -1160,7 +1425,7 @@ mod tests {
         terminal.write(b"Ready").unwrap();
         let mut resumed = Vec::new();
         assert_eq!(read.read_to_end(&mut resumed).unwrap_err().kind(), ErrorKind::WouldBlock);
-        assert_eq!(resumed, [CANCEL_FRAME, ASK_BACKGROUND, b"Ready"].concat());
+        assert_eq!(resumed, [CANCEL_FRAME, ASK_BACKGROUND_AGAIN, b"Ready"].concat());
     }
 
     #[cfg(unix)]
@@ -1179,13 +1444,14 @@ mod tests {
             let mut startup = vec![0; asked.len()];
             master.read_exact(&mut startup).unwrap();
             assert_eq!(startup, asked);
-            terminal.answers_due = None;
-            master.write_all(b"\x1b[?997;1nq").unwrap();
-            assert!(matches!(terminal.wait(1000, [None; 3]), Wait::Input));
-            assert_eq!(terminal.receive().collect::<Vec<_>>(), [Key::Char('q')]);
+            assert_eq!(
+                answer(&mut terminal, &mut master, &[DEVICE, DARK, b"q"].concat()),
+                [Key::Answered, Key::Char('q')]
+            );
             assert!(matches!(terminal.wait(0, [None; 3]), Wait::Timeout));
+            assert!(sent(&terminal, &mut master).is_empty(), "asked for a background it does not use");
             drop(terminal);
-            assert_eq!(sent(&mut master, 200), LEAVE, "asked for a background it does not use");
+            assert_eq!(quiet_output(&mut master, 200), LEAVE, "told the terminal to stop reports it never asked for");
         }
     }
 

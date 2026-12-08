@@ -126,8 +126,6 @@ pub struct Input {
     pending: Vec<u8>,
     /// An overlong sequence is ignored through its terminator, not decoded as keys.
     discard: Option<Sequence>,
-    /// The terminal's device report arrived, so exit need not drain replies.
-    answered: bool,
     paste: Paste,
 }
 
@@ -183,18 +181,17 @@ impl Input {
     }
 
     /// Reads and drops input until `until`, or sooner once the terminal has
-    /// given what is still due: the last answer to the questions asked on the
-    /// way in, if `answer`, and `backgrounds` more background colours. An
-    /// answer left unread would be the shell's to read once the keyboard is its again.
-    pub fn drain_answers(&mut self, keyboard: &mut Keyboard, until: Instant, answer: bool, mut backgrounds: usize) {
+    /// given the `owed` device reports that end the answers to what it was
+    /// asked. An answer left unread would be the shell's to read once the
+    /// keyboard is its again.
+    pub fn drain_answers(&mut self, keyboard: &mut Keyboard, until: Instant, mut owed: usize) {
         let mut keys = Vec::new();
-        while (answer && !self.answered || backgrounds > 0) && wait_for_sequence(keyboard, until) {
+        while owed > 0 && wait_for_sequence(keyboard, until) {
             self.receive(keyboard, &mut keys);
             if keys.contains(&Key::Eof) {
                 return;
             }
-            let answered = keys.iter().filter(|key| matches!(key, Key::Background(_))).count();
-            backgrounds = backgrounds.saturating_sub(answered);
+            owed = owed.saturating_sub(keys.iter().filter(|key| **key == Key::Answered).count());
             keys.clear();
         }
     }
@@ -234,7 +231,6 @@ impl Input {
     }
 
     fn feed(&mut self, bytes: &[u8], keys: &mut Vec<Key>) {
-        let decoded = keys.len();
         if self.pending.is_empty() {
             let left = decode_input(bytes, &mut self.discard, &mut self.paste, keys);
             self.pending.extend_from_slice(left);
@@ -244,7 +240,6 @@ impl Input {
             let used = self.pending.len() - left;
             self.pending.drain(..used);
         }
-        self.answered |= keys[decoded..].contains(&Key::Answered);
         if self.pending.len() >= READ_SIZE
             && let Some(sequence) = Sequence::of(&self.pending[1..])
         {
