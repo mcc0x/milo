@@ -11,18 +11,19 @@ pub(crate) const HELP: &str = "\
 Usage: milo alerts
        milo alerts telegram CHAT
        milo alerts discord
-       milo alerts use telegram | discord
+       milo alerts ntfy
+       milo alerts use telegram | discord | ntfy
        milo alerts events KIND[,KIND...]
        milo alerts content metadata | text
        milo alerts origin on | off
-       milo alerts test [telegram | discord]
-       milo alerts on|off [telegram | discord]
-       milo alerts notices on|off telegram | discord
-       milo alerts forget telegram | discord
+       milo alerts test [telegram | discord | ntfy]
+       milo alerts on|off [telegram | discord | ntfy]
+       milo alerts notices on|off telegram | discord | ntfy
+       milo alerts forget telegram | discord | ntfy
        milo alerts forget telegram --local-only
 
-Mirror Rex alerts to a Telegram chat, a Discord channel, or both. Forwarding
-is opt-in, and Rex's own notifications stay as they are.
+Mirror Rex alerts to a Telegram chat, a Discord channel, an ntfy topic, or
+any of them. Forwarding is opt-in, and Rex's own notifications stay as they are.
 
 milo alerts shows what is saved, whether mirroring is running, and exactly
 what would be sent.
@@ -30,6 +31,11 @@ telegram CHAT saves a bot and the chat it posts to. CHAT is the chat's number
 or a public channel's @name. The bot's token is asked for, or read from
 standard input; never give it as an argument.
 discord saves a channel's webhook link, asked for in the same way.
+ntfy saves a topic's HTTPS link, such as https://ntfy.sh/TOPIC or a topic on
+a server of your own, and then an access token for a topic that needs one.
+Leave the token empty for a topic anyone may publish to. Both are asked for,
+or read from standard input as two lines. Anyone who knows the name of an
+open topic can read it, so choose one that is hard to guess.
 use selects a saved destination for commands without a provider. It also
 switches mirroring if you have not set independent forwarding choices.
 events chooses the kinds mirrored: blocked, error, done, notification, bell.
@@ -69,6 +75,11 @@ pub(crate) fn command(action: Option<&OsStr>, rest: &[OsString]) -> Result<(), S
         [Some("discord")] => {
             let link = secret("Discord webhook link: ")?;
             alerts.set_discord(&link)?
+        }
+        [Some("ntfy")] => {
+            let link = secret("ntfy topic link: ")?;
+            let token = optional_secret("ntfy access token (empty for none): ")?;
+            alerts.set_ntfy(&link, token.as_deref())?
         }
         [Some("use"), Some(name)] => alerts.choose(destination(name)?)?,
         [Some("events"), Some(list)] => {
@@ -114,7 +125,7 @@ pub(crate) fn command(action: Option<&OsStr>, rest: &[OsString]) -> Result<(), S
 }
 
 fn destination(name: &str) -> Result<Destination, String> {
-    Destination::parse(name).ok_or_else(|| "Destinations are telegram and discord.".into())
+    Destination::parse(name).ok_or_else(|| "Destinations are telegram, discord and ntfy.".into())
 }
 
 fn status(summary: &Summary, place: &str) -> String {
@@ -144,6 +155,11 @@ fn status(summary: &Summary, place: &str) -> String {
 
 /// One line from standard input, asked for without showing it when a person types it.
 fn secret(prompt: &str) -> Result<String, String> {
+    optional_secret(prompt)?.ok_or_else(|| "Nothing was read from standard input, so nothing was saved.".into())
+}
+
+/// Like `secret`, but an empty line or the end of the input means there is none.
+fn optional_secret(prompt: &str) -> Result<Option<String>, String> {
     const LIMIT: u64 = 512;
     let stdin = io::stdin();
     let hidden = stdin.is_terminal().then(|| {
@@ -159,8 +175,8 @@ fn secret(prompt: &str) -> Result<String, String> {
     #[cfg_attr(windows, allow(clippy::drop_non_drop))]
     drop(hidden);
     match read {
-        Ok(_) if !line.trim().is_empty() => Ok(line.trim().to_owned()),
-        _ => Err("Nothing was read from standard input, so nothing was saved.".into()),
+        Ok(_) => Ok(Some(line.trim().to_owned()).filter(|line| !line.is_empty())),
+        Err(_) => Err("Could not read standard input, so nothing was saved.".into()),
     }
 }
 

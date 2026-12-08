@@ -1,9 +1,9 @@
 'use client';
 
 import {createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode} from 'react';
-import {canSaveDraft, canWriteGroup, groupLabels, healthLabels, type AlertDestination, type GroupKey, type Scope, type SessionState, type TransferGroup, type TransferScope} from './session-state';
+import {canSaveDraft, canWriteGroup, groupLabels, healthLabels, type HostedAlertDestination, type GroupKey, type Scope, type SessionState, type TransferGroup, type TransferScope} from './session-state';
 
-export type {AlertDestination, AlertKind, AlertsState, GroupKey, GroupState, PaneRole, PresenceDetails, PresenceState, Scope, SessionState, UsageChoice} from './session-state';
+export type {AlertDestination, AlertKind, HostedAlertDestination, AlertsState, GroupKey, GroupState, PaneRole, PresenceDetails, PresenceState, Scope, SessionState, UsageChoice} from './session-state';
 
 const openingText = 'Opening your local settings…';
 const keepaliveInterval = 5 * 60 * 1000;
@@ -18,9 +18,9 @@ type Confirmation = {title: string; note: string; label: string};
 type Toast = {text: string; error: boolean};
 export type TelegramChat = {id: string; title: string};
 type HostedConnectRequest =
-  | {action: 'start'; provider: AlertDestination}
-  | {action: 'preview'; provider: AlertDestination; deviceKey: string; finishCode?: string};
-type HostedSaveRequest = {provider: AlertDestination; deviceKey: string; finishCode?: string; label: string};
+  | {action: 'start'; provider: HostedAlertDestination}
+  | {action: 'preview'; provider: HostedAlertDestination; deviceKey: string; finishCode?: string};
+type HostedSaveRequest = {provider: HostedAlertDestination; deviceKey: string; finishCode?: string; label: string};
 type HostedSaveResult = {status: number; cleanupConfirmed?: boolean};
 type TransferRead =
   | {action: 'export'; groups: TransferGroup[]; scope: TransferScope}
@@ -121,7 +121,7 @@ function affectsDraft({action}: QueuedAction) {
 
 function publicAction(request: QueuedAction) {
   // A credential in flight is needed only for the authenticated request, never for React.
-  if (request.action === 'alerts' && (request.field === 'telegram' || request.field === 'discord')) {
+  if (request.action === 'alerts' && (request.field === 'telegram' || request.field === 'discord' || request.field === 'ntfy')) {
     return {action: request.action, field: request.field};
   }
   return request;

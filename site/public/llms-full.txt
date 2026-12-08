@@ -41,7 +41,7 @@ From a shell in your project, run `milo` to pick a local pane, or `milo outline`
 
 Run `milo web` in your project to open the [settings dashboard](https://github.com/mcc0x/milo/blob/main/docs/setup.md#browser-editor). It’s built into the CLI and uses the same settings as `milo setup`. No account, Node.js, or separate install is needed.
 
-Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord or Telegram, or show Discord presence. To configure [another Rex host](https://github.com/mcc0x/milo/blob/main/docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
+Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord, Telegram or ntfy, or show Discord presence. To configure [another Rex host](https://github.com/mcc0x/milo/blob/main/docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
 
 **[Anonymous usage counts](https://github.com/mcc0x/milo/blob/main/docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.1 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
 
@@ -350,11 +350,11 @@ The agent runs with the environment of a new shell tab: your login shell's, with
 
 **From the command palette.** **Milo: New Agent Task…** asks the same questions in Rex's own prompts and then runs the same `milo task new`. It uses the project of the shell you run it from. It lists the agents installed on that host and skips the question when only one is; it offers the project's worktrees and **New worktree…**, which asks for a branch and where it starts; then it asks for the task. Closing any question ends the action with nothing created. From `rex do` or a key binding, pass any of `agent`, `worktree`, `branch`, `base` and `prompt` to skip that question: `rex do milo_new_agent_task agent=codex branch=fix/typo base=main prompt="Fix the typo in the README"`. The action answers with the worktree and the session ID. Rex starts actions with a short system search path, so here the agents are looked for on the path your login shell sets up, including what `~/.zshrc` or its like adds.
 
-**On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`. In a session on that host, **Milo: New Agent Task…** runs the host’s own `milo task new` in the same way; see [Milo’s actions in a session on another host](https://github.com/mcc0x/milo/blob/main/docs/setup.md#milos-actions-in-a-session-on-another-host).
+**On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`. Milo first checks that the host's Rex server answers; until then nothing exists there. After that, if the host's answer is lost or its milo reports no result, check Rex sessions on that host before trying again, since the task may already be running.
 
 ## Browser editor
 
-Run `milo web` from the project you want to configure, or choose **Open browser settings** from Milo Home. Milo opens the editor through a short-lived private file so it doesn’t pass the session key to the launcher. On Linux, when Firefox Snap is the default browser, Milo uses `/run/user/UID/snap.firefox` for that file because the browser can’t read the ordinary `/tmp` file. If your browser can’t open the file, open the private link printed in the terminal instead. `milo web --no-open` prints that link without opening a browser. The link is printed at once; a page opened from it waits the moment Milo takes to read your settings. Keep the command running while you edit. The page is served by the Milo executable on this machine, not by usemilo.net. No account, network service, or separate frontend install is needed. Don’t share the link.
+Run `milo web` from the project you want to configure, or choose **Open browser settings** from Milo Home. Milo opens the editor through a short-lived private file so it doesn’t pass the session key to the launcher. On Linux, when Firefox Snap is the default browser, Milo uses `/run/user/UID/snap.firefox` for that file because the browser can’t read the ordinary `/tmp` file. When another Snap or Flatpak browser is the default, Milo writes no file. It says so in the terminal and opens a one-time link to the editor instead. That link holds a short-lived code, not the session key. Only your user account can use it, once, within two minutes; a request from another account on the computer is refused. If your browser can’t open the file or the link, open the private link printed in the terminal instead. `milo web --host` never sends a one-time link: with a Snap or Flatpak browser it doesn’t open one, and tells you to use the printed link. `milo web --no-open` prints that link without opening a browser. The link is printed at once; a page opened from it waits the moment Milo takes to read your settings. Keep the command running while you edit. The page is served by the Milo executable on this machine, not by usemilo.net. No account, network service, or separate frontend install is needed. Don’t share the link.
 
 ![The local editor’s Integrations page for an example worktree, with Rex automation, Discord presence and alert forwarding all off](https://github.com/mcc0x/milo/blob/main/docs/img/web-settings.webp)
 
@@ -415,7 +415,7 @@ Milo never runs a `rex` from the folder you are in or from the Git project aroun
 
 Milo acts on the pane it was run in, never on whichever pane has focus. It knows that pane from `REX_BLOCK`, which Rex sets in every terminal, and lets Rex find the session that holds it. Rex before preview.23 also set `REX_SESSION`; where a terminal still has it, Milo uses that session as before.
 
-The computer’s name stays on that computer and in the pages its editor serves. It is not sent to Telegram, Discord or the relay.
+The computer’s name stays on that computer and in the pages its editor serves. It is not sent to Telegram, Discord, ntfy or the relay.
 
 <picture>
   <source media="(max-width: 600px)" srcset="https://github.com/mcc0x/milo/blob/main/docs/img/web-hosts-mobile.webp">
@@ -424,24 +424,13 @@ The computer’s name stays on that computer and in the pages its editor serves.
 
 ### Milo’s actions in a session on another host
 
-Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. Since Rex Server 1.0.2-preview.1, Rex can run a command on the session’s own host for such an action, and the **Milo:** actions use that to do their work with that host’s Milo: its saved layouts, its folders and its programs. Panes they open there start that host’s `milo`, **Milo: Open File from Terminal Output…** opens the file in that host’s reader, and **Milo: New Agent Task…** runs that host’s `milo task new`. Nothing of your own computer’s, no path and no setting, is sent to that host, and what it answers is read only as plain text.
-
-Each action first asks that host’s Milo for its version. It must be the same version as on your computer, on the search path of that host’s login shell, as for [`milo task new --host`](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task). Otherwise the action stops before it asks, opens or closes anything, and says one of:
+Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. The Milo that action would start, its saved layouts and the folders it knows are your computer’s, not that host’s. So in such a session every **Milo:** action stops before it asks, opens or closes anything, and says:
 
 ```
-This session is on another Rex host where Milo could not run milo 0.2.1, so Milo did nothing. Install milo 0.2.1 on that host, on the search path of its login shell.
-This session is on another Rex host whose Milo is 0.2.0, so Milo did nothing. Install milo 0.2.1 there, the version this computer has.
+This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.
 ```
 
-If that host does not answer within a few seconds, the action stops the same way and says `This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.` An answer that is not in Milo’s form, or longer than any of its answers, is not read at all: the action says `Milo on this session's host gave an answer Milo could not read, so Milo did nothing.`
-
-Only the Rex on your own computer needs to be that new: the host’s server may be older. With an older Rex on your computer, such as Rex Server 1.0.1, every **Milo:** action in a session on another host stops the same way and says:
-
-```
-This session is on another Rex host, and this computer's Rex cannot run Milo there, so Milo did nothing. Update Rex on this computer to use Milo's actions in sessions on other hosts.
-```
-
-Each command runs in a terminal Rex opens in that session and closes again, which you don’t see. Every one adds a few round trips to that host, so an action there takes a little longer than at home. **Milo: Open File from Terminal Output…** gives that host’s Milo at most the last 96 KB of the pane’s output, rather than 256 KB, because Rex passes it as an environment variable.
+This holds whether or not Milo is installed on that host. To start an agent task there, use `milo task new --host HOST` as [described above](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
 
 ### Open another host’s settings
 
@@ -565,10 +554,10 @@ New setups use the full path to Milo, so Claude Code does not need `milo` on its
 
 ## Mirror Rex alerts
 
-Milo can send the same Rex alert to Telegram, Discord, or both. Forwarding is off until you enable it. Rex's own tab marks, sounds and notifications stay as they are: Milo listens to `rex events` and changes no Rex setting.
+Milo can send the same Rex alert to Telegram, Discord, [ntfy](https://ntfy.sh), or any of them together. Forwarding is off until you enable it. Rex's own tab marks, sounds and notifications stay as they are: Milo listens to `rex events` and changes no Rex setting.
 
 ```sh
-milo alerts telegram -1001234567890   # asks for the bot's token; or: milo alerts discord
+milo alerts telegram -1001234567890   # asks for the bot's token; or: milo alerts discord, milo alerts ntfy
 milo alerts                           # what is saved, whether it is running, what would be sent
 milo alerts test                      # one message written by Milo
 milo alerts on                        # starts, and says again what is sent
@@ -582,11 +571,11 @@ milo alerts off                       # ends it at once
 
 In `milo web`, open **Integrations → Alert forwarding** to manage destinations, forwarding switches and lifecycle notices. In `milo setup`, **Workflow → Mirror Rex alerts…** controls global mirroring, event kinds and content, and can test a saved destination. Both ask before turning on forwarding. The terminal setup panel never takes a secret: save one with `milo alerts` or the browser editor.
 
-In the browser, choose **Set up destination** (or **Manage destinations**). For Telegram, enter the bot token and look for a chat in its recent updates. If your chat isn’t listed, message the bot there and try again, or enter the chat ID or public `@channel` yourself. Bots already using a webhook need manual entry; Milo doesn’t disconnect their webhook. Looking for chats doesn’t save a destination or turn on forwarding.
+In the browser, choose **Set up destination** (or **Manage destinations**). For Telegram, enter the bot token and look for a chat in its recent updates. If your chat isn’t listed, message the bot there and try again, or enter the chat ID or public `@channel` yourself. Bots already using a webhook need manual entry; Milo doesn’t disconnect their webhook. Looking for chats doesn’t save a destination or turn on forwarding. For ntfy, enter the topic’s link and, for a topic that needs one, an access token.
 
-Each saved destination has its own forwarding switch and test button. Turn on both switches to send each alert to both places, or test either destination without enabling forwarding. Forgetting one leaves the other connected.
+Each saved destination has its own forwarding switch and test button. Turn on more than one switch to send each alert to each of those places, or test any destination without enabling forwarding. Forgetting one leaves the others connected.
 
-**Lifecycle notices** are optional for each saved destination and off by default. Under **Manage destinations**, turn on **Lifecycle notices** for the chat or channel where you want them. Milo can send a short message there when forwarding is enabled, explicitly paused, or recovers after an interruption. A notice contains only the forwarding state, not the Rex alert, program, host, chat name or reason for the interruption. Milo does not announce each retry. The final pause notice is best effort: turning forwarding off does not wait for the destination to answer. Forgetting or replacing the destination resets its notice choice.
+**Lifecycle notices** are optional for each saved destination and off by default. Under **Manage destinations**, turn on **Lifecycle notices** for the chat, channel or topic where you want them. Milo can send a short message there when forwarding is enabled, explicitly paused, or recovers after an interruption. A notice contains only the forwarding state, not the Rex alert, program, host, chat name or reason for the interruption. Milo does not announce each retry. The final pause notice is best effort: turning forwarding off does not wait for the destination to answer. Forgetting or replacing the destination resets its notice choice.
 
 Changing the recipient or replacing its credential turns off forwarding to that provider until you approve it again. Re-saving identical manual credentials leaves forwarding unchanged. If another editor changes what will be sent while confirmation is open, review the updated details. An old preview Telegram credential without a verifiable chat identity must be paired again; Milo will not guess which DM it belongs to.
 
@@ -598,7 +587,7 @@ See the [Telegram recovery screen on a forwarded host](https://github.com/mcc0x/
 
 **Connect with Milo (requires the hosted service).** The official endpoint is `https://connect.usemilo.net`; the settings dashboard still runs on your device. If the service is not available, use manual setup. For Telegram, confirm in a private DM with Milo’s bot. For Discord, authorize a webhook for your channel. Copy the finish code from the bot’s reply or the confirmation page, then paste it **only in the Milo dashboard where you started pairing**. Pasting or selecting browser autofill opens the destination review. If you type the code, choose **Check connection**. Never send the code to someone who shared a pairing link. The destination is saved only when you choose **Save**; forwarding is enabled separately.
 
-Telegram alerts use the relay; Discord alerts go directly from your device to your channel. Manual setup works without the hosted service. For local development or deployment requirements, see the [relay guide](https://github.com/mcc0x/milo/blob/main/hosted/README.md).
+Telegram alerts use the relay; Discord and ntfy alerts go directly from your device to your channel or ntfy server. ntfy has no **Connect with Milo**. Manual setup works without the hosted service. For local development or deployment requirements, see the [relay guide](https://github.com/mcc0x/milo/blob/main/hosted/README.md).
 
 <picture>
   <source media="(max-width: 600px)" srcset="https://github.com/mcc0x/milo/blob/main/docs/img/web-alerts-mobile.webp">
@@ -621,17 +610,17 @@ The same label choice applies after a worker or Rex restart. It does not change 
 
 If Rex cannot confirm the local server’s identity when Milo subscribes, alerts on that subscription stay unlabeled. Milo tries to verify the host again on the next subscription; it never attaches labels retroactively.
 
-Discord sends one Milo card per alert, with the Milo icon beside the status, inline code for program names and optional text, a localized send time, and a colored edge: amber for attention, red for errors, green for completion, and Milo blue for notifications, bells and connection tests. Telegram keeps its compact text format.
+Discord sends one Milo card per alert, with the Milo icon beside the status, inline code for program names and optional text, a localized send time, and a colored edge: amber for attention, red for errors, green for completion, and Milo blue for notifications, bells and connection tests. Telegram keeps its compact text format. ntfy gets plain text with a title such as `milo - Needs attention`, high priority for attention and errors, and a tag that picks the emoji ntfy shows; a dot or colon in a program's name or text is followed by an invisible space, so that no ntfy app makes a link of it.
 
-**Destinations and secrets.** For Telegram, create a bot with BotFather, add it to the chat or channel, and give Milo the chat's number or a public channel's `@name`. For Discord, create a webhook in the channel's **Integrations** settings and give Milo its link; only `discord.com` webhook links are accepted. The bot token or webhook link is asked for without being shown, or read from standard input, never taken as an argument. On macOS it is kept in your Keychain; elsewhere in `alerts-secrets` in Milo's state folder, readable only by you. Settings pages show whether a secret is saved, never the secret. Saving a second destination while alerts are being mirrored does not move them: switch with `milo alerts use`. `milo alerts forget telegram` or `forget discord` removes one, and `milo setup --remove` removes both and ends mirroring.
+**Destinations and secrets.** For Telegram, create a bot with BotFather, add it to the chat or channel, and give Milo the chat's number or a public channel's `@name`. For Discord, create a webhook in the channel's **Integrations** settings and give Milo its link; only `discord.com` webhook links are accepted. For ntfy, give Milo the topic's whole HTTPS link, such as `https://ntfy.sh/TOPIC` or a topic at the root of a server of your own (`https://ntfy.example.org/TOPIC`), and then an access token (`tk_…`) if the topic needs one. Milo sends the token only to the server in that link. Anyone who knows the name of an open topic on a public server can read it, so choose one that is hard to guess, or protect it with a token. The bot token, webhook link, topic link or access token is asked for without being shown, or read from standard input, never taken as an argument. On macOS it is kept in your Keychain; elsewhere in `alerts-secrets` in Milo's state folder, readable only by you. Settings pages show whether a secret is saved, never the secret. Saving a second destination while alerts are being mirrored does not move them: switch with `milo alerts use`. `milo alerts forget telegram`, `forget discord` or `forget ntfy` removes one, and `milo setup --remove` removes them all and ends mirroring.
 
 **Once, not twice.** One background process mirrors, whatever number of tabs, panes and Rex apps are open. Rex repeats a status each time a program reports it; Milo sends it when a terminal enters a state or changes what it is waiting for. A terminal's bell is sent at most once in 30 seconds, and so is a notification that repeats that terminal's last one.
 
 Deduplication lasts for one continuous Rex subscription. Changing the label or content setting opens a new subscription. If the program reports the same state again after that, Milo can send it again; it does not replay old events. Changing a disclosure does not reset a destination’s rate limit.
 
-**When things go wrong.** Ordinary alerts are spaced about a second apart and limited to 20 a minute. Milo drops excess alerts and says how many were omitted in the next message. If a destination asks it to slow down, Milo waits and retries the alert if the requested wait is within a minute. A failing destination gets up to three attempts per alert. After a confirmed credential refusal, Milo stops automatic sends to that destination, including notices. Check the connection, then re-save it or turn that provider off and on to retry. A refusal by Telegram does not pause Discord, or vice versa. `milo alerts` reports the last outcome.
+**When things go wrong.** Ordinary alerts are spaced about a second apart and limited to 20 a minute. Milo drops excess alerts and says how many were omitted in the next message. If a destination asks it to slow down, Milo waits and retries the alert if the requested wait is within a minute. A failing destination gets up to three attempts per alert. After a confirmed credential refusal, Milo stops automatic sends to that destination, including notices. Check the connection, then re-save it or turn that provider off and on to retry. A refusal by one destination does not pause the others. `milo alerts` reports the last outcome.
 
-**When Rex goes away.** Milo keeps your forwarding choices. One worker listens for fresh events; if it exits unexpectedly, Milo retries it, and if Rex disconnects, Milo waits and reconnects. Repeated failures increase the wait up to 30 seconds. When Rex starts again and starts Milo’s [saved layout listener](https://github.com/mcc0x/milo/blob/main/docs/setup.md#in-rex), a waiting worker reconnects within a few seconds instead of finishing that wait; without the layout integration it reconnects at its next retry. On Linux with Rex’s `rex.socket` unit, Milo asks systemd whether the server is running before each retry and connects only once it is, so mirroring left on does not start a Rex server or bring back one you stopped. Rex does not repeat an alert raised before Milo reconnects. `milo alerts` and Settings distinguish waiting for Rex or retrying the worker from a user pause. `milo alerts off` pauses both destinations, even during a retry. Use `milo alerts off discord` (or `telegram`) to pause just one. Reconnecting Rex or starting the login listener does not undo a pause.
+**When Rex goes away.** Milo keeps your forwarding choices. One worker listens for fresh events; if it exits unexpectedly, Milo retries it, and if Rex disconnects, Milo waits and reconnects. Repeated failures increase the wait up to 30 seconds. When Rex starts again and starts Milo’s [saved layout listener](https://github.com/mcc0x/milo/blob/main/docs/setup.md#in-rex), a waiting worker reconnects within a few seconds instead of finishing that wait; without the layout integration it reconnects at its next retry. On Linux with Rex’s `rex.socket` unit, Milo asks systemd whether the server is running before each retry and connects only once it is, so mirroring left on does not start a Rex server or bring back one you stopped. Rex does not repeat an alert raised before Milo reconnects. `milo alerts` and Settings distinguish waiting for Rex or retrying the worker from a user pause. `milo alerts off` pauses every destination, even during a retry. Use `milo alerts off discord` (or `telegram`, or `ntfy`) to pause just one. Reconnecting Rex or starting the login listener does not undo a pause.
 
 Use **Refresh status** in the browser or `r` in the setup panel to check again without changing forwarding. See [Waiting for Rex and per-destination lifecycle notices](https://github.com/mcc0x/milo/blob/main/docs/img/alert-forwarding-after.webp) in desktop and mobile Settings.
 
@@ -1793,6 +1782,7 @@ See [account setup](https://github.com/mcc0x/milo/blob/main/docs/usage.md#accoun
 | Rex | Remembered pane layouts, floating Reader tabs, shell following, agent tasks in background sessions and access to another host’s local settings dashboard. | [Setup and hosts](https://github.com/mcc0x/milo/blob/main/docs/setup.md) |
 | Discord alerts | Forward selected Rex events to a channel. Pair through Milo or use your own webhook. Delivery goes directly from your device to Discord. | [Alert forwarding](https://github.com/mcc0x/milo/blob/main/docs/setup.md#mirror-rex-alerts) |
 | Telegram alerts | Pair with Milo’s bot in a private chat (delivery uses the hosted relay), or configure your own bot and chat without the relay. Can run alongside Discord. | [Alert forwarding](https://github.com/mcc0x/milo/blob/main/docs/setup.md#mirror-rex-alerts) |
+| ntfy alerts | Forward selected Rex events to an ntfy topic on ntfy.sh or a server of your own, with an optional access token. Delivery goes directly from your device to that server; there is no pairing and no relay. | [Alert forwarding](https://github.com/mcc0x/milo/blob/main/docs/setup.md#mirror-rex-alerts) |
 | Discord Rich Presence | Optionally show Rex activity in Discord. Separate from alerts; session and project names are separate opt-ins. | [Presence and privacy](https://github.com/mcc0x/milo/blob/main/docs/presence.md) |
 | Milo for macOS | Optional menu app for agent quota or local CPU/memory readings, with access to settings. An opt-in **Needs you** section lists the Rex panes whose program waits for you, failed or finished, and jumps to them; it needs no messaging account. Included in the Apple Silicon release; installed separately with `milo menubar install`. | [Menu bar guide](https://github.com/mcc0x/milo/blob/main/docs/usage.md#macos-menu-bar) and [panes that need you](https://github.com/mcc0x/milo/blob/main/docs/usage.md#rex-panes-that-need-you) |
 
@@ -2164,22 +2154,8 @@ was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 Register every action with `action` in `actions.lua`, never with `rex.action`
 directly. Rex for Mac and Rex for Windows run an action on the app's computer
 even when its session is on another host, and name that host's server in
-`ctx.server`. `action` gives every action a `ctx.milo_host`: this computer, or for
-such a session that host, reached with `rex.exec.session` (feature-detected,
-never by version). Run every command and name every Milo path through it
-(`host_of(ctx)`), never through `milo` or `rex.exec` directly, so that nothing
-of this computer's reaches the other host. That host's Milo answers through
-`milo host-call` (`src/setup/host_call.rs`), only when it is the same version,
-in one line of hex: a terminal turns tabs into spaces, trims lines and mixes
-in standard error. Without `rex.exec.session`, or without a matching Milo
-there, `action` refuses before the action's own code runs. The Lua fixtures
-count the actions and check each one on both sides. Read what that host
-returns as hostile: pass `max_bytes` to every `rex.exec.session` call and
-refuse a `truncated` reply, and match it only with anchored patterns or plain
-`string.find`. An unanchored pattern such as `([^\n]*)$`, or a trim such as
-`^%s*(.-)%s*$`, takes time that grows with the square of a long line, and the
-local server runs no other action meanwhile. `milo host-call` runs only the
-helper subcommands the actions use.
+`ctx.server`; `action` refuses such a session before the action's own code
+runs. The Lua fixtures count the actions and check each one.
 
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.
@@ -2277,17 +2253,17 @@ It gives back what it borrowed. A pane lends its terminal (`Pane::lend`, `Sessio
 
 ### Changing alert mirroring
 
-`src/alerts.rs` and the files under `src/alerts/` mirror Rex alerts to Telegram or Discord. An *alert* is an event Rex itself draws attention to; `event.rs` lists them and is the only place that decides. Hear Rex only through `rex events`, as `src/rex.rs` starts it: never read a terminal's screen, a system notification or Rex's socket for an alert. The worker looks for Rex again every 30 seconds at most, so its probe must never start a server: keep the [dormant check](https://github.com/mcc0x/milo/blob/main/CONTRIBUTING.md#asking-a-rex-server-that-may-not-be-running) in `AlertSource`.
+`src/alerts.rs` and the files under `src/alerts/` mirror Rex alerts to Telegram, Discord or ntfy. An *alert* is an event Rex itself draws attention to; `event.rs` lists them and is the only place that decides. Hear Rex only through `rex events`, as `src/rex.rs` starts it: never read a terminal's screen, a system notification or Rex's socket for an alert. The worker looks for Rex again every 30 seconds at most, so its probe must never start a server: keep the [dormant check](https://github.com/mcc0x/milo/blob/main/CONTRIBUTING.md#asking-a-rex-server-that-may-not-be-running) in `AlertSource`.
 
 Mirroring stays off until the user turns it on. The setup screen and the browser editor say what will be sent and ask first; `milo alerts` says it before and `milo alerts on` as it starts. A new field leaves the machine only behind a choice that is off by default, and `message.rs` says so in `sends`. Whatever a program supplied, its short name included, is untrusted: send it through `literal`, and its text through `plain` first.
 
-A secret goes from standard input or the browser editor to `secret.rs` and from there to curl's standard input. Never put one in an argument, a settings file, a status note, a log, or anything sent back to a settings page. Destinations are fixed hosts; do not add one the user can type.
+A secret goes from standard input or the browser editor to `secret.rs` and from there to curl's standard input. Never put one in an argument, a settings file, a status note, a log, or anything sent back to a settings page. Telegram and Discord are fixed hosts; do not add one the user can type. ntfy is the one destination whose server the user names: its link must be HTTPS, it is saved with its token as one secret, and the token goes only to the server in that same entry. Do not let a token be sent anywhere else, or a link that is not HTTPS be saved.
 
 Start every program the mirroring process runs with `fs_ops::spawn`, never `Command::spawn`, `output` or `status`. The worker delivers to each destination on a thread of its own, and macOS has no way to make a pipe that other programs cannot inherit from the start. A program one thread starts while another is making a pipe keeps that pipe open for as long as it runs: a held Telegram request then holds up reading the Discord secret, and with it Discord's delivery.
 
 Lifecycle notice consent is bound to the exact provider credential and, for Telegram, the chat. The versioned local tag is salted separately for each approval; it is not a credential and cannot be used to send a message. Do not accept a missing, unknown, or mismatched tag. If Rust changes the hash algorithm used by the tag, notices require explicit reapproval; regular forwarding and saved connections are unchanged.
 
-`cargo test alerts` runs the unit tests and `cargo test --test alerts` runs the real `milo alerts` against stand-ins: a `rex` that prints the events a test writes, and a server on the loopback address for both destinations. `MILO_ALERTS_TEST_ENDPOINT` names that server, and is refused unless it is `http://127.0.0.1:PORT`. On macOS `MILO_ALERTS_KEYCHAIN` names a keychain file of the test's own, so that tests never touch yours. Only a development build reads either variable: a release build has no setting that changes where a secret is kept or sent, so with `--release` these tests do nothing. No test may use a real token, webhook or chat, or post to Telegram or Discord.
+`cargo test alerts` runs the unit tests and `cargo test --test alerts` runs the real `milo alerts` against stand-ins: a `rex` that prints the events a test writes, and a server on the loopback address for every destination. `MILO_ALERTS_TEST_ENDPOINT` names that server, and is refused unless it is `http://127.0.0.1:PORT`. On macOS `MILO_ALERTS_KEYCHAIN` names a keychain file of the test's own, so that tests never touch yours. Only a development build reads either variable: a release build has no setting that changes where a secret is kept or sent, so with `--release` these tests do nothing. No test may use a real token, webhook or chat, or post to Telegram, Discord or ntfy.
 
 `cargo test --test alerts real_rex -- --ignored` exercises the real event subscription against an installed Rex, still with a loopback destination and a throwaway home, settings, state, keychain and socket. Set `MILO_TEST_REX` if the executable isn't on `PATH`. The test stops and restarts only its own server, then checks that a fresh program-status alert arrives exactly once without re-enabling forwarding. The non-ignored tests use the controllable stream to exercise flapping, worker exits and a pause during backoff.
 
@@ -2303,7 +2279,7 @@ Lifecycle notice consent is bound to the exact provider credential and, for Tele
 
 `src/setup/transfer.rs` writes and reads bundles. A key travels only if a `Group` lists it. Never list an account, a token, a destination, an integration switch or anything from the state folder, and keep the test that seeds those and searches the bundle for them. An import changes files only through `files::install`, so that it is all or nothing and stops when a file is not what the preview read; its undo record may name only files below the settings folder. A project is matched by `git::root_commit` or by the person, never by a name or a path.
 
-Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. It also runs Milo's actions from A's Rex file in a session on B, with a stand-in for the Rex app that relays the action's calls to B, as Rex for Mac does: with `MILO_TEST_REX` naming a Rex whose Lua has `rex.exec.session` it checks that B's Milo does the work and that an action does nothing once B has no Milo, and with an older Rex that every action refuses. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
+Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
 
 ### Asking a Rex server that may not be running
 
@@ -2512,7 +2488,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/alerts/message.rs` | Words an alert, strips a program's text of mentions, and says what is sent. |
 | `src/alerts/relay.rs` | Pairs a destination and forwards Telegram alerts through Milo's relay, or a loopback one in development. |
 | `src/alerts/secret.rs` | Keeps a destination's secret in the macOS Keychain or a private file. |
-| `src/alerts/send.rs` | Posts one message with curl and classifies the answer. |
+| `src/alerts/send.rs` | Posts one message with curl, with a bearer token if the destination has one, and classifies the answer. |
 | `src/alerts/telegram.rs` | Finds the chats in a bot's recent updates, within limits, to offer as destinations. |
 | `src/alerts/tests.rs` | Checks alerts, messages, settings, secrets and the request. |
 | `src/diff.rs` | Parses whole-file diffs and marks what changed within a line. |
@@ -2610,7 +2586,6 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/setup/doctor.rs` | Inspects the installation without starting Rex, and repairs or removes the integration with setup's ownership checks. |
 | `src/setup/draw.rs` | Draws setup in a full tab or a narrow rail. |
 | `src/setup/files.rs` | Checks, replaces, and restores files changed by setup. |
-| `src/setup/host_call.rs` | Runs the Rex actions' helpers for an action on another host and answers in one line of hex. |
 | `src/setup/install.rs` | Coordinates setup saves, Rex reloads, and listener changes. |
 | `src/setup/layout.rs` | Reads and writes layout choices and generates Lua files. |
 | `src/setup/listener.lua` | Remembers divider changes on managed rails and optionally arranges new shell tabs and titles unnamed ones. |
@@ -2679,7 +2654,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/usage/time.rs` | Parses reported timestamps with enough precision to order them. |
 | `src/walk.rs` | Lists files and folders outside Git. |
 | `src/watch.rs` | Delivers macOS file-change notifications to the pane loop. |
-| `src/web.rs`, `src/web/` | Serves the embedded settings editor on loopback and authenticates its requests. `remote.rs` opens another host's editor here through a Rex forward and ends both. |
+| `src/web.rs`, `src/web/` | Serves the embedded settings editor on loopback and authenticates its requests. `launch.rs` hands the browser its link through an owner-only page, or a one-time link that only this user's loopback connection can redeem for a Snap or Flatpak browser. `remote.rs` opens another host's editor here through a Rex forward and ends both. |
 | `dashboard/app/`, `dashboard/components/` | Next.js App Router entry point and React settings sections. Run `bun run build` in `dashboard/` after changing the UI, and commit its generated `dashboard/bundle/` alongside the source. Cargo embeds that bundle without installing frontend tooling. |
 | `src/when.rs` | Works out local dates and wording for ages and durations. |
 | `src/width.rs` | Measures and shortens text in terminal columns. |
@@ -2719,7 +2694,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `tests/reader_bench.rs` | Times the reader's first frame and scrolling on generated files. |
 | `tests/reader_bench/baseline-6199085.tsv` | Records those times for one revision on the machine named in its header. |
 | `tests/relay-container.sh` | Runs the relay image without a network: no start without its volume, no root, and pairing only for the canonical host. |
-| `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor, a settings bundle and Milo's Rex actions across two disposable Rex servers, and checks the first host's files stay as they were. |
+| `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor and a settings bundle across two disposable Rex servers, and checks the first host's files stay as they were. |
 | `tests/rex_lab.rs` | Exercises Rex layouts and presence on a disposable server, edits files in floating reader tabs, opens a floating review of an agent-supplied patch, copies review notes without touching other panes, starts agent tasks from the command line and the Rex action, and opens files named in a pane's output. |
 | `tests/settings_cli.rs` | Runs `milo settings` in a home of its own: a worktree export refused, with no bundle written, while its layer is one the panes ignore, and a fresh undo that takes back an import or finishes an undo a stopped Milo left part way, keeping a file someone changed since. |
 | `tests/settings-bench.py` | Times settings requests, a competing save and first state beside a responding Rex stand-in. |
