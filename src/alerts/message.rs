@@ -23,7 +23,7 @@ const MILO_ICON: &str = "https://usemilo.net/apple-touch-icon.png";
 /// UTC send time for Discord's localized embed footer, fixed across delivery retries.
 #[cfg(unix)]
 fn discord_timestamp() -> String {
-    let now = libc::time_t::try_from(crate::when::now()).unwrap_or(0);
+    let now = i128::from(crate::when::now()).try_into().unwrap_or(0);
     let mut utc = std::mem::MaybeUninit::uninit();
     // SAFETY: both pointers are valid for this call, which writes nothing outside the tm.
     if unsafe { libc::gmtime_r(&now, utc.as_mut_ptr()) }.is_null() {

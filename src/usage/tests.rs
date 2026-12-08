@@ -46,7 +46,7 @@ const STATUS: &[u8] = br#"{
 }"#;
 
 fn iso(seconds: i64) -> String {
-    let ts = libc::time_t::try_from(i128::from(seconds)).unwrap();
+    let ts = i128::from(seconds).try_into().unwrap();
     // SAFETY: Zero is valid for the integer fields and the raw timezone pointer.
     let mut time: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: ts is readable and time is writable for gmtime_r.

@@ -101,29 +101,93 @@ jobs:
       - name: Verify the source package builds
         run: cargo +1.91.0 package --locked
 
-  linux-candidate:
-    name: Standalone Linux x86-64 release candidate
+  linux-build:
+    name: Build and test static Linux ${{ matrix.arch }}
     needs: impact
     if: >-
       ${{ !cancelled() && (!inputs.distribution_counts || needs.impact.result == 'success')
           && (needs.impact.result != 'success' || needs.impact.outputs.linux != 'false') }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    # Each leg sets only its own architecture's output, so both survive the matrix.
+    outputs:
+      x86_64: ${{ steps.build.outputs.x86_64 }}
+      aarch64: ${{ steps.build.outputs.aarch64 }}
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Reproduce in pinned Jammy containers and install without a compiler or network
+      - run: test "$(uname -m)" = "$ARCH"
+      - name: Build once in the pinned Jammy builder
+        id: build
         env:
           MILO_DISTRIBUTION_COUNTS: ${{ inputs.distribution_counts && '1' || '' }}
-        run: sh .github/ci/qualify-linux.sh "$RUNNER_TEMP/assets"
+        run: |
+          sh .github/ci/qualify-linux.sh --build-only "$RUNNER_TEMP/build"
+          read -r sum name < "$RUNNER_TEMP/build/SHA256SUMS"
+          test "$name" = "milo-$ARCH-unknown-linux-musl"
+          echo "$ARCH=$sum" >> "$GITHUB_OUTPUT"
+      - name: Run the test suite against musl on this architecture
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --target "$ARCH-unknown-linux-musl"
+          command -v sqlite3 || (sudo apt-get update && sudo apt-get install -y sqlite3)
+          cargo +1.91.0 test --locked --target "$ARCH-unknown-linux-musl"
+
+  linux-candidate:
+    name: Standalone Linux ${{ matrix.arch }} release candidate
+    needs: [impact, linux-build]
+    if: >-
+      ${{ !cancelled() && needs.linux-build.result == 'success'
+          && (!inputs.distribution_counts || needs.impact.result == 'success')
+          && (needs.impact.result != 'success' || needs.impact.outputs.linux != 'false') }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      ASSET: milo-${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild to the other job's bytes and stage one installer for both architectures
+        env:
+          MILO_DISTRIBUTION_COUNTS: ${{ inputs.distribution_counts && '1' || '' }}
+          X86_64: ${{ needs.linux-build.outputs.x86_64 }}
+          AARCH64: ${{ needs.linux-build.outputs.aarch64 }}
+        run: sh .github/ci/qualify-linux.sh "$RUNNER_TEMP/assets" "$X86_64" "$AARCH64"
       - name: Exercise the installed executable in tmux and headless settings
         run: |
+          command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
           sh tests/linux-install.sh
           sh tests/linux-candidate.sh "$RUNNER_TEMP/assets"
+      - name: Exercise the same bytes on Alpine's musl and BusyBox
+        run: |
+          # The staged files are private to the runner's user, so the tester gets its ID.
+          docker run --rm -e TESTER="$(id -u)" -v "$PWD/tests:/tests:ro" -v "$RUNNER_TEMP/assets:/assets:ro" \
+            alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab sh -ec '
+              apk add -q tmux git python3 binutils
+              adduser -D -u "$TESTER" tester
+              su tester -c "sh /tests/linux-candidate.sh /assets"
+            '
       - name: Verify the pinned reporting endpoint in the sealed ELF
         if: inputs.distribution_counts
-        run: grep -aFq 'https://counts.usemilo.net/v1/counts' "$RUNNER_TEMP/assets/milo-x86_64-unknown-linux-gnu"
+        run: grep -aFq 'https://counts.usemilo.net/v1/counts' "$RUNNER_TEMP/assets/$ASSET"
       - name: Seal the tested Linux release files for offline qualification
         if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/prepare-')) && inputs.recipient != ''
         env:
@@ -131,7 +195,7 @@ jobs:
         run: |
           printf '%s' "$RECIPIENT" | base64 -d > "$RUNNER_TEMP/recipient.pem"
           cd "$RUNNER_TEMP/assets"
-          tar -cf "$RUNNER_TEMP/milo-linux.tar" milo-x86_64-unknown-linux-gnu install-linux.sh SHA256SUMS
+          tar -cf "$RUNNER_TEMP/milo-linux.tar" "$ASSET" install-linux.sh SHA256SUMS
           openssl smime -encrypt -aes256 -binary -outform DER -in "$RUNNER_TEMP/milo-linux.tar" \
             -out "$RUNNER_TEMP/milo-linux.tar.p7m" "$RUNNER_TEMP/recipient.pem"
           cat SHA256SUMS
@@ -139,7 +203,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/prepare-')) && inputs.recipient != ''
         with:
-          name: milo-linux-x86_64-${{ github.sha }}
+          name: milo-linux-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/milo-linux.tar.p7m
           if-no-files-found: error
           retention-days: 14
