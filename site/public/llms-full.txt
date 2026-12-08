@@ -107,7 +107,7 @@ Run `milo compare main topic` to [review what a branch changed from its merge ba
 
 ## Agent tasks
 
-In Rex, start a coding agent on a task without leaving your pane. `milo task new --branch fix/login --base origin/main --agent claude --prompt "Fix the login redirect"` adds a Git worktree for the branch and opens Claude Code, Codex, oh-my-pi or OpenCode there, in a new Rex session that starts in the background with the agent's full interactive screen. **Milo: New Agent Task…** in the command palette asks the same questions. Milo starts only the agent you name, never switches your checkout, and never pushes, merges or cleans up. See [starting an agent task](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
+In Rex, start a coding agent on a task without leaving your pane. `milo task new --branch fix/login --base origin/main --agent claude --prompt "Fix the login redirect"` adds a Git worktree for the branch and opens Claude Code, Codex, oh-my-pi, OpenCode, Pi, Gemini CLI or GitHub Copilot CLI there, in a new Rex session that starts in the background with the agent's full interactive screen. **Milo: New Agent Task…** in the command palette asks the same questions. Milo starts only the agent you name, never switches your checkout, and never pushes, merges or cleans up. See [starting an agent task](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
 
 ## What works in each terminal
 
@@ -327,7 +327,7 @@ session session:01a212ce-82f4-7ed0-bdb4-88aa2edd12fa
 
 The checkout you run the command from is never switched or changed. `--project DIR` names the project when the current folder is not in it.
 
-**Which agent.** `--agent` is `claude`, `codex`, `omp` or `opencode`. Milo starts each the way its own documentation starts an interactive session with a first message, never a print or one-shot mode:
+**Which agent.** `--agent` is `claude`, `codex`, `omp`, `opencode`, `pi`, `gemini` or `copilot`. Milo starts each the way its own documentation starts an interactive session with a first message, never a print or one-shot mode:
 
 | Agent | `--agent` | Started as | Checked with |
 | --- | --- | --- | --- |
@@ -335,14 +335,21 @@ The checkout you run the command from is never switched or changed. `--project D
 | Codex | `codex` | `codex -- PROMPT` | 0.171.0 |
 | oh-my-pi | `omp` | `omp launch -- PROMPT` | 19.1.1 |
 | OpenCode | `opencode` | `opencode --prompt=PROMPT` | 1.19.6 and 2.4.1 |
+| Pi | `pi` | `pi -- PROMPT` | Source of 1.8.0 |
+| Gemini CLI | `gemini` | `gemini --prompt-interactive=PROMPT` | Source of 0.72.1 |
+| GitHub Copilot CLI | `copilot` | `copilot --interactive=PROMPT` | Command reference, 1.0.122 |
+
+The last three were checked against their own source or reference and with stand-in programs, not by running the agents themselves. Crush is not offered: it has no way to open its interactive screen with a first message. `crush run` answers one prompt and exits, and its `--prompt` option replaces one of its built-in system prompts.
 
 The agent must be installed: its program is looked for by that name on your shell's search path. If it is not there, Milo says which agent is missing and stops before any worktree or session exists. It never starts a different agent in its place. Online usage accounts such as OpenRouter are not agents and cannot be started.
 
-**The prompt.** `--prompt TEXT` is the agent's first message. It reaches the agent as one argument, exactly as written: no shell reads it, so quotes, `$(…)`, backticks and a leading dash are only text. The agent then reads it as it reads anything you type to it, so a slash command or an `@file` mention means what it means there. Without `--prompt` the agent opens idle. One limit: Claude Code runs a prompt that is a single bare word, such as `doctor`, as its own command of that name, so Milo refuses a one-word prompt for it and asks for a few words.
+**The prompt.** `--prompt TEXT` is the agent's first message. It reaches the agent as one argument, exactly as written: no shell reads it, so quotes, `$(…)`, backticks and a leading dash are only text. The agent then reads it as it reads anything you type to it, so a slash command or an `@file` mention means what it means there. Without `--prompt` the agent opens idle. Two limits: Claude Code runs a prompt that is a single bare word, such as `doctor`, as its own command of that name, so Milo refuses a one-word prompt for it and asks for a few words. Pi reads a prompt that begins with `@` as a file to attach, so Milo refuses one for Pi; start with a word and mention the file after it.
 
 **What it does when something fails.** Everything that can be refused is checked first: the project, the agent, the branch, the base, the folder, and that a Rex server answers. Until then nothing has been created. If a later step fails, Milo reports what it can confirm, for example `Created worktree … on new branch …; it was not removed`. If Rex doesn't confirm the launch, check its sessions before trying again: Rex may have created the session even if the reply didn't arrive. Milo doesn't repeat the request. Milo never deletes a worktree, a branch or a session it made, and never pushes, opens a pull request, merges or cleans up. Remove a worktree you no longer want with `git worktree remove`. An agent may ask whether it should trust the new folder before it reads your prompt; that question is the agent's, and Milo does not answer it.
 
 The agent runs with the environment of a new shell tab: your login shell's, with its interactive startup files read. An agent that starts and then exits within a moment is reported as a failure, and its session stays open so that you can read why.
+
+**After the Rex server restarts.** Rex decides whether a task's agent comes back, and Milo writes no rule for it. Rex brings an agent back only when the agent tells it how to resume and a rule trusts that command. Rex 1.0.1 ships such rules, and its [Session Restore](https://www.superlogical.com/rex/docs/features/session-restore) page lists which agents report: Claude Code through the hook `rex skill setup` installs, and Pi from 1.7.0. Codex, OpenCode, Gemini CLI and GitHub Copilot CLI have a rule but report nothing yet, and oh-my-pi is not listed. A task whose agent does not come back keeps its session and name, with a shell in the worktree in place of the agent.
 
 **If you interrupt a launch.** Milo reports a worktree it already created without removing it. If interrupted while Git is still adding it, check `git worktree list`. If interrupted while waiting for Rex, check whether the session exists before retrying; Milo may not know whether Rex created it.
 
@@ -1756,7 +1763,7 @@ Milo works in a supported terminal without Rex or a connected account. Pick the 
 | oh-my-pi (OMP) | Saved Codex and Claude limit reports contribute to those tools’ readings, not a separate OMP quota. |
 | OpenCode | Today’s recorded tokens, steps and estimated cost from its local database. Not a remaining quota. |
 
-**Agent tasks** are separate too. `milo task new`, or **Milo: New Agent Task…** in the Rex command palette, starts Claude Code, Codex, oh-my-pi or OpenCode in a Git worktree and a background Rex session of its own, with the agent's full interactive screen. It starts only the agent you name, only if it is installed, and passes your prompt as written. Online provider accounts are not agents and cannot be started. See [starting an agent task](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
+**Agent tasks** are separate too. `milo task new`, or **Milo: New Agent Task…** in the Rex command palette, starts Claude Code, Codex, oh-my-pi, OpenCode, Pi, Gemini CLI or GitHub Copilot CLI in a Git worktree and a background Rex session of its own, with the agent's full interactive screen. It starts only the agent you name, only if it is installed, and passes your prompt as written. Online provider accounts are not agents and cannot be started. See [starting an agent task](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
 
 **Agent patch review** is separate from usage detection: a harness that can hand over a recorded patch can use `milo review PATCH`. This shows that patch rather than treating every change in the worktree as the agent’s. See the [Milo agent skill](https://github.com/mcc0x/milo/blob/main/skills/milo/SKILL.md).
 
@@ -1860,7 +1867,7 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
 | `milo compare BASE [TIP] [--print \| --first FILE \| --open FILE]` | Reviews from the merge base to the tip (`HEAD` by default). The user can mark progress in the file list and copy notes anchored to the pinned commits. |
 | `milo compare --between OLD NEW [--print \| --first FILE \| --open FILE]` | Compares the two named local snapshots directly, even without a common ancestor. It has no review marks or notes. |
 | `milo tabs [--last]` | Lists the reader tabs remembered for this worktree: the last tabs and the user's named sets. The user previews a list and chooses what reopens; in a reader, `Ctrl-T` shows the same lists and saves a set. It needs a terminal, and has no option that reopens or saves anything unattended. |
-| `milo task new --agent AGENT (--branch NAME [--base REF] \| --worktree DIR) [--prompt TEXT]` | Starts `claude`, `codex`, `omp` or `opencode` interactively in a Git worktree and a background Rex session. Prints `worktree DIR` and `session ID`. Pass the prompt as one quoted argument. `--host HOST --project DIR` starts it on another Rex host. |
+| `milo task new --agent AGENT (--branch NAME [--base REF] \| --worktree DIR) [--prompt TEXT]` | Starts `claude`, `codex`, `omp`, `opencode`, `pi`, `gemini` or `copilot` interactively in a Git worktree and a background Rex session. Prints `worktree DIR` and `session ID`. Pass the prompt as one quoted argument. `--host HOST --project DIR` starts it on another Rex host. |
 | `milo setup` | Opens terminal settings. In Rex it can also manage the sidebar layout. |
 | `milo web [--port PORT] [--no-open]` | Opens the settings dashboard on loopback. |
 | `milo ssh [-F CONFIG] HOST` | Run by a person in a Rex shell: logs in with their ssh and lets that tab's Outline and History follow the shell on HOST, read-only, until logout. Needs `milo` on HOST. Interactive; do not run it for the person. |
@@ -2692,7 +2699,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `tests/reader_bench/baseline-6199085.tsv` | Records those times for one revision on the machine named in its header. |
 | `tests/relay-container.sh` | Runs the relay image without a network: no start without its volume, no root, and pairing only for the canonical host. |
 | `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor and a settings bundle across two disposable Rex servers, and checks the first host's files stay as they were. |
-| `tests/rex_lab.rs` | Exercises Rex layouts and presence on a disposable server, edits files in floating reader tabs, opens a floating review of an agent-supplied patch, copies review notes without touching other panes, starts agent tasks from the command line and the Rex action, and opens files named in a pane's output. |
+| `tests/rex_lab.rs` | Exercises Rex layouts and presence on a disposable server, edits files in floating reader tabs, opens a floating review of an agent-supplied patch, copies review notes without touching other panes, starts agent tasks from the command line and the Rex action, brings a Pi task back after the server restarts, and opens files named in a pane's output. |
 | `tests/settings_cli.rs` | Runs `milo settings` in a home of its own: a worktree export refused, with no bundle written, while its layer is one the panes ignore, and a fresh undo that takes back an import or finishes an undo a stopped Milo left part way, keeping a file someone changed since. |
 | `tests/settings-bench.py` | Times settings requests, a competing save and first state beside a responding Rex stand-in. |
 | `tests/site-container.sh` | Runs the website image on loopback: pages, redirects that name a path only, the 404 page, no root and a clean stop. |

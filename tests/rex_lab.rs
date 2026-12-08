@@ -1410,6 +1410,86 @@ fn a_task_starts_its_agent_in_a_background_session_from_the_command_line_and_the
     assert_eq!(trees, ["task-one", "task-two"]);
 }
 
+/// A Pi task comes back after the server restarts, because Pi reports how to
+/// resume itself and Rex trusts that command. The stand-in reports as Pi 1.7.0
+/// and later do, through the Program Resume Protocol, then stays. An agent
+/// that reports nothing comes back as a shell in its worktree.
+#[test]
+#[ignore = "needs an installed Rex; starts a disposable server"]
+fn a_pi_task_resumes_after_the_server_restarts_and_an_agent_that_reports_nothing_does_not() {
+    const UUID: &str = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
+    let mut lab = Lab::start();
+    let [first, _] = lab.worktrees();
+    let runs = lab.root.join("pi-runs");
+    let pi = format!(
+        r#"#!/bin/sh
+{{ pwd; printf '%s\n' "$#"; printf '%s\n' "$@"; }} >>'{runs}'
+if [ "$1" != --session ] && [ -n "$OSC7577_TOKEN" ]; then
+  b() {{ printf '%s' "$1" | base64 | tr -d '\n'; }}
+  if command -v sha256sum >/dev/null; then hash=sha256sum; else hash='shasum -a 256'; fi
+  body="pid=$$:time=$(date +%s):argv=$(b pi),$(b --session),$(b {UUID}):cwd=$(b "$PWD")"
+  mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | $hash | cut -d' ' -f1)
+  printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"
+fi
+# The reported process must stay the program the command starts, so it waits rather than becoming `sleep`.
+while :; do sleep 600; done
+"#,
+        runs = runs.display()
+    );
+    // Gemini CLI reports nothing yet, so Rex has no command to bring it back with.
+    let gemini = "#!/bin/sh\nwhile :; do sleep 600; done\n";
+    for (name, script) in [("pi", pi.as_str()), ("gemini", gemini)] {
+        let program = lab.root.join("bin").join(name);
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let task = |agent: &str, prompt: &str| {
+        let branch = format!("task/{agent}");
+        let output = lab
+            .command(&lab.milo)
+            .current_dir(&first)
+            .args(["task", "new", "--agent", agent, "--branch", &branch, "--base", "main", "--prompt", prompt])
+            .output()
+            .unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{said}{}", String::from_utf8_lossy(&output.stderr));
+        said.lines().find_map(|line| line.strip_prefix("session ")).unwrap().to_owned()
+    };
+
+    let prompt = "--print $(touch pwned); `touch pwned`";
+    let session = task("pi", prompt);
+    let other = task("gemini", "tidy up");
+    let tree = lab.root.join("first-worktrees/task-pi");
+    let started = format!("{}\n2\n--\n{prompt}\n", tree.display());
+    assert!(soon(|| fs::read_to_string(&runs).unwrap_or_default() == started), "{:?}", fs::read_to_string(&runs));
+    // The report is read as the pane's output arrives; give the server a moment with it before stopping.
+    std::thread::sleep(Duration::from_secs(1));
+
+    lab.stop_server();
+    lab.start_server();
+    let resumed = format!("{started}{}\n2\n--session\n{UUID}\n", tree.display());
+    assert!(
+        soon(|| fs::read_to_string(&runs).unwrap_or_default() == resumed),
+        "Pi did not come back: {:?}\n{}",
+        fs::read_to_string(&runs),
+        lab.read("server.log")
+    );
+    let restored = lab.rex(&["session", "inspect", &session, "--json"]);
+    assert!(restored.contains("\"label\": \"first/task-pi\""), "{restored}");
+    assert!(!tree.join("pwned").exists() && !first.join("pwned").exists());
+
+    // The agent that did not report comes back as a shell in its worktree, in a session of the same name.
+    let window = id(&lab.rex(&["session", "inspect", &other, "--json"]), "active_window_id");
+    let shell = || {
+        let view = lab.view();
+        let pane = &view.tab(&window).panes[0];
+        (view.names[&other].clone(), pane.program.clone(), pane.dir.clone())
+    };
+    let gemini_tree = lab.root.join("first-worktrees/task-gemini").display().to_string();
+    let expected = ("first/task-gemini".to_owned(), "shell".to_owned(), gemini_tree);
+    assert!(soon(|| shell() == expected), "{:?}", shell());
+}
+
 #[path = "rex_lab/tab_sets.rs"]
 mod tab_sets;
 

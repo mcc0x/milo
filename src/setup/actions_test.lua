@@ -622,7 +622,7 @@ assert(words(task_commands()[4]) == table.concat({ "task", "new", "--project", "
 -- No agent installed, no app to ask, and Milo's own refusals all end the action with a reason.
 options_reply = { ok = true, stdout = "project " .. hex("/my project") .. "\n" }
 ok, why = pcall(actions.milo_new_agent_task, ctx, {})
-assert(not ok and why:match("Claude Code, Codex, oh%-my%-pi and OpenCode") and #task_commands() == 4)
+assert(not ok and why:match("Claude Code, Codex, oh%-my%-pi, OpenCode, Pi, Gemini CLI and GitHub Copilot CLI is installed") and #task_commands() == 4)
 options_reply = { ok = false, stdout = "", stderr = "This shell is not in a Git project.\n" }
 ok, why = pcall(actions.milo_new_agent_task, ctx, {})
 assert(not ok and why == "This shell is not in a Git project." and #task_commands() == 4)

@@ -130,8 +130,9 @@ milo presence shows or changes the optional Discord Rich Presence, which is off
   until you turn it on.
 milo settings copies chosen pane settings to another host as a file, shows what
   an import would change, and undoes it.
-milo task new starts Claude Code, Codex, oh-my-pi or OpenCode on a task, in a
-  Git worktree and a background Rex session of its own. See milo task --help.
+milo task new starts Claude Code, Codex, oh-my-pi, OpenCode, Pi, Gemini CLI or
+  GitHub Copilot CLI on a task, in a Git worktree and a background Rex session
+  of its own. See milo task --help.
 milo ssh HOST logs in to HOST and lets this tab's Outline and History follow the
   shell there until you log out. See milo ssh --help.
 milo listen and milo claude-status are used by Rex and Claude Code.
