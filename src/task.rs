@@ -38,7 +38,7 @@ AGENT is claude (Claude Code), codex (Codex), omp (oh-my-pi) or opencode (OpenCo
 --project DIR names the project; the current folder otherwise.
 --host HOST starts the task on another Rex host: a label from `rex hosts` or a server address, as for `rex -S`. --project, --worktree and --path are then folders on that host, written in full, and the host needs this version of milo on the search path of its login shell.
 
-On success two lines are printed, `worktree DIR` and `session ID`, with `host HOST` after them for another host. Everything is checked before anything is created. If Rex doesn't confirm the launch, check its sessions before trying again; the task may already be running. Milo removes nothing, and never pushes, merges or cleans up.
+On success two lines are printed, `worktree DIR` and `session ID`, with `host HOST` after them for another host. Everything is checked before anything is created. If Rex doesn't confirm the launch, here or on the other host, check its sessions before trying again; the task may already be running. Milo removes nothing, and never pushes, merges or cleans up.
 
 In Rex, the action Milo: New Agent Task… asks for the same choices in the command palette and starts the task the same way.";
 
@@ -326,27 +326,50 @@ fn on_host(host: &OsStr, request: &Request<'_>) -> Result<String, String> {
     }
     request.prompt.into_iter().for_each(|prompt| add("--prompt", OsStr::new(prompt)));
     let shown = host.display();
-    let carried = rex::task::carry(host, &args).ok_or_else(|| {
-        format!("could not run milo on {shown}; see rex hosts check, and check that milo is installed there")
+    // Asked first, so a host that does not answer is reported before anything can exist there.
+    if !rex::task::reachable(Some(host)) {
+        return Err(format!("no Rex server answered on {shown}; nothing was created. See rex hosts check"));
+    }
+    let check = format!("Check Rex sessions on {shown} before trying again; the task may already be running.");
+    let carried = rex::task::carry(host, &args).map_err(|why| {
+        let left = match why {
+            rex::task::Uncarried::LauncherLeft => {
+                " Its launcher session, named milo-task, may be left there: rex ls on that host shows it."
+            }
+            rex::task::Uncarried::Unread => "",
+        };
+        format!("could not confirm that milo ran on {shown}. {check}{left} See rex hosts check")
     })?;
     carried_result(&carried.screen, carried.succeeded)
         .map(|lines| format!("{lines}\nhost {shown}"))
-        .map_err(|why| format!("on {shown}: {why}"))
+        .map_err(|why| match why {
+            Unreported => format!(
+                "on {shown}: milo did not report a result. {check} Check that this version of milo is on the host's search path"
+            ),
+            Said(why) => format!("on {shown}: {why}"),
+        })
 }
+
+/// Why the launcher on another host gave no result.
+#[derive(Debug, PartialEq, Eq)]
+enum Unconfirmed {
+    /// It left no reason on its screen, as when it timed out or is not installed there.
+    Unreported,
+    /// Its own `milo:` line.
+    Said(String),
+}
+use Unconfirmed::{Said, Unreported};
 
 /// The two lines the host's launcher printed, or its reason for printing none.
 /// The text comes from another computer, so only whole lines of plain text are kept.
-fn carried_result(screen: &str, succeeded: bool) -> Result<String, String> {
+fn carried_result(screen: &str, succeeded: bool) -> Result<String, Unconfirmed> {
     let plain = |line: &str| line.chars().filter(|c| !c.is_control()).collect::<String>();
     let line = |start: &str| screen.lines().rev().find(|line| line.starts_with(start)).map(plain);
     let session =
         line("session ").filter(|line| rex::exact_id(OsStr::new(&line["session ".len()..]), "session:").is_some());
     match (succeeded, line("worktree "), session) {
         (true, Some(worktree), Some(session)) => Ok(format!("{worktree}\n{session}")),
-        _ => Err(line("milo: ").map_or_else(
-            || "milo did not report a result; is this version of milo on the host's search path?".to_owned(),
-            |why| why["milo: ".len()..].to_owned(),
-        )),
+        _ => Err(line("milo: ").map_or(Unreported, |why| Said(why["milo: ".len()..].to_owned()))),
     }
 }
 

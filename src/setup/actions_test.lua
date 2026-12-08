@@ -41,7 +41,23 @@ tiled.layer_id = "layer:main"
 local session = { active_window_id = window.window_id, windows = { window }, revision = 1 }
 local ctx = { session_id = "session:1", block_id = shell.block_id }
 local actions, commands, closed, focus, floats, splits = {}, {}, {}, {}, {}, {}
+-- For each close, how long Rex was asked to keep it for Undo Close, or false.
+local held = {}
+-- What help.all describes: nil when the call fails.
+local help_reply, help_calls = nil, 0
+local function server_help(fields)
+  return { methods = {
+    { name = "session.view", input_schema = { type = "object", properties = { undoable_for_secs = {} } } },
+    { name = "block.close", input_schema = { type = "object", properties = fields } },
+  } }
+end
+-- Rex Server 1.0.2-preview.1 and later, Rex 1.0.1, and a server before either.
+local preview_help = server_help{ session_id = {}, block_id = {}, keep_last = {}, undoable_for_secs = { type = "integer" } }
+local stable_help = server_help{ session_id = {}, block_id = {}, keep_last = {}, undoable = { type = "boolean" } }
+local older_help = server_help{ session_id = {}, block_id = {}, keep_last = {} }
 local sizes, profile_reply = {}, { stdout = "", ok = true }
+-- A block's resume records, or false for a Rex that has no such method.
+local resume_records = {}
 local relabeled = {}
 local named, title_reply, rename_reply, rename_error = {}, { ok = true, stdout = "" }, { revision = 2 }, nil
 local running = { child = { path = "/test/bin/milo", pid = 80 } }
@@ -87,12 +103,21 @@ rex = {
       error("an action typed into a terminal")
     elseif name == terminal .. ".size" then
       return sizes[args.block_id]
+    elseif name == terminal .. ".program_resume_records" then
+      local records = resume_records[args.block_id]
+      if records == false then error("unknown method " .. name) end
+      return { records = records or {} }
     elseif name == "block.close" then
-      assert(args.keep_last)
+      assert(args.keep_last and args.undoable == nil)
+      assert(args.undoable_for_secs == nil or args.undoable_for_secs == 60)
       closed[#closed + 1] = args.block_id
+      held[#closed] = args.undoable_for_secs or false
       if on_close then on_close(args.block_id) end
     elseif name == "server.status" then
       return { host_id = "host:local", pid = 4242 }
+    elseif name == "help.all" then
+      help_calls = help_calls + 1
+      return help_reply
     elseif name == "session.create" or name == "session.destroy" or name == "session.set_label" then
       error("an action changed a session through " .. name)
     end
@@ -229,6 +254,7 @@ actions.milo_peek_outline(ctx)
 assert(#floats == 1 and focus[1] == "block:peek")
 actions.milo_close_peek(ctx)
 assert(#closed == 1 and closed[1] == "block:peek" and focus[2] == outline.block_id)
+assert(held[1] == false and help_calls == 0) -- Dismissing a peek is never kept for Undo Close.
 ctx.block_id = shell.block_id
 window.layers[2] = nil
 
@@ -267,15 +293,28 @@ end
 tiled.layout, tiled.blocks = sidebar(0.05), { shell, usage, outline }
 sizes[shell.block_id] = { rows = 40, columns = 80, owner = "client:1" }
 sizes[usage.block_id] = { rows = 3, columns = 22, owner = "client:1" }
-assert(observe() == "ok r 0.32 3 2 ok") -- One row of rounding.
+assert(observe() == "ok r 0.32 3 2 ok none") -- One row of rounding.
 sizes[usage.block_id].rows = 5
-assert(observe() == "ok r 0.32 5 2 ok") -- A different font, same divider.
+assert(observe() == "ok r 0.32 5 2 ok none") -- A different font, same divider.
 tiled.layout = sidebar(0.25)
 sizes[usage.block_id].rows = 10
-assert(observe() == "ok r 0.32 10 2 different")
-assert(observe("v1 r 0.32 0.7 2 ohu 101 750000 0 250000") == "ok r 0.32 10 10 ok")
+assert(observe() == "ok r 0.32 10 2 different none")
+assert(observe("v1 r 0.32 0.7 2 ohu 101 750000 0 250000") == "ok r 0.32 10 10 ok none")
 sizes[shell.block_id], sizes[usage.block_id] = nil, { rows = 24 }
-assert(observe() == "ok r 0.32 - - ok") -- The fallback PTY dimensions aren't live.
+assert(observe() == "ok r 0.32 - - ok none") -- The fallback PTY dimensions aren't live.
+-- Doctor says what a server restart would do to the panes.
+local trusted = { { chosen = true, trusted = true, rule = "milo" } }
+resume_records[usage.block_id], resume_records[outline.block_id] = trusted, trusted
+assert(observe() == "ok r 0.32 - - ok trusted")
+resume_records[outline.block_id] = { { chosen = false, trusted = true }, { chosen = true, untrusted_reason = "no_rule" } }
+assert(observe() == "ok r 0.32 - - ok no_rule")
+resume_records[outline.block_id] = { { chosen = true, untrusted_reason = "not a reason" } }
+assert(observe() == "ok r 0.32 - - ok untrusted")
+resume_records[outline.block_id] = {}
+assert(observe() == "ok r 0.32 - - ok none")
+resume_records[usage.block_id] = false
+assert(observe() == "ok r 0.32 - - ok -")
+resume_records = {}
 window.zoomed_block_id = shell.block_id
 assert(observe() == "zoomed")
 window.zoomed_block_id = nil
@@ -308,7 +347,7 @@ session.windows[2] = { window_id = "window:elsewhere", layers = {{ kind = "tiled
   { block_id = "block:trial-outline", creator_name = terminal, label = "milo:trial:outline" },
 } }} }
 assert(probe{ milo_operation = "undo", window = "window:work", history = "block:trial-history", outline = "block:trial-outline" } == "ok")
-assert(#closed == 2 and closed[2] == "block:trial-history")
+assert(#closed == 2 and closed[2] == "block:trial-history" and held[2] == false)
 
 -- On a pristine tab, Try can place the full draft without taking keyboard focus.
 window.layers[2] = nil
@@ -1046,10 +1085,14 @@ pick_answer = function(prompt)
   profile_reply.stdout = "v1 r 0.32 0.7 2 uho 111 438000 292000 270000"
   return "rebuild"
 end
+-- The shells were the user's, so on a server that can hold them, each close
+-- can be taken back with Undo Close by the app that ran the action.
+help_reply = preview_help
 actions.milo_layout{ session_id = ctx.session_id, block_id = usage.block_id }
 assert(#closed == close_count + 3 and #splits == add_count + 1)
 assert(closed[close_count + 1] == usage.block_id and closed[close_count + 2] == history.block_id
   and closed[close_count + 3] == outline.block_id)
+assert(held[close_count + 1] == 60 and held[close_count + 2] == 60 and held[close_count + 3] == 60)
 assert(#tiled.blocks == 2 and tiled.blocks[1] == shell and tiled.blocks[2] == editor)
 on_ps, window.focused_block_id = nil, shell.block_id
 made = splits[#splits]
@@ -1059,6 +1102,42 @@ near(1 - made.layout.ratio, .438)
 near(made.layout.before.ratio * made.layout.ratio, .27)
 assert(made.layout.before.before.label == usage.label and made.layout.before.after.label == history.label
   and made.layout.after.label == outline.label)
+
+-- Close Panes in This Tab is a person's own close, so it can be undone too,
+-- but only on a server whose block.close takes undoable_for_secs. Every other
+-- server closes at once, as before, and an answer that can't be read is asked
+-- for again next time rather than remembered.
+local function close_panes(help)
+  rex.args, help_reply = nil, help
+  tiled.layout, tiled.blocks = saved_rail, { shell, editor }
+  for _, role in ipairs{ "usage", "history", "outline" } do
+    tiled.blocks[#tiled.blocks + 1] = { block_id = "block:" .. role, label = "milo:" .. role, creator_name = terminal }
+  end
+  local before = #closed
+  actions.milo_close(ctx)
+  assert(#closed == before + 3)
+  local kept = {}
+  for i = before + 1, #closed do kept[#kept + 1] = held[i] end
+  assert(kept[1] == kept[2] and kept[2] == kept[3])
+  return kept[1]
+end
+local function fresh(help)
+  rex.args = nil
+  assert(loadstring(prefix .. code))()
+  return close_panes(help)
+end
+-- The rebuild's stand-in edits the very list a view hands out; a real view is a copy.
+local rebuild_close, layout_before, blocks_before = on_close, tiled.layout, tiled.blocks
+on_close = nil
+for _, server in ipairs{ { older_help, false }, { stable_help, false }, { preview_help, 60 } } do
+  help_calls = 0
+  assert(fresh(server[1]) == server[2])
+  assert(close_panes(server[1]) == server[2] and help_calls == 1) -- The server's answer is kept.
+end
+help_calls = 0
+assert(fresh(nil) == false and fresh({}) == false and help_calls == 2)
+assert(close_panes(preview_help) == 60 and close_panes(nil) == 60 and help_calls == 3)
+tiled.layout, tiled.blocks, help_reply, on_close = layout_before, blocks_before, nil, rebuild_close
 
 -- Open File from Terminal Output reads the pane it was run in, once, and only then.
 assert(#output.reads == 0 and #output.runs == 0)

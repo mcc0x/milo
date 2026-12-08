@@ -1,4 +1,4 @@
-//! Mirrors Rex alerts to the Telegram and Discord destinations the user chose.
+//! Mirrors Rex alerts to the Telegram, Discord and ntfy destinations the user chose.
 //!
 //! An *alert* is something Rex itself draws attention to: a program that says
 //! through its terminal that it is blocked, failed or finished, one that asks
@@ -48,8 +48,8 @@ pub(crate) enum TelegramChatsError {
     Unavailable,
 }
 
-const NO_DESTINATION: &str =
-    "Choose where alerts go first: milo alerts telegram CHAT, or milo alerts discord. Nothing was turned on.";
+const NO_DESTINATION: &str = "Choose where alerts go first: milo alerts telegram CHAT, milo alerts discord, or milo \
+                              alerts ntfy. Nothing was turned on.";
 const UNREADABLE: &str = "Could not read Milo's alert settings (alerts.conf). They were left alone.";
 const UNSAVED: &str = "Could not save Milo's alert settings.";
 const REPAIR_TELEGRAM: &str =
@@ -60,15 +60,19 @@ const REPAIR_TELEGRAM: &str =
 pub(crate) enum Destination {
     Telegram,
     Discord,
+    /// A topic on ntfy.sh or on a server the user runs.
+    Ntfy,
 }
 
 impl Destination {
-    pub(crate) const ALL: [Self; 2] = [Self::Telegram, Self::Discord];
+    pub(crate) const COUNT: usize = 3;
+    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Telegram, Self::Discord, Self::Ntfy];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Telegram => "telegram",
             Self::Discord => "discord",
+            Self::Ntfy => "ntfy",
         }
     }
 
@@ -76,6 +80,7 @@ impl Destination {
         match self {
             Self::Telegram => "Telegram",
             Self::Discord => "Discord",
+            Self::Ntfy => "ntfy",
         }
     }
 
@@ -83,6 +88,7 @@ impl Destination {
         match self {
             Self::Telegram => c"alerts-telegram-test.lock",
             Self::Discord => c"alerts-discord-test.lock",
+            Self::Ntfy => c"alerts-ntfy-test.lock",
         }
     }
 
@@ -90,6 +96,7 @@ impl Destination {
         match self {
             Self::Telegram => c"alerts-telegram-credential.lock",
             Self::Discord => c"alerts-discord-credential.lock",
+            Self::Ntfy => c"alerts-ntfy-credential.lock",
         }
     }
 
@@ -97,6 +104,7 @@ impl Destination {
         match self {
             Self::Telegram => c"alerts-telegram-forwarding.lock",
             Self::Discord => c"alerts-discord-forwarding.lock",
+            Self::Ntfy => c"alerts-ntfy-forwarding.lock",
         }
     }
 
@@ -134,7 +142,7 @@ pub(crate) struct Settings {
     pub(crate) enabled: bool,
     pub(crate) destination: Option<Destination>,
     /// Explicit forwarding choices; a legacy file follows `destination` instead.
-    targets: Option<[bool; 2]>,
+    targets: Option<[bool; Destination::COUNT]>,
     /// One choice for each kind, in `Kind::ALL` order.
     pub(crate) kinds: [bool; 5],
     pub(crate) content: Content,
@@ -143,10 +151,10 @@ pub(crate) struct Settings {
     /// Invalidates queued alerts even when privacy is changed back before a worker rereads it.
     disclosure_revision: u64,
     /// Lifecycle notices for the saved connection, in `Destination::ALL` order.
-    pub(crate) notices: [bool; 2],
-    notice_bindings: [Option<lifecycle::Binding>; 2],
+    pub(crate) notices: [bool; Destination::COUNT],
+    notice_bindings: [Option<lifecycle::Binding>; Destination::COUNT],
     /// Invalidates old consent, recovery notices and queued work on a provider change.
-    connection_revision: [u64; 2],
+    connection_revision: [u64; Destination::COUNT],
     /// A chat's number or a public channel's `@name`. Not a secret.
     pub(crate) telegram_chat: String,
 }
@@ -161,9 +169,9 @@ impl Default for Settings {
             content: Content::Metadata,
             origin: false,
             disclosure_revision: 0,
-            notices: [false; 2],
-            notice_bindings: [None; 2],
-            connection_revision: [0; 2],
+            notices: [false; Destination::COUNT],
+            notice_bindings: [None; Destination::COUNT],
+            connection_revision: [0; Destination::COUNT],
             telegram_chat: String::new(),
         }
     }
@@ -182,7 +190,7 @@ impl Settings {
                 "enabled" => settings.enabled = value.parse().map_err(|_| invalid(key))?,
                 "destination" => settings.destination = Some(Destination::parse(value).ok_or_else(|| invalid(key))?),
                 "targets" => {
-                    let mut targets = [false; 2];
+                    let mut targets = [false; Destination::COUNT];
                     if !value.is_empty() {
                         for name in value.split(',') {
                             let destination = Destination::parse(name.trim()).ok_or_else(|| invalid(key))?;
@@ -195,19 +203,25 @@ impl Settings {
                 "content" => settings.content = Content::parse(value).ok_or_else(|| invalid(key))?,
                 "origin" => settings.origin = value.parse().map_err(|_| invalid(key))?,
                 "disclosure_revision" => settings.disclosure_revision = value.parse().map_err(|_| invalid(key))?,
-                "telegram_notices" => settings.notices[0] = value.parse().map_err(|_| invalid(key))?,
-                "discord_notices" => settings.notices[1] = value.parse().map_err(|_| invalid(key))?,
-                "telegram_notice_binding" => settings.notice_bindings[0] = lifecycle::Binding::parse(value),
-                "discord_notice_binding" => settings.notice_bindings[1] = lifecycle::Binding::parse(value),
-                "telegram_connection_revision" => {
-                    settings.connection_revision[0] = value.parse().map_err(|_| invalid(key))?
-                }
-                "discord_connection_revision" => {
-                    settings.connection_revision[1] = value.parse().map_err(|_| invalid(key))?
-                }
                 "telegram_chat" if valid_chat(value) => value.clone_into(&mut settings.telegram_chat),
                 "telegram_chat" => return Err(invalid(key)),
-                _ => {}
+                _ => {
+                    // Each destination's own choices are named after it, as `render` writes them.
+                    let Some((destination, choice)) = Destination::ALL.into_iter().find_map(|destination| {
+                        key.strip_prefix(destination.name())?.strip_prefix('_').map(|choice| (destination, choice))
+                    }) else {
+                        continue;
+                    };
+                    let index = destination as usize;
+                    match choice {
+                        "notices" => settings.notices[index] = value.parse().map_err(|_| invalid(key))?,
+                        "notice_binding" => settings.notice_bindings[index] = lifecycle::Binding::parse(value),
+                        "connection_revision" => {
+                            settings.connection_revision[index] = value.parse().map_err(|_| invalid(key))?
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         Ok(settings)
@@ -269,7 +283,7 @@ impl Settings {
         if self.notices[index] { self.notice_bindings[index] } else { None }
     }
 
-    fn bound_notices(&self, credentials: [Option<&str>; 2]) -> [bool; 2] {
+    fn bound_notices(&self, credentials: [Option<&str>; Destination::COUNT]) -> [bool; Destination::COUNT] {
         Destination::ALL.map(|destination| {
             self.notice_binding(destination).is_some_and(|binding| {
                 credentials[destination as usize].is_some_and(|secret| binding.matches(self, destination, secret))
@@ -277,12 +291,12 @@ impl Settings {
         })
     }
 
-    fn targets(&self) -> [bool; 2] {
+    fn targets(&self) -> [bool; Destination::COUNT] {
         self.targets.unwrap_or_else(|| Destination::ALL.map(|destination| self.destination == Some(destination)))
     }
 
     /// The targets a legacy `milo alerts on` would enable.
-    pub(crate) fn enable_targets(&self) -> [bool; 2] {
+    pub(crate) fn enable_targets(&self) -> [bool; Destination::COUNT] {
         let mut targets = self.targets();
         if !targets.contains(&true)
             && let Some(destination) = self.destination
@@ -300,7 +314,7 @@ impl Settings {
         self.active(destination).then_some(self.connection_revision[destination as usize])
     }
 
-    fn active_revisions(&self) -> [Option<u64>; 2] {
+    fn active_revisions(&self) -> [Option<u64>; Destination::COUNT] {
         let targets = self.targets();
         std::array::from_fn(|index| (self.enabled && targets[index]).then_some(self.connection_revision[index]))
     }
@@ -376,6 +390,64 @@ fn valid_webhook_path(path: &str) -> bool {
         && token.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
 
+/// A saved ntfy destination, read from its secret entry: `[TOKEN:]LINK`.
+/// The token goes only to the server of the link it was saved with.
+struct Ntfy<'a> {
+    /// `https://HOST[:PORT]`, without a trailing slash.
+    server: &'a str,
+    topic: &'a str,
+    /// An access token, for a topic that only some may publish to.
+    token: Option<&'a str>,
+}
+
+/// Reads a saved ntfy entry. A link begins with `https://`; anything before
+/// that is a token, which never holds a colon.
+fn ntfy(entry: &str) -> Option<Ntfy<'_>> {
+    let (token, link) = if entry.starts_with("https://") {
+        (None, entry)
+    } else {
+        let (token, link) = entry.split_once(':')?;
+        if !valid_ntfy_token(token) {
+            return None;
+        }
+        (Some(token), link)
+    };
+    let (server, topic) = ntfy_topic(link)?;
+    Some(Ntfy { server, topic, token })
+}
+
+/// The server and topic of an ntfy topic link, `https://HOST[:PORT]/TOPIC`.
+/// Only HTTPS is accepted, so that neither the topic nor a token is sent in
+/// the clear, and nothing past the topic, so that a link names one topic.
+fn ntfy_topic(link: &str) -> Option<(&str, &str)> {
+    let rest = link.strip_prefix("https://")?;
+    let (authority, topic) = rest.split_once('/')?;
+    let (host, port) = authority.split_once(':').map_or((authority, None), |(host, port)| (host, Some(port)));
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    let valid = (1..=253).contains(&host.len())
+        && host.split('.').all(label)
+        && port.is_none_or(|port| {
+            (1..=5).contains(&port.len())
+                && port.bytes().all(|c| c.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|port| port != 0)
+        })
+        && (1..=64).contains(&topic.len())
+        && topic.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    valid.then(|| (&link[.."https://".len() + authority.len()], topic))
+}
+
+/// An access token as ntfy makes one: `tk_` and letters and digits.
+fn valid_ntfy_token(token: &str) -> bool {
+    token
+        .strip_prefix("tk_")
+        .is_some_and(|key| (1..=64).contains(&key.len()) && key.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
 /// The address of a stand-in, if `named` is one on this machine's loopback
 /// address. Nothing else is accepted, so secrets cannot be sent elsewhere.
 fn stand_in(named: &str) -> Option<&str> {
@@ -411,7 +483,7 @@ impl Health {
 pub(crate) struct Summary {
     pub(crate) settings: Settings,
     /// Whether a secret is saved for each destination, in `Destination::ALL` order.
-    pub(crate) saved: [bool; 2],
+    pub(crate) saved: [bool; Destination::COUNT],
     pub(crate) telegram_needs_local_forget: bool,
     pub(crate) health: Health,
     pub(crate) running: bool,
@@ -604,6 +676,13 @@ impl Alerts {
                 format!("{}/api/v10/webhooks/{secret}", base.unwrap_or("https://discord.com"))
             }
             Destination::Discord => return None,
+            Destination::Ntfy => {
+                // ntfy takes a message as JSON at the server's root, which names the topic itself.
+                let ntfy = ntfy(secret)?;
+                let address = format!("{}/", base.unwrap_or(ntfy.server));
+                let body = message::body(destination, ntfy.topic, text, kind);
+                return Some(send::authorized_request(&address, &body, ntfy.token));
+            }
         };
         Some(send::request(&address, &message::body(destination, chat, text, kind)))
     }
@@ -715,13 +794,20 @@ impl Alerts {
         destination: Destination,
         secret: &str,
     ) -> Result<(), String> {
-        if destination == Destination::Telegram {
-            self.telegram_capability(secret, &settings.telegram_chat)?;
-            if settings.telegram_chat.is_empty() {
-                return Err("No Telegram chat is saved. Save it again with milo alerts telegram CHAT.".into());
+        match destination {
+            Destination::Telegram => {
+                self.telegram_capability(secret, &settings.telegram_chat)?;
+                if settings.telegram_chat.is_empty() {
+                    return Err("No Telegram chat is saved. Save it again with milo alerts telegram CHAT.".into());
+                }
             }
-        } else if !valid_webhook_path(secret) {
-            return Err("The saved Discord secret is invalid. Save it again.".into());
+            Destination::Discord if !valid_webhook_path(secret) => {
+                return Err("The saved Discord secret is invalid. Save it again.".into());
+            }
+            Destination::Ntfy if ntfy(secret).is_none() => {
+                return Err("The saved ntfy topic is invalid. Save it again.".into());
+            }
+            Destination::Discord | Destination::Ntfy => {}
         }
         Ok(())
     }
@@ -794,6 +880,22 @@ impl Alerts {
     pub(crate) fn set_discord(&self, link: &str) -> Result<String, String> {
         let _credential = self.lock_credential(Destination::Discord)?;
         self.keep(Destination::Discord, Self::discord_path(link, false)?, None, SaveMode::Manual)
+    }
+
+    /// Saves an ntfy topic link and, for a topic only some may publish to, an access token.
+    pub(crate) fn set_ntfy(&self, link: &str, token: Option<&str>) -> Result<String, String> {
+        if ntfy_topic(link).is_none() {
+            return Err("That is not an ntfy topic link. Give the topic's whole HTTPS address, such as \
+                        https://ntfy.sh/TOPIC."
+                .into());
+        }
+        let entry = match token {
+            Some(token) if valid_ntfy_token(token) => format!("{token}:{link}"),
+            Some(_) => return Err("That is not an ntfy access token. ntfy gives one that begins with tk_.".into()),
+            None => link.to_owned(),
+        };
+        let _credential = self.lock_credential(Destination::Ntfy)?;
+        self.keep(Destination::Ntfy, &entry, None, SaveMode::Manual)
     }
 
     #[cfg(test)]
@@ -1014,8 +1116,10 @@ impl Alerts {
         if !self.config.try_exists().unwrap_or(true) {
             return Ok(());
         }
-        let _telegram = self.lock_credential(Destination::Telegram)?;
-        let _discord = self.lock_credential(Destination::Discord)?;
+        let mut held = Vec::with_capacity(Destination::COUNT);
+        for destination in Destination::ALL {
+            held.push(self.lock_credential(destination)?);
+        }
         if !self.set_up() {
             return Ok(());
         }
@@ -1090,7 +1194,10 @@ impl Alerts {
         }
         match outcome {
             send::Outcome::Sent => {
-                Ok(format!("{} accepted the test message.", describe_destination(&settings, destination)))
+                // The description begins the sentence here, though elsewhere it is part of one.
+                let mut accepted = describe_destination(&settings, destination).into_owned();
+                accepted[..1].make_ascii_uppercase();
+                Ok(format!("{accepted} accepted the test message."))
             }
             outcome @ send::Outcome::Uncertain(_) => Err(format!("{}.", outcome.reason(destination, hosted))),
             outcome => Err(format!("The test message was not delivered: {}.", outcome.reason(destination, hosted))),
@@ -1131,7 +1238,7 @@ impl AlertsEdit<'_> {
     fn save_forwarding(
         &self,
         settings: &mut Settings,
-        was_active: [bool; 2],
+        was_active: [bool; Destination::COUNT],
         change: ForwardingChange,
     ) -> Result<(), String> {
         for destination in Destination::ALL {
@@ -1195,7 +1302,7 @@ impl AlertsEdit<'_> {
             );
         }
         if self.alerts.stand_in.is_some() {
-            note.insert_str(0, "Messages go to a test stand-in on this machine, not to Telegram or Discord.\n");
+            note.insert_str(0, "Messages go to a test stand-in on this machine, not to Telegram, Discord or ntfy.\n");
         }
         Ok(Summary {
             settings,
@@ -1238,6 +1345,8 @@ impl AlertsEdit<'_> {
                 Destination::Discord => {
                     relay::hosted_webhook(credential).is_some_and(|path| valid_webhook_path(&saved) && saved != path)
                 }
+                // No relay connects ntfy, so there is never a hosted claim to undo.
+                Destination::Ntfy => false,
             },
             Err(_) => false,
         }
@@ -1431,7 +1540,7 @@ impl AlertsEdit<'_> {
         mut settings: Settings,
         destination: Destination,
         on: bool,
-        reviewed: Option<[Option<&str>; 2]>,
+        reviewed: Option<[Option<&str>; Destination::COUNT]>,
     ) -> Result<String, String> {
         let index = destination as usize;
         let binding = if on {
@@ -1468,7 +1577,7 @@ impl AlertsEdit<'_> {
     pub(super) fn enable_with(
         &self,
         mut settings: Settings,
-        reviewed: Option<[Option<&str>; 2]>,
+        reviewed: Option<[Option<&str>; Destination::COUNT]>,
     ) -> Result<String, String> {
         let was_active = Destination::ALL.map(|destination| settings.active(destination));
         let targets = settings.enable_targets();
@@ -1501,13 +1610,13 @@ impl AlertsEdit<'_> {
         mut settings: Settings,
         destination: Destination,
         enabled: bool,
-        reviewed: Option<[Option<&str>; 2]>,
+        reviewed: Option<[Option<&str>; Destination::COUNT]>,
     ) -> Result<String, String> {
         let index = destination as usize;
         let was_active = Destination::ALL.map(|target| settings.active(target));
         if enabled {
             self.check_target_secret(&settings, destination, reviewed)?;
-            let mut targets = if settings.enabled { settings.targets() } else { [false; 2] };
+            let mut targets = if settings.enabled { settings.targets() } else { [false; Destination::COUNT] };
             targets[index] = true;
             settings.targets = Some(targets);
             settings.enabled = true;
@@ -1531,7 +1640,7 @@ impl AlertsEdit<'_> {
         &self,
         settings: &Settings,
         destination: Destination,
-        reviewed: Option<[Option<&str>; 2]>,
+        reviewed: Option<[Option<&str>; Destination::COUNT]>,
     ) -> Result<(), String> {
         self.reviewed_target_secret(settings, destination, reviewed).map(drop)
     }
@@ -1540,7 +1649,7 @@ impl AlertsEdit<'_> {
         &self,
         settings: &Settings,
         destination: Destination,
-        reviewed: Option<[Option<&'s str>; 2]>,
+        reviewed: Option<[Option<&'s str>; Destination::COUNT]>,
     ) -> Result<std::borrow::Cow<'s, str>, String> {
         self.check_credential_idle(destination)?;
         if let Some(reviewed) = reviewed {
@@ -1566,7 +1675,7 @@ impl AlertsEdit<'_> {
         };
         Ok(format!(
             "Rex alert mirroring is off. {ending} Saved destinations were kept; remove one with milo alerts forget \
-             telegram or milo alerts forget discord."
+             telegram, discord or ntfy."
         ))
     }
 
@@ -1636,16 +1745,19 @@ fn describe_destination(settings: &Settings, destination: Destination) -> std::b
     match destination {
         Destination::Telegram => format!("Telegram chat {}", settings.telegram_chat).into(),
         Destination::Discord => "the Discord channel of the saved webhook".into(),
+        Destination::Ntfy => "the saved ntfy topic".into(),
     }
 }
 
 fn describe_active(settings: &Settings) -> String {
-    let mut destinations = Destination::ALL.into_iter().filter(|&destination| settings.active(destination));
-    let Some(first) = destinations.next() else { return "no destination".into() };
-    let mut description = describe_destination(settings, first).into_owned();
-    for destination in destinations {
-        description.push_str(" and ");
-        description.push_str(&describe_destination(settings, destination));
+    let active: Vec<_> = Destination::ALL
+        .into_iter()
+        .filter(|&destination| settings.active(destination))
+        .map(|destination| describe_destination(settings, destination))
+        .collect();
+    match active.split_last() {
+        None => "no destination".into(),
+        Some((last, [])) => last.clone().into_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
-    description
 }

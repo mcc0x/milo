@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use super::{DISCORD, ENABLED, Home, LINK, PAUSED, RECOVERED, TELEGRAM, TOKEN, settle, soon};
+use super::{DISCORD, ENABLED, Home, LINK, NTFY, NTFY_TOKEN, PAUSED, RECOVERED, TELEGRAM, TOKEN, settle, soon};
 
 struct Server(Child);
 
@@ -117,21 +117,24 @@ exec "$rex" --autostart=false -S "$endpoint" "$@"
     let server = start();
     home.save_telegram();
     home.save_discord();
+    home.save_ntfy();
     if origin {
         home.run(&["alerts", "origin", "on"]);
     }
     let mut telegram = Vec::new();
     let mut discord = Vec::new();
-    for provider in ["telegram", "discord"] {
+    let mut ntfy = Vec::new();
+    for provider in ["telegram", "discord", "ntfy"] {
         if origin {
             home.run(&["alerts", "notices", "on", provider]);
         }
         home.run(&["alerts", "on", provider]);
     }
     if origin {
-        assert!(home.received(2), "{}", home.run(&["alerts"]));
+        assert!(home.received(3), "{}", home.run(&["alerts"]));
         telegram.push(ENABLED);
         discord.push(ENABLED);
+        ntfy.push(ENABLED);
     }
     home.wait_for_health("Listening");
     emit("project/before-restart · opencode", "blocked:kind=permission");
@@ -145,9 +148,16 @@ exec "$rex" --autostart=false -S "$endpoint" "$@"
     } else {
         "`synthetic` **is waiting for permission**"
     });
-    assert!(home.received(telegram.len() + discord.len()), "{}", home.run(&["alerts"]));
+    ntfy.push(if origin {
+        "synthetic is waiting for permission · before-restart"
+    } else {
+        "synthetic is waiting for permission"
+    });
+    let all = |telegram: &[&str], discord: &[&str], ntfy: &[&str]| telegram.len() + discord.len() + ntfy.len();
+    assert!(home.received(all(&telegram, &discord, &ntfy)), "{}", home.run(&["alerts"]));
     assert_eq!(home.destination.texts_at(TELEGRAM), telegram);
     assert_eq!(home.destination.texts_at(DISCORD), discord);
+    assert_eq!(home.destination.ntfy_texts(), ntfy);
     let tg = home.destination.requests_at(TELEGRAM).pop().unwrap();
     assert_eq!(tg.path, format!("/bot{TOKEN}/sendMessage"));
     assert!(tg.body.contains("\"chat_id\":-1001234567890") && tg.body.contains("\"parse_mode\":\"HTML\""));
@@ -156,7 +166,13 @@ exec "$rex" --autostart=false -S "$endpoint" "$@"
     assert_eq!(dc.path, format!("{DISCORD}{}", LINK.split_once("/webhooks/").unwrap().1));
     assert!(dc.body.contains("\"embeds\":[{\"author\":{\"name\":\"milo - Needs attention\""));
     assert!(dc.body.contains("\"allowed_mentions\":{\"parse\":[]}"));
-    for body in [tg.body, dc.body] {
+    let nt = home.destination.requests().into_iter().rfind(|request| request.path == NTFY).unwrap();
+    assert_eq!(nt.authorization, Some(format!("Bearer {NTFY_TOKEN}")));
+    assert!(
+        nt.body.contains("\"topic\":\"milo_SYNTHETIC-topic\"")
+            && nt.body.contains("\"title\":\"milo - Needs attention\"")
+    );
+    for body in [tg.body, dc.body, nt.body] {
         assert!(!body.contains("private prompt") && !body.contains("project/") && !body.contains("opencode"));
     }
 
@@ -165,20 +181,23 @@ exec "$rex" --autostart=false -S "$endpoint" "$@"
     home.run(&["alerts", "off", "telegram"]);
     if origin {
         telegram.push(PAUSED);
-        assert!(home.received(telegram.len() + discord.len()));
+        assert!(home.received(all(&telegram, &discord, &ntfy)));
     }
     let _restarted = start();
     home.wait_for_health("Listening");
     if origin {
         discord.push(RECOVERED);
-        assert!(home.received(telegram.len() + discord.len()));
+        ntfy.push(RECOVERED);
+        assert!(home.received(all(&telegram, &discord, &ntfy)));
     }
     emit("after-restart", "done");
     discord.push(if origin { "`synthetic` **finished** · `after-restart`" } else { "`synthetic` **finished**" });
-    assert!(home.received(telegram.len() + discord.len()), "{}", home.run(&["alerts"]));
+    ntfy.push(if origin { "synthetic finished · after-restart" } else { "synthetic finished" });
+    assert!(home.received(all(&telegram, &discord, &ntfy)), "{}", home.run(&["alerts"]));
     settle();
     assert_eq!(home.destination.texts_at(TELEGRAM), telegram);
     assert_eq!(home.destination.texts_at(DISCORD), discord);
+    assert_eq!(home.destination.ntfy_texts(), ntfy);
 }
 
 #[test]

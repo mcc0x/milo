@@ -40,36 +40,38 @@ pub(crate) enum ConsentFor {
 }
 
 impl ConsentFor {
-    fn targets(self, settings: &Settings) -> [bool; 2] {
+    fn targets(self, settings: &Settings) -> [bool; Destination::COUNT] {
         match self {
             Self::All => settings.enable_targets(),
             Self::Destination(target) => Destination::ALL.map(|destination| destination == target),
         }
     }
 
-    fn token(self, settings: &Settings, credentials: [Option<&str>; 2], notices: [bool; 2]) -> Option<ConsentToken> {
+    fn token(
+        self,
+        settings: &Settings,
+        credentials: [Option<&str>; Destination::COUNT],
+        notices: [bool; Destination::COUNT],
+    ) -> Option<ConsentToken> {
         let targets = self.targets(settings);
         if !targets.contains(&true) {
             return None;
         }
-        let [telegram, discord] = targets;
-        let [telegram_secret, discord_secret] = credentials;
-        let [telegram_notices, discord_notices] = notices;
-        let [telegram_revision, discord_revision] = settings.connection_revision;
-        let telegram = if telegram {
-            Some((settings.telegram_chat.as_str(), telegram_secret?, telegram_notices, telegram_revision))
-        } else {
-            None
-        };
-        let discord = if discord { Some((discord_secret?, discord_notices, discord_revision)) } else { None };
+        // Each reviewed destination's recipient, credential, notices and connection.
+        let mut destinations = [None; Destination::COUNT];
+        for destination in Destination::ALL.into_iter().filter(|&destination| targets[destination as usize]) {
+            let index = destination as usize;
+            let chat = if destination == Destination::Telegram { settings.telegram_chat.as_str() } else { "" };
+            destinations[index] =
+                Some((chat, credentials[index]?, notices[index], settings.connection_revision[index]));
+        }
         let scope = match self {
             Self::All => "all",
             Self::Destination(destination) => destination.name(),
         };
         let reviewed = (
             scope,
-            telegram,
-            discord,
+            destinations,
             settings.kinds,
             settings.content.name(),
             settings.origin,
@@ -78,7 +80,12 @@ impl ConsentFor {
         Some(ConsentToken([0u8, 1].map(|domain| KEY.hash_one((domain, reviewed)))))
     }
 
-    fn check(self, settings: &Settings, credentials: [Option<&str>; 2], expected: ConsentToken) -> Result<(), String> {
+    fn check(
+        self,
+        settings: &Settings,
+        credentials: [Option<&str>; Destination::COUNT],
+        expected: ConsentToken,
+    ) -> Result<(), String> {
         if self.token(settings, credentials, settings.bound_notices(credentials)) == Some(expected) {
             Ok(())
         } else {
@@ -90,11 +97,11 @@ impl ConsentFor {
 /// One snapshot for each provider switch, and one for resuming the configured targets together.
 pub(crate) struct Consent {
     all: Option<ConsentToken>,
-    destinations: [Option<ConsentToken>; 2],
+    destinations: [Option<ConsentToken>; Destination::COUNT],
 }
 
 impl Consent {
-    pub(super) fn at(settings: &Settings, credentials: [Option<&str>; 2]) -> Self {
+    pub(super) fn at(settings: &Settings, credentials: [Option<&str>; Destination::COUNT]) -> Self {
         Self {
             all: ConsentFor::All.token(settings, credentials, settings.notices),
             destinations: Destination::ALL
@@ -139,7 +146,7 @@ impl Alerts {
         self.locked(|edit| {
             let settings = edit.settings().map_err(|_| STALE.to_owned())?;
             let secret = edit.saved_secret(destination).ok().flatten();
-            let mut credentials = [None; 2];
+            let mut credentials = [None; Destination::COUNT];
             credentials[destination as usize] = secret.as_deref();
             ConsentFor::Destination(destination).check(&settings, credentials, expected)?;
             edit.set_notices_with(settings, destination, true, Some(credentials))

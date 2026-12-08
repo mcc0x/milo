@@ -106,7 +106,7 @@ impl Signals {
 
     fn wait(&self, remaining: Option<Duration>) -> io::Result<()> {
         let timeout = remaining.map(|wait| libc::timespec {
-            tv_sec: wait.as_secs().try_into().unwrap_or(libc::time_t::MAX),
+            tv_sec: wait.as_secs().try_into().unwrap_or(i32::MAX.into()),
             tv_nsec: wait.subsec_nanos() as _,
         });
         // SAFETY: No descriptors are watched; the timeout and mask are
@@ -345,7 +345,7 @@ pub(super) fn run(_: &Alerts, _: u32, _: Recovery) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-type Revisions = [Option<u64>; 2];
+type Revisions = [Option<u64>; Destination::COUNT];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Recovery {
@@ -384,9 +384,16 @@ impl Recovery {
             _ => {}
         }
         let (phase, scopes) = name.split_once(':')?;
-        let (telegram, discord) = scopes.split_once(':')?;
-        let revision = |scope: &str| if scope == "-" { Some(None) } else { scope.parse::<u64>().ok().map(Some) };
-        let revisions = [revision(telegram)?, revision(discord)?];
+        // One revision per destination, in `Destination::ALL` order. A supervisor
+        // from before ntfy names only the first two; ntfy had none then.
+        let scopes: Vec<_> = scopes.split(':').collect();
+        if !(2..=Destination::COUNT).contains(&scopes.len()) {
+            return None;
+        }
+        let mut revisions = [None; Destination::COUNT];
+        for (revision, scope) in revisions.iter_mut().zip(scopes) {
+            *revision = if scope == "-" { None } else { Some(scope.parse::<u64>().ok()?) };
+        }
         match phase {
             "armed" => Some(Self::Armed(revisions)),
             "pending" => Some(Self::Pending(revisions)),
@@ -463,7 +470,7 @@ fn mirror(
     status: &Status,
     settings: &Settings,
     source: rex::AlertSource,
-    deliveries: &mut [Delivery; 2],
+    deliveries: &mut [Delivery; Destination::COUNT],
     recovery: &mut Recovery,
     retry: &mut Backoff,
 ) -> Ended {
@@ -488,8 +495,9 @@ fn mirror(
     }
     let dropped = Destination::ALL.map(|_| AtomicU32::new(0));
     std::thread::scope(|scope| {
-        let mut senders = [None, None];
-        let mut workers = [None, None];
+        let mut senders = std::array::from_fn(|_| None);
+        let mut workers: [Option<std::thread::ScopedJoinHandle<'_, ()>>; Destination::COUNT] =
+            std::array::from_fn(|_| None);
         for ((context, delivery), secret) in contexts.into_iter().zip(deliveries).zip(secrets) {
             let index = context.destination as usize;
             let (sender, waiting) = mpsc::sync_channel(WAITING);
@@ -509,8 +517,8 @@ fn mirror(
 }
 
 struct Queues<'a> {
-    senders: &'a [Option<mpsc::SyncSender<Queued>>; 2],
-    dropped: &'a [AtomicU32; 2],
+    senders: &'a [Option<mpsc::SyncSender<Queued>>; Destination::COUNT],
+    dropped: &'a [AtomicU32; Destination::COUNT],
 }
 
 fn follow(
@@ -630,7 +638,7 @@ fn read_stream(
         });
         let mut opened = false;
         let mut settled = false;
-        let mut previous = [None; 2];
+        let mut previous = [None; Destination::COUNT];
         let began = Instant::now();
         let mut exit_seen = None;
         let result = loop {
@@ -721,27 +729,30 @@ enum Queued {
     Shared(u64, Arc<Alert>),
 }
 
+/// Queues the alert for each active destination, shared when more than one takes it.
 fn fan_out(
     alert: Alert,
-    revisions: [Option<u64>; 2],
-    senders: &[Option<mpsc::SyncSender<Queued>>; 2],
-    dropped: &[AtomicU32; 2],
+    revisions: Revisions,
+    senders: &[Option<mpsc::SyncSender<Queued>>; Destination::COUNT],
+    dropped: &[AtomicU32; Destination::COUNT],
 ) {
     let queue = |index: usize, sender: &mpsc::SyncSender<Queued>, alert| {
         if sender.try_send(alert).is_err() {
             dropped[index].fetch_add(1, Ordering::Relaxed);
         }
     };
-    let [first, second] = std::array::from_fn(|index| senders[index].as_ref().zip(revisions[index]));
-    match (first, second) {
-        (Some((first, a)), Some((second, b))) => {
+    let targets: Vec<_> = (0..Destination::COUNT)
+        .filter_map(|index| Some((index, senders[index].as_ref()?, revisions[index]?)))
+        .collect();
+    match targets.as_slice() {
+        [] => {}
+        &[(index, sender, revision)] => queue(index, sender, Queued::Only(revision, alert)),
+        targets => {
             let alert = Arc::new(alert);
-            queue(0, first, Queued::Shared(a, Arc::clone(&alert)));
-            queue(1, second, Queued::Shared(b, alert));
+            for &(index, sender, revision) in targets {
+                queue(index, sender, Queued::Shared(revision, Arc::clone(&alert)));
+            }
         }
-        (Some((first, revision)), None) => queue(0, first, Queued::Only(revision, alert)),
-        (None, Some((second, revision))) => queue(1, second, Queued::Only(revision, alert)),
-        (None, None) => {}
     }
 }
 
@@ -997,7 +1008,7 @@ struct Status {
 struct Notes {
     health: Option<Health>,
     recovery: Recovery,
-    providers: [String; 2],
+    providers: [String; Destination::COUNT],
 }
 
 impl Status {
@@ -1022,7 +1033,6 @@ impl Status {
     }
 
     fn write(&self, notes: &Notes) {
-        let [telegram, discord] = &notes.providers;
         let pid = std::process::id();
         let recovery = notes.recovery;
         let health = match notes.health {
@@ -1030,7 +1040,7 @@ impl Status {
             Some(Health::Listening) => "listening",
             _ => "stopped",
         };
-        let text = format!("{pid} {recovery} {health}\n{telegram}{discord}");
+        let text = format!("{pid} {recovery} {health}\n{}", notes.providers.concat());
         let _ = preferences::locked(&self.file, |dir| preferences::replace(dir, &self.file, &text));
     }
 }
@@ -1133,7 +1143,7 @@ pub(super) fn read(
 #[cfg(test)]
 #[test]
 fn a_recovery_notice_is_not_rearmed_by_flapping_or_worker_replacement() {
-    let initial = [Some(3), Some(9)];
+    let initial = [Some(3), Some(9), None];
     let mut recovery = Recovery::Fresh;
     recovery.lost();
     assert_eq!(recovery.connected(initial), None); // The first established stream is not a recovery.
@@ -1141,7 +1151,7 @@ fn a_recovery_notice_is_not_rearmed_by_flapping_or_worker_replacement() {
     for _ in 0..4 {
         recovery.lost();
     }
-    let changed = [None, Some(10)];
+    let changed = [None, Some(10), Some(4)];
     recovery.refresh(changed);
     assert_eq!(recovery.connected(changed), Some(initial));
     // Each brief reconnection or replacement belongs to the same outage.
@@ -1153,6 +1163,12 @@ fn a_recovery_notice_is_not_rearmed_by_flapping_or_worker_replacement() {
     recovery = Recovery::Armed(changed); // The stream stayed up through the settling interval.
     recovery.lost();
     assert_eq!(recovery.connected(changed), Some(changed));
+    // A supervisor started before ntfy names two destinations, and its replacement worker still follows it.
+    assert_eq!(Recovery::parse("pending:3:-"), Some(Recovery::Pending([Some(3), None, None])));
+    assert_eq!(Recovery::parse("armed:-:9:4").map(|recovery| recovery.to_string()).as_deref(), Some("armed:-:9:4"));
+    for invalid in ["armed:3", "armed:1:2:3:4", "pending:x:-", "armed::"] {
+        assert_eq!(Recovery::parse(invalid), None, "{invalid}");
+    }
 }
 
 #[cfg(test)]
@@ -1212,25 +1228,35 @@ fn a_full_queue_drops_only_that_destinations_copy() {
 
     let (telegram, _telegram_waiting) = mpsc::sync_channel(1);
     let (discord, discord_waiting) = mpsc::sync_channel(2);
-    let senders = [Some(telegram), Some(discord)];
+    let (ntfy, ntfy_waiting) = mpsc::sync_channel(2);
+    let senders = [Some(telegram), Some(discord), Some(ntfy)];
     let dropped = Destination::ALL.map(|_| AtomicU32::new(0));
     for kind in [Kind::Bell, Kind::Blocked] {
         fan_out(
             Alert { kind, waiting: None, app: None, text: String::new(), origin: None },
-            [Some(0); 2],
+            [Some(0); Destination::COUNT],
             &senders,
             &dropped,
         );
     }
-    let kinds: Vec<_> = discord_waiting
-        .try_iter()
-        .map(|queued| match queued {
-            Queued::Shared(_, alert) => alert.kind,
-            Queued::Only(_, alert) => alert.kind,
-        })
-        .collect();
-    assert_eq!(kinds, [Kind::Bell, Kind::Blocked]);
-    assert_eq!(dropped.map(AtomicU32::into_inner), [1, 0]);
+    let kinds = |waiting: Receiver<Queued>| -> Vec<_> {
+        waiting
+            .try_iter()
+            .map(|queued| match queued {
+                Queued::Shared(_, alert) => alert.kind,
+                Queued::Only(_, alert) => alert.kind,
+            })
+            .collect()
+    };
+    assert_eq!(kinds(discord_waiting), [Kind::Bell, Kind::Blocked]);
+    assert_eq!(kinds(ntfy_waiting), [Kind::Bell, Kind::Blocked]);
+    assert_eq!(dropped.each_ref().map(|count| count.load(Ordering::Relaxed)), [1, 0, 0]);
+
+    // A destination alone gets the alert itself, not a shared copy.
+    let (ntfy, ntfy_waiting) = mpsc::sync_channel(1);
+    let alert = Alert { kind: Kind::Done, waiting: None, app: None, text: String::new(), origin: None };
+    fan_out(alert, [None, None, Some(7)], &[None, None, Some(ntfy)], &dropped);
+    assert!(matches!(ntfy_waiting.try_recv(), Ok(Queued::Only(7, _))));
 }
 
 #[cfg(all(test, unix))]
@@ -1250,7 +1276,7 @@ fn toggling_origin_off_and_back_on_discards_pending_labels_without_rotating_prov
         alerts.stand_in = Some(origin.into());
         alerts.set_hosted_telegram(CAPABILITY, "42").unwrap();
         alerts.set_discord("https://discord.com/api/webhooks/1234567891/synthetic_SYNTHETICsynthetic-01").unwrap();
-        for destination in Destination::ALL {
+        for destination in [Destination::Telegram, Destination::Discord] {
             alerts.set_forwarding(destination, true).unwrap();
         }
         alerts.set_origin(true).unwrap();
@@ -1341,13 +1367,13 @@ fn a_relay_outage_retries_only_telegram_and_only_up_to_the_limit() {
         alerts.stand_in = Some(origin.to_owned());
         alerts.set_hosted_telegram(CAPABILITY, "42").unwrap();
         alerts.set_discord("https://discord.com/api/webhooks/1234567891/synthetic_SYNTHETICsynthetic-01").unwrap();
-        for destination in Destination::ALL {
+        for destination in [Destination::Telegram, Destination::Discord] {
             alerts.set_forwarding(destination, true).unwrap();
         }
         let settings = alerts.settings().unwrap();
         let status = Status { file: alerts.state_dir().join("alerts.status"), notes: Mutex::default() };
         let cancelled = AtomicBool::new(false);
-        let [telegram, discord] = Destination::ALL.map(|destination| Target {
+        let [telegram, discord] = [Destination::Telegram, Destination::Discord].map(|destination| Target {
             alerts: &alerts,
             settings: &settings,
             status: &status,

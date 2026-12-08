@@ -104,6 +104,15 @@ pub(crate) static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
     real.filter(|path| path.is_absolute() && path.is_file()).unwrap_or_else(|| PathBuf::from("git"))
 });
 
+/// The version Git reports, such as `2.43.0`, or `None` when Git cannot be run.
+pub(crate) fn version() -> Option<String> {
+    let mut c = isolated(Command::new(&*GIT));
+    c.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
+    let raw = checked_output(c, 4096, None).ok()?;
+    let text = String::from_utf8(raw).ok()?;
+    text.strip_prefix("git version ")?.split_whitespace().next().map(str::to_owned)
+}
+
 pub(crate) enum OutputError {
     TooLarge,
     Unavailable,

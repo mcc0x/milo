@@ -891,10 +891,27 @@ impl Scene {
         // the next shell's processes are being listed. That changes no pane,
         // and raises the session's revision on the server as an app's answer does.
         let generated = lab.read("home/.config/milo/rex.lua");
-        let answer = |reply: &str| {
+        // `undo` runs the action as a Rex app does, from a client attached to
+        // the session, which then asks Undo Close for each closed pane in turn.
+        let answer = |reply: &str, undo: bool| {
             let script = lab.root.join("restore-reply.lua");
+            let (layout, run) = if undo {
+                (
+                    "action = function(spec) if spec.name == 'milo_layout' then layout = spec.run end end,",
+                    format!(
+                        r#"assert(real.call("session.attach", {{ session_id = "{session}" }}))
+                        layout{{ session_id = "{session}", block_id = "{shell}", origin = "palette" }}
+                        for _ = 1, 4 do
+                            local back, err = real.call("client.undo_close", {{}})
+                            print(back and back.block_id or "nothing: " .. tostring(err))
+                        end"#
+                    ),
+                )
+            } else {
+                ("", String::new())
+            };
             let lua = format!(
-                r#"local real, closed_in = rex, nil
+                r#"local real, closed_in, layout = rex, nil, nil
                 local function app_answers(session_id)
                     local view = real.session.view{{ session_id = session_id }}
                     for _, window in ipairs(view.windows) do
@@ -910,7 +927,7 @@ impl Scene {
                         end
                     end
                 end
-                local rex = setmetatable({{ args = {{}}, ui = {{ pick = function(prompt)
+                local rex = setmetatable({{ args = {{}}, {layout} ui = {{ pick = function(prompt)
                     assert(prompt.title == "Rebuild Milo sidebar?")
                     assert(prompt.items[2].subtitle:find("Closes 3 restored shells", 1, true))
                     {reply}
@@ -924,14 +941,44 @@ impl Scene {
                     end
                     return real.exec(argv, options)
                 end }}, {{ __index = real }})
-                {generated}"#
+                {generated}
+                {run}"#
             );
             fs::write(&script, lua).unwrap();
-            lab.rex(&["do", script.to_str().unwrap(), "--action", "milo_layout", "-s", session, "-b", &shell]);
+            if undo {
+                lab.rex(&["do", script.to_str().unwrap(), "-s", session, "-b", &shell])
+            } else {
+                lab.rex(&["do", script.to_str().unwrap(), "--action", "milo_layout", "-s", session, "-b", &shell])
+            }
         };
-        answer("return nil, 'cancelled'");
+        answer("return nil, 'cancelled'", false);
         unchanged();
-        answer("return 'rebuild'");
+
+        // The shells were the user's. Where Rex can hold a closed pane, the
+        // app that confirmed the rebuild can bring each one back, newest first,
+        // still running; on an older Rex they close at once, as they always did.
+        let old: Vec<String> = RAIL.iter().map(|label| view.tab(restored).pane(label).block.clone()).collect();
+        let undone = answer("return 'rebuild'", true);
+        let undone: Vec<&str> = undone.lines().collect();
+        if lab.rex(&["api", "describe", "block.close"]).contains("undoable_for_secs") {
+            assert_eq!(undone.len(), 4, "{undone:?}");
+            let mut back: Vec<String> = undone[..3].iter().map(|id| id.to_string()).collect();
+            back.sort();
+            let mut expected = old.clone();
+            expected.sort();
+            assert_eq!(back, expected, "Undo Close did not bring back the restored shells: {undone:?}");
+            assert!(undone[3].starts_with("nothing: "), "{undone:?}");
+            let returned = lab.view();
+            let tab = returned.tab(restored);
+            for block in &old {
+                let pane = tab.panes.iter().find(|pane| &pane.block == block).unwrap_or_else(|| panic!("{tab:?}"));
+                assert_eq!(pane.program, "shell", "{tab:?}");
+                // Put the tab back to the rebuilt sidebar for what follows.
+                lab.rex(&["block", "close", "-s", session, block]);
+            }
+        } else {
+            assert!(undone.iter().all(|line| line.starts_with("nothing: ")), "{undone:?}");
+        }
         lab.get_rails(&[(restored, second)]);
         let rebuilt = lab.view();
         let tab = rebuilt.tab(restored);
@@ -960,6 +1007,50 @@ fn rails_follow_their_worktree_through_new_tabs_resizes_renames_and_a_restart() 
     let [fresh, barrier] = scene.a_restart_brings_everything_back(&before, &other_session);
     scene.a_restored_rail_is_remembered_only_if_milo_runs_in_it(&two, &other_session, [&fresh, &barrier]);
     scene.a_restored_rail_needs_confirmation_to_rebuild(&two);
+}
+
+/// Milo's sidebar panes tell Rex how to start them again, and Rex keeps the
+/// report without acting on it until a resume rule trusts it. With a rule
+/// for the lab's Milo, a restarted server brings back running panes and
+/// Doctor says what will happen before the restart and after it.
+#[test]
+#[ignore = "needs an installed Rex; starts a disposable server"]
+fn a_trusted_sidebar_comes_back_running_milo_after_a_restart() {
+    let mut lab = Lab::start();
+    lab.start_app();
+    let [first, _] = lab.worktrees();
+    let [session, _] = lab.new_session("lab", "first", &first);
+    lab.install(&session, &first);
+    let doctor = |lab: &Lab, tab: &str| {
+        let shell = lab.view().tab(tab).panes.last().unwrap().block.clone();
+        let report = lab.in_pane(&lab.milo, &session, &shell).current_dir(&first).arg("doctor").output().unwrap();
+        String::from_utf8(report.stdout).unwrap()
+    };
+
+    // The panes report just after they start, so Doctor may see them a moment before their reports.
+    let untrusted = lab.rail_tab(&session, &first);
+    let no_rule = "After a Rex restart: shells; no Rex resume rule trusts these panes";
+    assert!(soon(|| doctor(&lab, &untrusted).contains(no_rule)), "{}", doctor(&lab, &untrusted));
+
+    // The rule a person adds to their own Rex file, naming the launcher Milo saved.
+    let config = lab.root.join("home/.config/rex/init.lua");
+    let mut rules = fs::read_to_string(&config).unwrap();
+    rules.push_str(&format!(
+        "rex.set(\"resume.trust.milo\", {{\n  command = {{ \"{}\", {{ \"outline\", \"history\", \"usage\" }}, \"--shell\", rex.match.name }},\n}})\n",
+        lab.milo.display()
+    ));
+    fs::write(&config, rules).unwrap();
+    lab.rex(&["config", "reload"]);
+    assert!(soon(|| doctor(&lab, &untrusted).contains("After a Rex restart: Rex starts these panes again")));
+
+    lab.stop_server();
+    lab.start_server();
+    lab.start_app();
+    let back = soon(|| lab.view().tab(&untrusted).rail_runs("milo"));
+    assert!(back, "the trusted rail came back as {:?}", lab.view().tab(&untrusted));
+    let report = doctor(&lab, &untrusted);
+    assert!(!report.contains("restored shells"), "{report}");
+    assert!(report.contains("After a Rex restart: Rex starts these panes again"), "{report}");
 }
 
 /// The lab has scripts attached to its sessions, as the listener and the

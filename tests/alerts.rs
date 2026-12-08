@@ -1,8 +1,8 @@
-//! Runs the real `milo alerts` with stand-ins for Rex, Telegram and Discord.
+//! Runs the real `milo alerts` with stand-ins for Rex, Telegram, Discord and ntfy.
 //!
 //! The stand-in `rex` prints the events a test writes, as `rex events` would.
-//! A server on this machine's loopback address takes the place of both
-//! destinations and records every request, so nothing leaves the machine.
+//! A server on this machine's loopback address takes the place of every
+//! destination and records every request, so nothing leaves the machine.
 //! Secrets are synthetic and kept in the test's own folder: a file where
 //! Milo uses one, and on macOS a keychain made for the test and on no list.
 //!
@@ -34,11 +34,15 @@ mod origin;
 
 const TOKEN: &str = "123456:SYNTHETICsyntheticSYNTHETIC00";
 const LINK: &str = "https://discord.com/api/webhooks/1234567890/SYNTHETIC_synthetic-SYNTHETIC0";
+const TOPIC: &str = "https://ntfy.example.org/milo_SYNTHETIC-topic";
+const NTFY_TOKEN: &str = "tk_SYNTHETICsyntheticSYNTHETIC0";
 /// A development relay connection. No relay is configured in the fixture,
 /// so it can never be revoked except by the user's separate local-only choice.
 const LOST_CONNECTION: &str = "milorelay_SYNTHETICsyntheticSYNTHETICsyntheticSYNTHET";
 const TELEGRAM: &str = "/bot";
 const DISCORD: &str = "/api/v10/webhooks/";
+/// ntfy takes JSON at the server's root, and nothing else is sent there.
+const NTFY: &str = "/";
 const ENABLED: &str = "Milo: Rex alert forwarding was enabled.";
 const PAUSED: &str = "Milo: Rex alert forwarding was paused.";
 const RECOVERED: &str = "Milo: Rex alert forwarding recovered after an interruption.";
@@ -104,6 +108,8 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 #[derive(Clone, Debug)]
 struct Request {
     path: String,
+    /// The `Authorization` header, if one was sent.
+    authorization: Option<String>,
     body: String,
 }
 
@@ -241,6 +247,11 @@ impl Destination {
             .collect()
     }
 
+    /// The text of every ntfy message. Only ntfy posts to the server's root.
+    fn ntfy_texts(&self) -> Vec<String> {
+        self.requests().iter().filter(|request| request.path == NTFY).map(|request| text_of(&request.body)).collect()
+    }
+
     /// The text of every message received, whichever destination it was for.
     fn texts(&self) -> Vec<String> {
         self.texts_at("")
@@ -275,26 +286,29 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     reader.read_line(&mut first).ok()?;
     let path = first.split(' ').nth(1)?.to_owned();
     let mut length = 0;
+    let mut authorization = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).ok()?;
         if header.trim().is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().ok()?;
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().ok()?;
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
+            }
         }
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    Some(Request { path, body: String::from_utf8(body).ok()? })
+    Some(Request { path, authorization, body: String::from_utf8(body).ok()? })
 }
 
-/// The Telegram text or Discord embed description, with its escapes undone.
+/// The Telegram text, Discord embed description or ntfy message, with its escapes undone.
 fn text_of(body: &str) -> String {
-    let start = ["\"description\":\"", "\"text\":\""]
+    let start = ["\"description\":\"", "\"text\":\"", "\"message\":\""]
         .iter()
         .find_map(|key| body.find(key).map(|at| at + key.len()))
         .unwrap_or_else(|| panic!("no message in {body}"));
@@ -463,6 +477,12 @@ impl Home {
         assert!(ok, "{printed}");
     }
 
+    /// Saves the topic with its access token: two lines, as a person would type them.
+    fn save_ntfy(&self) {
+        let (ok, printed) = self.run_with(&["alerts", "ntfy"], &format!("{TOPIC}\n{NTFY_TOKEN}\n"));
+        assert!(ok, "{printed}");
+    }
+
     /// Puts a connection made with Connect with Milo in place of the saved
     /// bot token for `chat`, which only the browser editor can do.
     fn connect_telegram_through_a_lost_relay(&self, chat: &str) {
@@ -607,7 +627,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        for destination in ["telegram", "discord"] {
+        for destination in ["telegram", "discord", "ntfy"] {
             let _ = self
                 .milo(&["alerts", "notices", "off", destination])
                 .stdout(Stdio::null())
@@ -1493,4 +1513,68 @@ fn pause_can_finish_during_a_test_and_forget_can_cancel_its_orphaned_transport()
 /// Linux and short on macOS; `l_type` is short on both.
 fn lock_kind(constant: impl TryInto<libc::c_short>) -> libc::c_short {
     constant.try_into().unwrap_or_else(|_| panic!("a lock kind fits in a short"))
+}
+
+#[test]
+fn an_ntfy_topic_gets_alerts_and_notices_and_its_link_and_token_stay_out_of_sight() {
+    let Some(home) = Home::new() else { return };
+    for (input, why) in [
+        ("http://ntfy.example.org/topic\n", "not an ntfy topic link"),
+        (&format!("{TOPIC}\nnot-a-token\n") as &str, "not an ntfy access token"),
+        ("\n", "Nothing was read"),
+    ] {
+        let (saved, printed) = home.run_with(&["alerts", "ntfy"], input);
+        assert!(!saved && printed.contains(why), "{printed}");
+    }
+    home.save_ntfy();
+    let settings = fs::read_to_string(home.root.join(".config/milo/alerts.conf")).unwrap();
+    assert!(!settings.contains("SYNTHETIC") && !settings.contains("example.org"), "{settings}");
+    let status = home.run(&["alerts"]);
+    assert!(status.contains("ntfy: saved; forwarding off; lifecycle notices off"), "{status}");
+    assert!(status.contains("Destination: the saved ntfy topic"), "{status}");
+    assert!(!status.contains("SYNTHETIC") && !status.contains("example.org"), "{status}");
+    assert!(home.destination.requests().is_empty());
+
+    assert!(home.run(&["alerts", "test", "ntfy"]).contains("The saved ntfy topic accepted the test message"));
+    let test = &home.destination.requests()[0];
+    assert_eq!(test.path, NTFY);
+    assert_eq!(test.authorization.as_deref(), Some(format!("Bearer {NTFY_TOKEN}").as_str()));
+    assert!(test.body.contains("\"topic\":\"milo_SYNTHETIC-topic\""), "{}", test.body);
+    assert!(
+        test.body.contains("\"title\":\"milo - Connection test\"") && text_of(&test.body).starts_with("Milo test:")
+    );
+
+    home.run(&["alerts", "notices", "on", "ntfy"]);
+    let on = home.run(&["alerts", "on", "ntfy"]);
+    assert!(on.starts_with("ntfy alert mirroring is on.") && on.contains("No text from the program"), "{on}");
+    home.wait_for_health("Listening");
+    home.blocked("a", "SYNTHETIC private prompt");
+    assert!(home.received(3));
+    assert_eq!(home.destination.ntfy_texts()[1..], [ENABLED, "synthetic is waiting for permission"]);
+    let alert = home.destination.requests().pop().unwrap();
+    assert!(alert.body.contains("\"title\":\"milo - Needs attention\"") && alert.body.contains("\"priority\":4"));
+    assert!(!alert.body.contains("private prompt"), "{}", alert.body);
+    let status = home.run(&["alerts"]);
+    assert!(status.contains("ntfy: The last alert was delivered."), "{status}");
+    assert!(!status.contains("SYNTHETIC") && !status.contains("example.org"), "{status}");
+
+    // A topic that refuses the token stops automatic posts until it is saved or approved again.
+    home.destination.answer_at(NTFY, &[(403, "{\"code\":40301,\"http\":403,\"error\":\"forbidden\"}")]);
+    home.status("a", "done", "", "SYNTHETIC refused");
+    assert!(home.received(4));
+    assert!(soon(|| home
+        .run(&["alerts"])
+        .contains("ntfy: Paused: ntfy refused the saved secret or destination (HTTP 403)")));
+    home.status("b", "error", "", "SYNTHETIC not sent");
+    settle();
+    assert_eq!(home.destination.requests().len(), 4);
+
+    // An open topic is saved without a token and sends none.
+    let (saved, printed) = home.run_with(&["alerts", "ntfy"], &format!("{TOPIC}\n"));
+    assert!(saved && printed.contains("Saved the ntfy destination"), "{printed}");
+    assert!(home.run(&["alerts"]).contains("ntfy: saved; forwarding off; lifecycle notices off"));
+    assert!(home.run(&["alerts", "test", "ntfy"]).contains("accepted the test message"));
+    assert_eq!(home.destination.requests().pop().unwrap().authorization, None);
+    assert!(home.run(&["alerts", "forget", "ntfy"]).contains("Removed the saved ntfy destination"));
+    assert!(home.run(&["alerts"]).contains("ntfy: not saved"));
 }
