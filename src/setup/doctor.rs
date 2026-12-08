@@ -252,6 +252,11 @@ fn report_with_worktree(
             health.warn(warning);
         }
     }
+    if rex::shared_server() {
+        const SHARED: &str = "Rex shared server: terminals run as one account. Milo settings, layouts and state in those terminals are shared. Use a Rex login server for separate accounts.";
+        writeln!(out, "{SHARED}").unwrap();
+        health.warn(SHARED);
+    }
     if let Some(native) = native {
         writeln!(out, "{native}").unwrap();
     }

@@ -344,6 +344,66 @@ esac
 }
 
 #[test]
+fn doctor_warns_about_settings_shared_by_rex_terminals() {
+    let project = Project::new();
+    let rex = project.0.join("bin/rex");
+    answering_rex(&rex);
+    for (endpoint, runtime, shared) in [
+        ("", "/run/rex", true),
+        ("unix:///run/rex/server.sock", "", true),
+        ("unix:///run/rex/accounts/alice/server.sock", "/run/rex", false),
+        ("", "/run/rex/accounts/alice", false),
+        ("", "", false),
+    ] {
+        let output = project
+            .standalone()
+            .env("REX_BIN_DIR", rex.parent().unwrap())
+            .env("REX_SERVER", endpoint)
+            .env("REX_RUNTIME_DIR", runtime)
+            .arg("doctor")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(said.contains("Milo settings, layouts and state in those terminals are shared."), shared, "{said}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn doctor_does_not_connect_to_a_dormant_rex_login_server() {
+    let project = Project::new();
+    let rex = project.0.join("rex");
+    let systemctl = project.0.join("systemctl");
+    let contacted = project.0.join("contacted");
+    fs::write(
+        &rex,
+        format!("#!/bin/sh\nif [ \"$1\" != version ]; then echo contacted >> '{}'; fi\nexit 1\n", contacted.display()),
+    )
+    .unwrap();
+    fs::write(
+        &systemctl,
+        "#!/bin/sh\n[ \"$*\" = 'is-active rex-login-server.socket rex-login-server.service' ] || exit 1\nprintf 'active\\ninactive\\n'\n",
+    )
+    .unwrap();
+    for program in [&rex, &systemctl] {
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = project
+        .standalone()
+        .env("REX_BIN_DIR", &project.0)
+        .env("REX_SERVER", "unix:///run/rex/login-server.sock")
+        .env("MILO_TEST_SYSTEMCTL", &systemctl)
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("systemd starts it at the first connection, so Milo did not ask it"), "{said}");
+    assert!(!contacted.exists(), "doctor contacted the login server");
+}
+
+#[test]
 fn doctor_outside_a_rex_terminal_finds_rex_where_rex_keeps_it_and_says_which_it_ran() {
     let project = Project::new();
     // The app is looked for in this test's folder, never in /Applications.

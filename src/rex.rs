@@ -79,6 +79,11 @@ pub(crate) fn dormant() -> bool {
     ASKS_REX && activation::dormant(None)
 }
 
+/// Whether the selected server runs every terminal as the shared Rex account.
+pub(crate) fn shared_server() -> bool {
+    ASKS_REX && activation::shared()
+}
+
 /// Inspect the server catalog, not the foreground app. Doctor must not start a server, so a
 /// dormant one is not asked.
 pub(crate) fn layout_available() -> Option<bool> {
