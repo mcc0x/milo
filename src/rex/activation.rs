@@ -16,28 +16,31 @@ use super::{output_within, socket_path};
 
 /// systemd answers from memory. A manager that takes longer is not waited for.
 const WAIT: Duration = Duration::from_secs(1);
-/// Where Rex's system units have the shared server listen.
-const SHARED_SOCKET: &str = "/run/rex/server.sock";
 /// Where a distribution installs `systemctl`. It is never looked for by name.
 const SYSTEMCTL: [&str; 3] = ["/usr/bin/systemctl", "/bin/systemctl", "/run/current-system/sw/bin/systemctl"];
-/// Rex's unit names, the same for a personal server and the shared one.
-const UNITS: [&str; 2] = ["rex.socket", "rex.service"];
-
-/// Which systemd runs the units of the server a call would reach.
+/// The Rex units and the systemd instance that owns them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Manager {
-    /// The person's own, for their personal server.
-    User,
-    /// The system's, for the shared server.
-    System,
+enum Service {
+    Personal,
+    Shared,
+    Login,
+}
+
+impl Service {
+    fn units(self) -> [&'static str; 2] {
+        match self {
+            Self::Personal | Self::Shared => ["rex.socket", "rex.service"],
+            Self::Login => ["rex-login-server.socket", "rex-login-server.service"],
+        }
+    }
 }
 
 /// What decides which server a `rex` command reaches, and where its systemd is.
 struct Surroundings {
     /// `REX_SERVER`, which a call without `-S` follows.
     server: Option<OsString>,
-    /// Whether `REX_RUNTIME_DIR` moves the personal socket away from the one systemd holds.
-    moved: bool,
+    /// `REX_RUNTIME_DIR` takes precedence over the personal socket.
+    rex_runtime: Option<PathBuf>,
     /// The person's runtime folder, where the personal socket and their systemd are.
     runtime: Option<PathBuf>,
 }
@@ -46,40 +49,74 @@ impl Surroundings {
     fn current() -> Self {
         let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         let runtime = set("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute()).or_else(login_runtime);
-        Self { server: set("REX_SERVER"), moved: set("REX_RUNTIME_DIR").is_some(), runtime }
+        Self { server: set("REX_SERVER"), rex_runtime: set("REX_RUNTIME_DIR").map(PathBuf::from), runtime }
     }
 
-    /// `endpoint` is what the call gives `-S`. Only the two sockets that Rex's
-    /// units listen on have a manager: any other server is not systemd's to start.
-    fn manager(&self, endpoint: Option<&str>) -> Option<Manager> {
+    /// `endpoint` is what the call gives `-S`. Only the packaged socket paths
+    /// identify which units to ask.
+    fn service(&self, endpoint: Option<&str>) -> Option<Service> {
         let endpoint = match (endpoint, &self.server) {
             (Some(endpoint), _) => endpoint,
             (None, Some(server)) => server.to_str()?,
             (None, None) => "localhost",
         };
         if endpoint == "localhost" {
-            return (!self.moved).then_some(Manager::User);
+            return match &self.rex_runtime {
+                Some(dir) => system_service(&dir.join("server.sock")),
+                None => Some(Service::Personal),
+            };
         }
         let socket = socket_path(endpoint)?;
-        if socket.as_ref() == Path::new(SHARED_SOCKET) {
-            Some(Manager::System)
-        } else {
-            (socket.as_ref() == self.runtime.as_ref()?.join("rex/server.sock")).then_some(Manager::User)
+        system_service(&socket).or_else(|| {
+            (socket.as_ref() == self.runtime.as_ref()?.join("rex/server.sock")).then_some(Service::Personal)
+        })
+    }
+}
+
+impl Surroundings {
+    /// The shared server's own terminals keep `REX_RUNTIME_DIR` at `/run/rex` even when
+    /// the server listens on a custom socket there. Account terminals of the login
+    /// server use a folder under `accounts`.
+    fn shared(&self) -> bool {
+        match self.service(None) {
+            Some(service) => service == Service::Shared,
+            None => self.rex_runtime.as_deref().is_some_and(|dir| {
+                system_service(&dir.join("server.sock")) == Some(Service::Shared)
+                    && !self
+                        .server
+                        .as_deref()
+                        .and_then(|server| socket_path(server.to_str()?))
+                        .is_some_and(|socket| socket.starts_with(dir.join("accounts")))
+            }),
         }
     }
+}
+
+fn system_service(socket: &Path) -> Option<Service> {
+    let name = socket.strip_prefix("/run/rex").or_else(|_| socket.strip_prefix("/var/run/rex")).ok()?;
+    match name.to_str()? {
+        "server.sock" => Some(Service::Shared),
+        "login-server.sock" => Some(Service::Login),
+        _ => None,
+    }
+}
+
+/// Whether Rex uses the packaged shared server, including from its own shells.
+pub(super) fn shared() -> bool {
+    Surroundings::current().shared()
 }
 
 /// How to restart the server at `endpoint`, a server on this computer: the person's own
 /// systemd service, or one started by hand. Nothing for the shared or login server under
 /// `/run/rex`, which the system runs: a user's restart would reach their own server instead.
 pub(super) fn restart_steps(endpoint: &str) -> Option<&'static str> {
-    restart_for(Surroundings::current().manager(Some(endpoint)), endpoint)
+    restart_for(Surroundings::current().service(Some(endpoint)), endpoint)
 }
 
-fn restart_for(manager: Option<Manager>, endpoint: &str) -> Option<&'static str> {
-    match manager {
-        Some(Manager::User) => Some("run systemctl --user restart rex"),
-        Some(Manager::System) => None,
+fn restart_for(service: Option<Service>, endpoint: &str) -> Option<&'static str> {
+    match service {
+        Some(Service::Personal) => Some("run systemctl --user restart rex"),
+        Some(Service::Shared | Service::Login) => None,
         None if socket_path(endpoint).is_some_and(|socket| socket.starts_with("/run/rex")) => None,
         None => Some("run rex server stop, then rex server start"),
     }
@@ -124,15 +161,15 @@ fn dormant_states(output: &[u8]) -> bool {
         && matches!(service, Some("inactive" | "failed" | "deactivating"))
 }
 
-fn ask(systemctl: &Path, manager: Manager, runtime: Option<&Path>) -> bool {
+fn ask(systemctl: &Path, service: Service, runtime: Option<&Path>) -> bool {
     let mut command = Command::new(systemctl);
     // Nothing inherited can choose another manager, a pager or a search path.
     command.env_clear().current_dir("/");
-    if manager == Manager::User {
+    if service == Service::Personal {
         let Some(runtime) = runtime else { return false };
         command.env("XDG_RUNTIME_DIR", runtime).arg("--user");
     }
-    command.arg("is-active").args(UNITS);
+    command.arg("is-active").args(service.units());
     // `is-active` succeeds when either unit is active, which a dormant server's socket is.
     output_within(&mut command, None, WAIT).ok().flatten().is_some_and(|output| dormant_states(&output))
 }
@@ -145,18 +182,22 @@ fn ask(systemctl: &Path, manager: Manager, runtime: Option<&Path>) -> bool {
 pub(super) fn dormant(endpoint: Option<&str>) -> bool {
     let Some(systemctl) = systemctl() else { return false };
     let surroundings = Surroundings::current();
-    surroundings.manager(endpoint).is_some_and(|manager| ask(&systemctl, manager, surroundings.runtime.as_deref()))
+    surroundings.service(endpoint).is_some_and(|service| ask(&systemctl, service, surroundings.runtime.as_deref()))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
 
-    use super::{Manager, Surroundings, ask, dormant_states, restart_for};
+    use super::{Service, Surroundings, ask, dormant_states, restart_for};
     use crate::fixture::Fixture;
 
-    fn surroundings(server: Option<&str>, moved: bool) -> Surroundings {
-        Surroundings { server: server.map(Into::into), moved, runtime: Some("/run/user/1000".into()) }
+    fn surroundings(server: Option<&str>, rex_runtime: Option<&str>) -> Surroundings {
+        Surroundings {
+            server: server.map(Into::into),
+            rex_runtime: rex_runtime.map(Into::into),
+            runtime: Some("/run/user/1000".into()),
+        }
     }
 
     #[test]
@@ -180,35 +221,54 @@ mod tests {
     #[test]
     fn a_restart_is_suggested_only_for_this_persons_own_server() {
         let runtime = "unix:///run/user/1000/rex/server.sock";
-        assert_eq!(restart_for(Some(Manager::User), "localhost"), Some("run systemctl --user restart rex"));
-        assert_eq!(restart_for(Some(Manager::User), runtime), Some("run systemctl --user restart rex"));
+        assert_eq!(restart_for(Some(Service::Personal), "localhost"), Some("run systemctl --user restart rex"));
+        assert_eq!(restart_for(Some(Service::Personal), runtime), Some("run systemctl --user restart rex"));
         // The shared and login servers are the system's to restart.
-        assert_eq!(restart_for(Some(Manager::System), "/run/rex/server.sock"), None);
-        assert_eq!(restart_for(None, "unix:///run/rex/login-server.sock"), None);
+        assert_eq!(restart_for(Some(Service::Shared), "/run/rex/server.sock"), None);
+        assert_eq!(restart_for(Some(Service::Login), "unix:///run/rex/login-server.sock"), None);
         assert_eq!(restart_for(None, "/tmp/mine.sock"), Some("run rex server stop, then rex server start"));
         assert_eq!(restart_for(None, "localhost"), Some("run rex server stop, then rex server start"));
     }
 
     #[test]
-    fn only_the_sockets_of_rex_units_have_a_manager() {
-        let personal = surroundings(None, false);
-        assert_eq!(personal.manager(None), Some(Manager::User));
-        assert_eq!(surroundings(Some("localhost"), false).manager(None), Some(Manager::User));
-        assert_eq!(personal.manager(Some("unix:///run/user/1000/rex/server.sock")), Some(Manager::User));
-        assert_eq!(personal.manager(Some("/run/user/1000/rex/server.sock")), Some(Manager::User));
-        assert_eq!(surroundings(Some("/run/rex/server.sock"), false).manager(None), Some(Manager::System));
-        assert_eq!(personal.manager(Some("unix:///run/rex/server.sock")), Some(Manager::System));
+    fn only_the_sockets_of_rex_units_identify_a_service() {
+        let personal = surroundings(None, None);
+        assert_eq!(personal.service(None), Some(Service::Personal));
+        assert_eq!(surroundings(Some("localhost"), None).service(None), Some(Service::Personal));
+        assert_eq!(personal.service(Some("unix:///run/user/1000/rex/server.sock")), Some(Service::Personal));
+        assert_eq!(personal.service(Some("/run/user/1000/rex/server.sock")), Some(Service::Personal));
+        assert_eq!(surroundings(Some("/run/rex/server.sock"), None).service(None), Some(Service::Shared));
+        assert_eq!(personal.service(Some("unix:///run/rex/server.sock")), Some(Service::Shared));
+        assert_eq!(personal.service(Some("unix:///run/rex/login-server.sock")), Some(Service::Login));
+        assert_eq!(surroundings(None, Some("/run/rex")).service(None), Some(Service::Shared));
+        assert_eq!(surroundings(Some("localhost"), Some("/var/run/rex")).service(None), Some(Service::Shared));
+        assert_eq!(surroundings(None, Some("/run/rex/accounts/alice")).service(None), None);
         // What a call gives `-S` wins over the variable.
-        assert_eq!(surroundings(Some("studio"), false).manager(Some("/run/rex/server.sock")), Some(Manager::System));
+        assert_eq!(surroundings(Some("studio"), None).service(Some("/run/rex/server.sock")), Some(Service::Shared));
         // A socket moved by REX_RUNTIME_DIR is not the one systemd holds.
-        assert_eq!(surroundings(None, true).manager(None), None);
+        assert_eq!(surroundings(None, Some("/tmp/rex")).service(None), None);
         for other in ["studio", "ssh://studio", "127.0.0.1:2411", "/tmp/lab/rex.sock", "/run/user/1001/rex/server.sock"]
         {
-            assert_eq!(surroundings(Some(other), false).manager(None), None, "{other}");
-            assert_eq!(personal.manager(Some(other)), None, "{other}");
+            assert_eq!(surroundings(Some(other), None).service(None), None, "{other}");
+            assert_eq!(personal.service(Some(other)), None, "{other}");
         }
-        let unknown_runtime = Surroundings { server: None, moved: false, runtime: None };
-        assert_eq!(unknown_runtime.manager(Some("/run/user/1000/rex/server.sock")), None);
+        let unknown_runtime = Surroundings { server: None, rex_runtime: None, runtime: None };
+        assert_eq!(unknown_runtime.service(Some("/run/user/1000/rex/server.sock")), None);
+    }
+
+    #[test]
+    fn a_shared_terminal_is_known_by_its_runtime_folder_too() {
+        assert!(surroundings(None, Some("/run/rex")).shared());
+        assert!(surroundings(Some("/run/rex/server.sock"), None).shared());
+        // A shared server moved to a custom socket still runs its terminals as one account.
+        assert!(surroundings(Some("unix:///run/rex/rex.sock"), Some("/run/rex")).shared());
+        assert!(surroundings(Some("unix:///var/run/rex/rex.sock"), Some("/var/run/rex")).shared());
+        assert!(!surroundings(Some("unix:///run/rex/accounts/alice/server.sock"), Some("/run/rex")).shared());
+        assert!(!surroundings(Some("unix:///run/rex/login-server.sock"), Some("/run/rex")).shared());
+        assert!(!surroundings(Some("unix:///run/rex/rex.sock"), None).shared());
+        assert!(!surroundings(Some("unix:///run/rex/rex.sock"), Some("/run/rex/accounts/alice")).shared());
+        assert!(!surroundings(None, None).shared());
+        assert!(!surroundings(Some("/tmp/lab/rex.sock"), Some("/tmp/rex")).shared());
     }
 
     /// A stand-in for `systemctl` that notes how it was run and prints `states`.
@@ -229,21 +289,25 @@ mod tests {
         let fixture = Fixture::folder();
         let runtime = fixture.root.join("runtime");
         let waiting = stand_in(&fixture, "active\\ninactive\\n", 0);
-        assert!(ask(&waiting, Manager::User, Some(&runtime)));
-        assert!(ask(&waiting, Manager::System, None));
-        assert!(!ask(&waiting, Manager::User, None), "the person's systemd cannot be found without a runtime folder");
+        assert!(ask(&waiting, Service::Personal, Some(&runtime)));
+        assert!(ask(&waiting, Service::Shared, None));
+        assert!(ask(&waiting, Service::Login, None));
+        assert!(
+            !ask(&waiting, Service::Personal, None),
+            "the person's systemd cannot be found without a runtime folder"
+        );
         let asked = fs::read_to_string(fixture.root.join("asked")).unwrap();
         assert_eq!(
             asked,
             format!(
                 "--user is-active rex.socket rex.service\nruntime={} pager=\n\
-                 is-active rex.socket rex.service\nruntime= pager=\n",
+                 is-active rex.socket rex.service\nruntime= pager=\nis-active rex-login-server.socket rex-login-server.service\nruntime= pager=\n",
                 runtime.display()
             )
         );
-        assert!(!ask(&stand_in(&fixture, "active\\nactive\\n", 0), Manager::User, Some(&runtime)));
+        assert!(!ask(&stand_in(&fixture, "active\\nactive\\n", 0), Service::Personal, Some(&runtime)));
         // Neither unit active, as on a computer where Rex's units were never turned on.
-        assert!(!ask(&stand_in(&fixture, "inactive\\ninactive\\n", 3), Manager::User, Some(&runtime)));
-        assert!(!ask(&fixture.root.join("missing"), Manager::User, Some(&runtime)));
+        assert!(!ask(&stand_in(&fixture, "inactive\\ninactive\\n", 3), Service::Personal, Some(&runtime)));
+        assert!(!ask(&fixture.root.join("missing"), Service::Personal, Some(&runtime)));
     }
 }

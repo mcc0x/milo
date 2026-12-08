@@ -27,6 +27,8 @@ pub(crate) const CHECKING: &str = "Checking…";
 
 type Report = Result<String, String>;
 
+const SHARED: &str = "Rex shared server: terminals run as one account. Milo settings, layouts and state in those terminals are shared. Use a Rex login server for separate accounts.";
+
 #[derive(Default)]
 pub(super) enum Health {
     #[default]
@@ -252,6 +254,10 @@ fn report_with_worktree(
             health.warn(warning);
         }
     }
+    let shared = rex::shared_server();
+    if shared {
+        writeln!(out, "{SHARED}").unwrap();
+    }
     if let Some(native) = native {
         writeln!(out, "{native}").unwrap();
     }
@@ -311,6 +317,9 @@ fn report_with_worktree(
     }
     if cfg!(windows) {
         write_windows_integrations(&mut out, &mut health, store, root);
+        if shared {
+            health.warn(SHARED);
+        }
         out.pop();
         return Ok((out, health, tools));
     }
@@ -409,6 +418,10 @@ fn report_with_worktree(
         }
     }
     write_claude_status(&mut out, &mut health, store);
+    // Raised last: Settings shows one reason, and the others say what to fix.
+    if shared {
+        health.warn(SHARED);
+    }
     out.pop();
     Ok((out, health, tools))
 }

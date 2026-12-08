@@ -69,16 +69,19 @@ async function checkRexHealth(binary, context, cwd, env) {
   await mkdir(bin);
   const rex = join(bin, 'rex');
   const host = {rex_version: '0.1.0-test.1', host_id: 'd4744373-81e8-4cdb-a5be-9a5be80c2c4a'};
-  const cli = {rex_version: host.rex_version, api_revision: 31, api_min_revision: 0};
+  const cli = {rex_version: host.rex_version, api_revision: 37, api_min_revision: 0};
   const cases = [
-    [{...host, api_min_revision: 0, api_revision: 31}, cli, /inside the reported API range/, 'All good'],
+    [{...host, api_min_revision: 0, api_revision: 31}, {...cli, api_revision: 31},
+      /checked with API 31.*inside the reported API range/i, 'All good'],
+    [{...host, api_min_revision: 0, api_revision: 37}, cli,
+      /checked with API 37.*inside the reported API range/i, 'All good'],
     [{...host, api_min_revision: 0, api_revision: 40}, cli, /inside the reported API range/, 'All good'],
-    [{...host, api_min_revision: 32, api_revision: 40}, cli, /starts above Milo’s checked revision/, 'Warning'],
+    [{...host, api_min_revision: 38, api_revision: 40}, cli, /starts above Milo’s checked revision/, 'Warning'],
     [{...host, api_revision: 40}, {...cli, api_revision: 40, api_min_revision: undefined},
       /newer than the one Milo was checked with/, 'All good'],
     [host, {rex_version: cli.rex_version}, /ends below Milo’s checked revision/, 'Warning'],
     [{...host, api_revision: '40'}, cli, /Cannot tell whether/, 'All good'],
-    [{...host, api_min_revision: 0, api_revision: 31}, {...cli, rex_version: '0.1.0-test.2'},
+    [{...host, api_min_revision: 0, api_revision: 37}, {...cli, rex_version: '0.1.0-test.2'},
       /different versions/, 'Warning'],
     [null, cli, /Rex server: none answered/, 'All good'],
     [null, null, /rex command: not found on PATH/i, 'All good'],
