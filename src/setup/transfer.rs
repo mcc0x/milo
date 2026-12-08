@@ -199,10 +199,12 @@ fn describe(layout: &Layout) -> String {
     if panes.is_empty() {
         return "no panes".into();
     }
-    let side = if layout.geometry.side == Side::Left { "left" } else { "right" };
-    let width =
+    let size =
         layout.width.parse::<f64>().map_or_else(|_| layout.width.clone(), |width| format!("{:.0}%", width * 100.0));
-    format!("{} on the {side}, {width} wide", panes.join(", "))
+    match layout.geometry.side {
+        Side::Below => format!("{} below the shell, {size} high", panes.join(", ")),
+        side => format!("{} on the {}, {size} wide", panes.join(", "), side.name()),
+    }
 }
 
 fn shown(value: &str) -> &str {

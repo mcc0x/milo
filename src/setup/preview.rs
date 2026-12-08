@@ -29,9 +29,12 @@ impl<'a> Preview<'a> {
         let size = size.filter(|&(cols, rows)| cols > 0 && rows > 0);
         let [outline, history, usage] = layout.panes;
         let count = layout.panes.into_iter().filter(|&on| on).count();
+        let rail = number(&layout.width, 0.2).clamp(0.0, 1.0);
         let usage_part = if usage && count > 1 {
-            let rows = size.map_or(ASSUMED_TAB_ROWS, |(_, rows)| rows);
-            (number(&layout.usage_rows, f64::from(DEFAULT_USAGE_ROWS)) / rows as f64).min(0.4)
+            let tab_rows = size.map_or(ASSUMED_TAB_ROWS, |(_, rows)| rows) as f64;
+            // A rail below the shell has only its share of the tab's rows.
+            let rows = if layout.geometry.side == Side::Below { tab_rows * rail } else { tab_rows };
+            (number(&layout.usage_rows, f64::from(DEFAULT_USAGE_ROWS)) / rows).min(0.4)
         } else if usage {
             1.0
         } else {
@@ -63,12 +66,14 @@ impl<'a> Preview<'a> {
                 *share /= sum;
             }
         }
-        let rail = number(&layout.width, 0.2).clamp(0.0, 1.0);
         Self { layout, size, rail, shares, count }
     }
 
+    /// Each pane needs a row and a divider after it, and the border two.
+    /// Below the shell, the work area takes a row and a divider too.
     pub(super) fn minimum_height(&self) -> usize {
-        self.count.max(1) * 2 + 1
+        let work = if self.count > 0 && self.layout.geometry.side == Side::Below { 2 } else { 0 };
+        self.count.max(1) * 2 + 1 + work
     }
 
     pub(super) fn height(&self, width: usize, max: usize) -> usize {
@@ -87,7 +92,11 @@ impl<'a> Preview<'a> {
         if self.count > 0 {
             let tenths = fraction_cells(self.rail, 1000) as u64;
             let (whole, decimal) = (tenths / 10, tenths % 10);
-            let side = if self.layout.geometry.side == Side::Left { "% left" } else { "% right" };
+            let side = match self.layout.geometry.side {
+                Side::Left => "% left",
+                Side::Right => "% right",
+                Side::Below => "% below",
+            };
             let whole_digits = (whole.max(1).ilog10() + 1) as usize;
             let show_decimal = decimal != 0 && at + whole_digits + 2 + side.len() <= end;
             let value = if show_decimal { whole } else { (tenths + 5) / 10 };
@@ -134,11 +143,24 @@ impl<'a> Preview<'a> {
             label(s, x, right, y + height / 2, "Your work", "Work", FAINT);
             return;
         }
+        if self.layout.geometry.side == Side::Below {
+            // The work area keeps at least a row, and each pane a row and a divider.
+            let content = height - 3;
+            let rail_rows = fraction_cells(self.rail, content).clamp(self.count * 2 - 1, content - 1);
+            let split = bottom - 1 - rail_rows;
+            s.put(x, split, 1, "├", FAINT);
+            rule(s, x + 1, split, width - 2);
+            s.put(right, split, 1, "┤", FAINT);
+            label(s, x, right, y + split.saturating_sub(y).div_ceil(2), "Your work", "Work", FAINT);
+            self.stack(s, (x, right), split + 1, rail_rows, highlight);
+            return;
+        }
         let content = width - 3;
         let rail_width = fraction_cells(self.rail, content).clamp(1, content - 1);
-        let (split, rail_left, rail_right, work_left, work_right) = match self.layout.geometry.side {
-            Side::Left => (x + 1 + rail_width, x, x + 1 + rail_width, x + 1 + rail_width, right),
-            Side::Right => (right - 1 - rail_width, right - 1 - rail_width, right, x, right - 1 - rail_width),
+        let (split, rail_left, rail_right, work_left, work_right) = if self.layout.geometry.side == Side::Left {
+            (x + 1 + rail_width, x, x + 1 + rail_width, x + 1 + rail_width, right)
+        } else {
+            (right - 1 - rail_width, right - 1 - rail_width, right, x, right - 1 - rail_width)
         };
         s.put(split, y, 1, "┬", FAINT);
         for row in y + 1..bottom {
@@ -146,11 +168,23 @@ impl<'a> Preview<'a> {
         }
         s.put(split, bottom, 1, "┴", FAINT);
         label(s, work_left, work_right, y + height / 2, "Your work", "Work", FAINT);
+        self.stack(s, (rail_left, rail_right), y + 1, height - 2, highlight);
+    }
 
-        let total = height - 2 - (self.count - 1);
+    /// The chosen panes, in order, in `rows` rows from `top` between the
+    /// rail's two border columns.
+    fn stack(
+        &self,
+        s: &mut Screen,
+        (rail_left, rail_right): (usize, usize),
+        top: usize,
+        rows: usize,
+        highlight: Option<TabPane>,
+    ) {
+        let total = rows - (self.count - 1);
         let mut used = 0;
         let mut fraction = 0.0;
-        let mut top = y + 1;
+        let mut top = top;
         let enabled = self.layout.geometry.order.into_iter().filter(|&pane| self.layout.chosen(pane));
         for (index, pane) in enabled.enumerate() {
             let remaining = self.count - 1 - index;

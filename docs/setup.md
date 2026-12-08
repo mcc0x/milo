@@ -95,7 +95,9 @@ The receiving application stores aggregate counters, not individual requests. Li
 
 ## In Rex
 
-In a Rex shell run `milo setup`. Pick **Just the tree**, **Project sidebar**, or start from the tab you already arranged. Adjust the individual panes and appearance if needed. Trying the layout does not change your saved default; undo the trial before saving if it isn't what you want.
+In a Rex shell run `milo setup`. Pick **Just the tree**, **Project sidebar**, **Phone**, or start from the tab you already arranged. Adjust the individual panes and appearance if needed. Trying the layout does not change your saved default; undo the trial before saving if it isn't what you want.
+
+**Phone** puts Outline alone below the shell, across the whole width, in 40% of the tab's height. A rail beside the shell suits a desktop window but leaves a phone's shell or Outline only a few columns. To build it yourself, set **Rail side** to **Below** in Setup's **Customize panes** or in Settings; the rail's size is then a share of the tab's height (Short 30%, Medium 40%, Tall 50%), and its panes stack top to bottom as they do beside the shell. Milo uses the layout only where you saved it, as a worktree override or the global default: it never switches layouts because of the device you are looking from, and a Mac and a phone looking at the same session see the same tab. An older Milo cannot read a saved layout below the shell and says so; save a layout beside the shell before going back to one.
 
 In Home, the welcome guide and Settings, moving the pointer over a clickable control underlines it without changing your keyboard selection. **Click once** to open a menu, switch sections or change a value. Click **Save** and choose a scope to keep your changes. Terminals without mouse-motion reporting still support the arrow keys and Enter.
 

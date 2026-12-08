@@ -16,13 +16,15 @@ If shell tracking itself stops, the notice changes to **Shell tracking unavailab
 | --- | --- | --- |
 | Outline | 7 rows or fewer | A strip of changed files in a Git project, most recently written first, flowed across the width |
 | Outline | 52 columns or more | In the tree, the type of change and how many lines each file gained and lost |
+| Outline | 60 columns or fewer and 12 rows or more | Above the key hint, the selected file's full name, and its change when that fits beside it |
 | Outline and history | 12 rows or more | A key hint |
 | History | 3 rows or fewer | Recent commits without the heading, dots or divider |
 | History | 52 columns and 8 rows or more | A row of dots when there is more than one commit |
 | History | Narrow | A shorter summary, such as `↑2` for two commits to push or `no tracking` for a branch that does not track a remote branch |
-| History | Narrow and focused | The selected commit's subject wraps so you can read it without widening the rail |
+| History | 60 columns or fewer and focused | The selected commit's subject wraps below the list when its row cuts it off, so you can read it without widening the pane |
 | Usage | Narrow | The limiting window takes priority; if its status does not fit, the provider name stays visible |
 | Reader | 2 rows | The filename and one line of content; `n` and `N` show the changed line itself |
+| Reader | Narrow | The whole filename before the type of change and its line counts |
 
 In narrow History, the wrapped subject uses only the room below a clicked row, so the row stays under the pointer. In a two-row pane, expanding a commit uses the second row for its first file or an empty-commit note. Collapse it to see the subject again.
 
@@ -256,7 +258,7 @@ A working file is read from disk as it is now and shown from the line it was las
 
 Lists are kept in the `tabs` folder of Milo's state folder, in a folder named after the worktree's path, readable only by you. Outside Git, the folder a file is in counts as its worktree. A list holds paths, full commit IDs, the line each tab was read to and which tab was shown. It never holds a file's text or a draft, and nothing is written into the project. A worktree that is moved or renamed starts with no lists. A second reader in the same worktree replaces the last tabs with its own once its tabs change or it closes; `Ctrl-T` in that reader still offers the list from before. [See the lists over a reader.](img/reader-tab-sets-lists.webp)
 
-On iPhone, enable [Rex → Settings → Keyboard → Open Keyboard Manually](https://www.superlogical.com/rex/docs/reference/ios-settings#setting-keyboard-open-keyboard-manually) to browse without raising the keyboard. Tap a folder to expand it, tap a file to select it, and double-tap to open it. This setting affects **all** terminal panes on that iPhone, not just Outline. Tap the keyboard button to type in a shell. If the keyboard reopens when you return to a terminal, turn off **Keep Keyboard Open** in the same settings.
+On iPhone, choose the **Phone** layout in `milo setup`, which puts Outline below the shell instead of beside it; see [setup](setup.md#in-rex). Enable [Rex → Settings → Keyboard → Open Keyboard Manually](https://www.superlogical.com/rex/docs/reference/ios-settings#setting-keyboard-open-keyboard-manually) to browse without raising the keyboard. Tap a folder to expand it, tap a file to select it, and double-tap to open it. This setting affects **all** terminal panes on that iPhone, not just Outline. Tap the keyboard button to type in a shell. If the keyboard reopens when you return to a terminal, turn off **Keep Keyboard Open** in the same settings.
 
 For a quick look at the tree, use **Milo: Peek Outline** in Rex. It reuses one floating outline per tab. Close the peek with `Esc` or `q` rather than removing a permanent pane.
 

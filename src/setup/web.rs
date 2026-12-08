@@ -278,7 +278,7 @@ impl Editor {
         let [show_outline, show_history, show_usage] = layout.panes;
         let [first, second, third] = layout.geometry.order.map(TabPane::name);
         let (layout_state, prefs_state, account_state) = self.groups();
-        let side = if layout.geometry.side == Side::Left { "left" } else { "right" };
+        let side = layout.geometry.side.name();
         let icons = match prefs.icons {
             IconMode::Nerd => "nerd",
             IconMode::Plain => "plain",
@@ -1011,11 +1011,10 @@ enum Edit {
 impl Edit {
     fn parse(field: Value<'_>, value: Value<'_>) -> Option<Self> {
         Some(match field.string(32)?.as_ref() {
-            "layout.side" => Self::Side(match value.string(5)?.as_ref() {
-                "left" => Side::Left,
-                "right" => Side::Right,
-                _ => return None,
-            }),
+            "layout.side" => {
+                let name = value.string(5)?;
+                Self::Side(Side::ALL.into_iter().find(|side| side.name() == name.as_ref())?)
+            }
             "layout.width" => Self::Width(value.number().filter(|n| 0.0 < *n && *n < 1.0)?),
             "layout.order" => {
                 let order = triplet(value, |value| pane_named(value.string(7)?.as_ref()))?;
@@ -1087,8 +1086,11 @@ impl Edit {
         let prefs = &mut setup.prefs;
         match self {
             Self::Pane(role, on) => layout.panes[role as usize] = on,
-            Self::Side(side) => layout.geometry.side = side,
-            Self::Width(width) => set_number(&mut layout.width, width, &layout::WIDTHS.map(|width| width.proportion)),
+            Self::Side(side) => layout.set_side(side),
+            Self::Width(width) => {
+                let presets = layout.presets().map(|width| width.proportion);
+                set_number(&mut layout.width, width, &presets);
+            }
             Self::Order(order) => layout.geometry.order = order,
             Self::UsageRows(rows) => {
                 if layout.usage_rows.parse() != Ok(rows) {
@@ -1504,6 +1506,40 @@ mod tests {
         assert_eq!(store.layout_for(Some(&root)).unwrap().2, Scope::Global);
         assert_eq!(editor.setup.layout.geometry.side, Side::Left);
         assert!(editor.setup.prefs_dirty());
+    }
+
+    #[test]
+    fn a_rail_below_the_shell_is_saved_with_its_height_and_nothing_else_is_accepted() {
+        let f = Fixture::folder();
+        let store = fixture_store(&f);
+        let mut editor = outside(store.clone(), None);
+        // Thin beside the shell becomes Short below it, not a 20% strip.
+        let state = set(&mut editor, "layout.side", "\"below\"");
+        let layout = field(Value::parse(state.as_bytes()).unwrap(), "layout");
+        assert!(field(layout, "side").is("below"));
+        assert_eq!(field(layout, "width").number(), Some(0.3));
+        set(&mut editor, "layout.width", "0.4");
+        assert_eq!(editor.setup.layout.width, "0.40", "a preset keeps its spelling");
+        set(&mut editor, "layout.panes.history", "false");
+        set(&mut editor, "layout.panes.usage", "false");
+        assert!(editor.setup.layout == Layout::phone(false));
+
+        let before = editor.state();
+        for side in ["\"above\"", "\"Below\"", "\"bottom\"", "\"b\""] {
+            let request = format!(r#""action":"set","field":"layout.side","value":{side}"#);
+            assert_eq!(action(&mut editor, &request).unwrap_err(), BAD_ACTION, "{side}");
+        }
+        assert_eq!(editor.state(), before);
+
+        action(&mut editor, r#""action":"save","group":"layout","scope":"global""#).unwrap();
+        let (remembered, _, scope) = store.layout_for(None).unwrap();
+        assert_eq!(scope, Scope::Global);
+        assert!(remembered == Layout::phone(false));
+        assert_eq!(remembered.rail_code(), "v1 b 0.40 0.70 2 ohu 100");
+
+        // Back beside the shell, Medium stays Medium.
+        set(&mut editor, "layout.side", "\"left\"");
+        assert_eq!(editor.setup.layout.width, "0.30");
     }
 
     #[test]

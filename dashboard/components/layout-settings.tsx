@@ -3,12 +3,12 @@
 import { ChoiceSetting, Disclosure, GroupCard, NumberInput } from './controls';
 import { useSession } from './session';
 import PaneGlyph from './pane-glyph';
-import type { PaneRole } from './session-state';
+import type { PaneRole, RailSide } from './session-state';
 
 const roleNames = { outline: 'Outline', history: 'History', usage: 'Usage' };
 
 const directions = [[-1, '↑', 'up', 'earlier'], [1, '↓', 'down', 'later']] as const;
-const sides = [['left', 'Left'], ['right', 'Right']] as const;
+const sides = [['left', 'Left'], ['right', 'Right'], ['below', 'Below']] as const;
 
 function PanePicker({ disabled }: { disabled: boolean }) {
   const { draftValue, edit } = useSession();
@@ -86,14 +86,16 @@ export default function LayoutSettings() {
   const session = useSession();
   const { state, draftValue, edit } = session;
   const disabled = !state.groups.layout.editable;
+  const below = draftValue<RailSide>('layout.side') === 'below';
 
   return (
     <GroupCard group="layout" title="Pane layout" actions={<LayoutActions />}>
       <PanePicker disabled={disabled} />
       <h3 className="setting-subheading rail-sizing">Position &amp; size</h3>
-      <ChoiceSetting field="layout.side" label="Rail side" value={draftValue<'left' | 'right'>('layout.side')}
+      <ChoiceSetting field="layout.side" label="Rail side" detail="Below suits a phone: keep only Outline there."
+        value={draftValue<RailSide>('layout.side')}
         choices={sides} disabled={disabled} onChange={value => edit('layout.side', value)} />
-      <NumberInput field="layout.width" label="Rail width" percent
+      <NumberInput field="layout.width" label={below ? 'Rail height' : 'Rail width'} percent
         value={draftValue<number>('layout.width')} drafts={session} min={0.000001} max={99.999999} step="any" disabled={disabled} />
       <NumberInput field="layout.usage_rows" label="Usage height" detail="Rows. Changing this restores automatic pane heights."
         value={draftValue<number>('layout.usage_rows')} drafts={session} min={1} max={4294967295} step={1} disabled={disabled} />

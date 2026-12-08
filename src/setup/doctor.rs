@@ -622,6 +622,7 @@ impl LiveSidebar {
                 let side = match fields.next()? {
                     "l" => Side::Left,
                     "r" => Side::Right,
+                    "b" => Side::Below,
                     _ => return None,
                 };
                 let width: f64 = fields.next()?.parse().ok()?;
@@ -655,10 +656,12 @@ impl LiveSidebar {
     }
 }
 
-fn side_name(side: Side) -> &'static str {
+/// Where a rail is and how much of the tab it takes, such as "20.0% wide, left".
+fn placement(side: Side, share: f64) -> String {
+    let percent = share * 100.0;
     match side {
-        Side::Left => "left",
-        Side::Right => "right",
+        Side::Left | Side::Right => format!("{percent:.1}% wide, {}", side.name()),
+        Side::Below => format!("{percent:.1}% high, below the shell"),
     }
 }
 
@@ -674,8 +677,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
     let width = saved.width.parse::<f64>().unwrap_or_default();
     let has_saved_sidebar = saved.panes.contains(&true);
     if has_saved_sidebar {
-        let side = side_name(saved.geometry.side);
-        writeln!(out, "Saved sidebar: {:.1}% wide, {side} ({scope})", width * 100.0).unwrap();
+        writeln!(out, "Saved sidebar: {} ({scope})", placement(saved.geometry.side, width)).unwrap();
         out.push_str("  Panes:");
         for role in saved.geometry.order.into_iter().filter(|role| saved.chosen(*role)) {
             write!(out, " {}", role.name()).unwrap();
@@ -721,8 +723,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
             return false;
         }
         LiveSidebar::Observed { side, width, usage, usage_differs, .. } => {
-            let side = side_name(side);
-            writeln!(out, "Live sidebar: {:.1}% wide, {side}", width * 100.0).unwrap();
+            writeln!(out, "Live sidebar: {}", placement(side, width)).unwrap();
             match usage {
                 LiveUsage::Absent => out.push_str("Live Usage: not in this sidebar\n"),
                 LiveUsage::Unmeasured => out.push_str("Live Usage: row count unavailable\n"),
@@ -1194,6 +1195,13 @@ mod tests {
         assert!(matching.contains("Saved Usage: 2 rows"));
         assert!(matching.contains("Live Usage: 2 rows"));
         assert!(!matching.contains("Autobalance"));
+
+        let phone = Layout::phone(false);
+        let below = sidebar(&phone, Scope::Global, "ok b 0.4 absent - ok");
+        assert!(below.contains("Saved sidebar: 40.0% high, below the shell (global default)"));
+        assert!(below.contains("  Panes: outline\n"));
+        assert!(below.contains("Live sidebar: 40.0% high, below the shell"));
+        assert!(!below.contains("Autobalance"));
 
         for reply in ["ok r 0.33 2 2 ok", "ok l 0.2 10 2 different"] {
             let different = sidebar(&saved, Scope::Global, reply);

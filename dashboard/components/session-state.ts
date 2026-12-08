@@ -8,6 +8,8 @@ export type AlertDestination = 'telegram' | 'discord';
 export type MenuIndicator = 'quota' | 'cpu' | 'memory';
 export type TelemetryStatus = 'off' | 'suppressed' | 'unconfigured' | 'on';
 
+export type RailSide = 'left' | 'right' | 'below';
+
 export interface GroupState {
   scope: Scope | 'default';
   dirty: boolean;
@@ -93,7 +95,7 @@ export interface SessionState {
   context: {inside_rex: boolean; worktree: string | null; directory: string | null; installed: boolean};
   layout: {
     panes: Record<PaneRole, boolean>;
-    side: 'left' | 'right';
+    side: RailSide;
     width: number;
     order: [PaneRole, PaneRole, PaneRole];
     usage_rows: number;

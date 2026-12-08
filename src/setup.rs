@@ -130,6 +130,7 @@ enum Confirm {
 enum Row {
     Tree,
     Sidebar,
+    Phone,
     Capture,
     Tune,
     Undo,
@@ -183,7 +184,7 @@ enum Row {
     Discard,
 }
 
-const LAYOUT: &[Row] = &[Row::Tree, Row::Sidebar, Row::Capture, Row::Tune, Row::UseGlobal];
+const LAYOUT: &[Row] = &[Row::Tree, Row::Sidebar, Row::Phone, Row::Capture, Row::Tune, Row::UseGlobal];
 const OUTLINE_SHARES: &[&str] = &["0.50", "0.60", "0.70", "0.80"];
 const TUNE: &[Row] = &[
     Row::Pane(TabPane::Outline),
@@ -377,11 +378,13 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
                     setup.report(Err(why));
                 }
             }
-            setup.selected = match setup.layout.panes {
-                [true, false, false] => 0, // Just the tree
-                [true, true, true] => 1,   // Project sidebar
-                _ => 3,                    // Customize panes
+            let row = match (setup.layout.panes, setup.layout.geometry.side) {
+                ([true, false, false], Side::Below) => Row::Phone,
+                ([true, false, false], _) => Row::Tree,
+                ([true, true, true], _) => Row::Sidebar,
+                _ => Row::Tune,
             };
+            setup.selected = LAYOUT.iter().position(|&layout| layout == row).expect("a layout row");
         }
         setup
     }
@@ -412,7 +415,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
     fn rows(&self) -> &'static [Row] {
         match self.panel {
             Panel::Layout if !self.inside => &[],
-            Panel::Layout if self.scope == Scope::Global => &LAYOUT[..4],
+            Panel::Layout if self.scope == Scope::Global => &LAYOUT[..LAYOUT.len() - 1],
             Panel::Layout => LAYOUT,
             Panel::Tune => TUNE,
             Panel::Presence => &[Row::Presence, Row::PresenceDetails, Row::PresenceApp, Row::Back],
@@ -1158,6 +1161,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             Row::SaveLayout
             | Row::Tree
             | Row::Sidebar
+            | Row::Phone
             | Row::Pane(_)
             | Row::Side
             | Row::Width
@@ -1292,16 +1296,12 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
                 match row {
                     Row::Tree => self.preset(true),
                     Row::Sidebar => self.preset(false),
+                    Row::Phone => self.layout = Layout::phone(self.layout.new_tabs),
                     Row::Tune => self.select_panel(Panel::Tune, None),
                     Row::SaveLayout => self.open_save(SaveKind::Layout),
                     Row::UseGlobal => self.select_panel(Panel::Confirm(Confirm::UseGlobal), None),
                     Row::Pane(pane) => self.layout.toggle(pane),
-                    Row::Side => {
-                        self.layout.geometry.side = match self.layout.geometry.side {
-                            Side::Left => Side::Right,
-                            Side::Right => Side::Left,
-                        };
-                    }
+                    Row::Side => self.layout.set_side(self.layout.geometry.side.next()),
                     Row::Width => self.layout.next_width(),
                     Row::Order(index) => {
                         let order = &mut self.layout.geometry.order;

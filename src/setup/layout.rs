@@ -33,11 +33,12 @@ const LISTENER: &str = include_str!("listener.lua");
 // mistake a hand-edited ten-row setting for that old default.
 const TEN_ROW_ACTIONS: [u64; 4] =
     [0x97cf_a17d_8775_e350, 0x560c_5b9a_caa8_625d, 0x2438_eceb_d658_d06f, 0x1d1f_8dd4_6b14_c588];
-const TWO_ROW_ACTIONS: [u64; 20] = [
+const TWO_ROW_ACTIONS: [u64; 21] = [
     0x5b89_2e57_9222_edf1, 0xe209_f094_9daa_1761, 0x87e4_ca78_9f5c_8cc4, 0x362f_dbba_f3ce_0622, 0x188c_0438_8a9c_b066,
     0x2661_d60d_46e1_b303, 0xa3a9_2c53_b048_977e, 0x4fce_f65c_4300_bab1, 0xc173_911b_311c_d2cf, 0xa88f_d43a_c5a0_6366,
     0x0419_73f0_e1e6_57c6, 0xa1ef_d983_8bb7_1d89, 0xb1f3_5401_26e8_ae74, 0x836c_2c3c_c2b4_e69c, 0xcfa1_9b30_088d_6a5f,
     0xbf69_34e4_dde5_6444, 0x8bc7_8df6_fd00_ffd2, 0x3567_45e7_e1ec_75f5, 0x2d79_d8c2_afa0_190b, 0x00ad_bf64_0731_2756,
+    0x115b_8ef3_eb6d_1702,
 ];
 
 pub(super) fn probe_lua(layout: &Layout, executable: &Path) -> String {
@@ -106,11 +107,43 @@ impl TabPane {
     }
 }
 
+/// Where the rail sits. Below the shell suits a narrow window such as a
+/// phone: the rail spans the tab's width, and its size is a share of the
+/// tab's height rather than its width.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Side {
     #[default]
     Left,
     Right,
+    Below,
+}
+
+impl Side {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Below];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Below => "below",
+        }
+    }
+
+    const fn letter(self) -> char {
+        match self {
+            Self::Left => 'l',
+            Self::Right => 'r',
+            Self::Below => 'b',
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Below,
+            Self::Below => Self::Left,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +171,14 @@ pub(super) const WIDTHS: [Width; 3] = [
     Width { name: "Thin", proportion: "0.20" },
     Width { name: "Medium", proportion: "0.30" },
     Width { name: "Wide", proportion: "0.38" },
+];
+
+/// A rail below the shell is sized by height. A phone's tab has fewer rows
+/// than a desktop tab has columns, so these start higher than the widths.
+pub(super) const HEIGHTS: [Width; 3] = [
+    Width { name: "Short", proportion: "0.30" },
+    Width { name: "Medium", proportion: "0.40" },
+    Width { name: "Tall", proportion: "0.50" },
 ];
 
 /// Display names are fixed; a proportion set by hand is kept until the user changes it here.
@@ -178,31 +219,52 @@ impl Layout {
         self.panes[pane as usize] = !self.chosen(pane);
     }
 
-    /// Only exact presets get a preset label, even if a hand edit is close.
-    pub fn width_name(&self) -> &'static str {
-        self.preset().map_or("Custom", |width| width.name)
+    /// The Outline alone, below the shell: a rail beside the shell leaves a
+    /// phone's shell or Outline only a few columns.
+    pub fn phone(new_tabs: bool) -> Self {
+        Self {
+            panes: [true, false, false],
+            new_tabs,
+            width: HEIGHTS[1].proportion.into(),
+            geometry: Geometry { side: Side::Below, ..Geometry::default() },
+            ..Self::default()
+        }
     }
 
-    fn preset(&self) -> Option<Width> {
-        WIDTHS.into_iter().find(|width| width.proportion == self.width)
+    /// Only exact presets get a preset label, even if a hand edit is close.
+    pub fn width_name(&self) -> &'static str {
+        self.presets().iter().find(|width| width.proportion == self.width).map_or("Custom", |width| width.name)
+    }
+
+    /// The width presets beside the shell, or the height presets below it.
+    pub(super) const fn presets(&self) -> &'static [Width; 3] {
+        if matches!(self.geometry.side, Side::Below) { &HEIGHTS } else { &WIDTHS }
     }
 
     /// Pressing change after a custom width starts the normal cycle again.
     pub fn next_width(&mut self) {
-        let next = WIDTHS.iter().skip_while(|width| width.proportion != self.width).nth(1).unwrap_or(&WIDTHS[0]);
+        let presets = self.presets();
+        let next = presets.iter().skip_while(|width| width.proportion != self.width).nth(1).unwrap_or(&presets[0]);
         self.width.clear();
         self.width.push_str(next.proportion);
     }
 
+    /// Moving the rail between beside and below the shell keeps a preset's
+    /// place, so Thin becomes Short and not a 20% strip. A custom size stays.
+    pub fn set_side(&mut self, side: Side) {
+        let before = self.presets();
+        self.geometry.side = side;
+        let after = self.presets();
+        if let Some(index) = before.iter().position(|width| width.proportion == self.width) {
+            self.width.clear();
+            self.width.push_str(after[index].proportion);
+        }
+    }
+
     /// No Rex IDs or executable data belong in a remembered rail.
     pub(super) fn rail_code(&self) -> String {
-        let mut code = format!(
-            "v1 {} {} {} {} ",
-            if self.geometry.side == Side::Left { "l" } else { "r" },
-            self.width,
-            self.outline_share,
-            self.usage_rows,
-        );
+        let mut code =
+            format!("v1 {} {} {} {} ", self.geometry.side.letter(), self.width, self.outline_share, self.usage_rows,);
         for pane in self.geometry.order {
             code.push(match pane {
                 TabPane::Outline => 'o',
@@ -228,6 +290,7 @@ impl Layout {
         let side = match fields.next()? {
             "l" => Side::Left,
             "r" => Side::Right,
+            "b" => Side::Below,
             _ => return None,
         };
         let width = ratio(fields.next()?)?.into();
@@ -762,6 +825,45 @@ mod tests {
         run("actions_test.lua", &[Path::new("actions.lua")]);
         run("listener_test.lua", &[&listener, &disabled]);
         run("../rex_reader_test.lua", &[Path::new("../rex_reader.lua"), Path::new("../rex_reader_close.lua")]);
+    }
+
+    #[test]
+    fn a_rail_below_the_shell_round_trips_and_keeps_its_preset_when_moved() {
+        let phone = Layout::phone(true);
+        assert_eq!(phone.rail_code(), "v1 b 0.40 0.70 2 ohu 100");
+        let parsed = Layout::parse_rail(&phone.rail_code()).unwrap();
+        assert!(parsed == Layout { new_tabs: false, ..phone.clone() });
+        assert_eq!(phone.width_name(), "Medium");
+        let captured = Layout::parse_rail("v1 b 0.350000 0.7 2 ohu 110 700000 300000 0").unwrap();
+        assert_eq!((captured.geometry.side, captured.width_name()), (Side::Below, "Custom"));
+        assert!(Layout::parse_rail("v1 t 0.40 0.70 2 ohu 100").is_none());
+
+        let mut layout = Layout::default();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            layout.set_side(layout.geometry.side.next());
+            seen.push((layout.geometry.side, layout.width.clone(), layout.width_name()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (Side::Right, "0.20".into(), "Thin"),
+                (Side::Below, "0.30".into(), "Short"),
+                (Side::Left, "0.20".into(), "Thin"),
+            ]
+        );
+        layout.set_side(Side::Below);
+        layout.next_width();
+        layout.next_width();
+        assert_eq!((layout.width.as_str(), layout.width_name()), ("0.50", "Tall"));
+        layout.width = "0.45".into();
+        layout.set_side(Side::Right);
+        assert_eq!(layout.width, "0.45", "a custom size is kept");
+
+        // The generated file still declares a side rail; a saved profile carries the side.
+        let lua = rex_lua(&phone, Path::new("/fixture/bin/milo"), environment());
+        assert_eq!(actions_template_current(&lua), Some(true));
+        assert!(Layout::parse(&lua).is_some_and(|fallback| fallback.geometry.side == Side::Left));
     }
 
     #[test]
