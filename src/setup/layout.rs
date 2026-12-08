@@ -33,12 +33,12 @@ const LISTENER: &str = include_str!("listener.lua");
 // mistake a hand-edited ten-row setting for that old default.
 const TEN_ROW_ACTIONS: [u64; 4] =
     [0x97cf_a17d_8775_e350, 0x560c_5b9a_caa8_625d, 0x2438_eceb_d658_d06f, 0x1d1f_8dd4_6b14_c588];
-const TWO_ROW_ACTIONS: [u64; 21] = [
+const TWO_ROW_ACTIONS: [u64; 22] = [
     0x5b89_2e57_9222_edf1, 0xe209_f094_9daa_1761, 0x87e4_ca78_9f5c_8cc4, 0x362f_dbba_f3ce_0622, 0x188c_0438_8a9c_b066,
     0x2661_d60d_46e1_b303, 0xa3a9_2c53_b048_977e, 0x4fce_f65c_4300_bab1, 0xc173_911b_311c_d2cf, 0xa88f_d43a_c5a0_6366,
     0x0419_73f0_e1e6_57c6, 0xa1ef_d983_8bb7_1d89, 0xb1f3_5401_26e8_ae74, 0x836c_2c3c_c2b4_e69c, 0xcfa1_9b30_088d_6a5f,
     0xbf69_34e4_dde5_6444, 0x8bc7_8df6_fd00_ffd2, 0x3567_45e7_e1ec_75f5, 0x2d79_d8c2_afa0_190b, 0x00ad_bf64_0731_2756,
-    0x115b_8ef3_eb6d_1702,
+    0x115b_8ef3_eb6d_1702, 0xe018_0b90_70fc_2e2c,
 ];
 
 pub(super) fn probe_lua(layout: &Layout, executable: &Path) -> String {
