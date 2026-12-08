@@ -164,11 +164,17 @@ fn launch_browser(url: &str, viewers: Option<Viewers>) -> Option<Launch> {
         );
         return None;
     }
-    match Launch::start(url) {
+    match Launch::start(url, true) {
         Ok(launcher) => {
-            eprintln!(
-                "milo web: if your browser says \"File not found\" (a snap or sandboxed browser), paste the URL above into it."
-            );
+            match launcher.confined() {
+                Some(confined) => eprintln!(
+                    "milo web: your default browser is a {confined} app, which can't read Milo's private page, \
+                     so it was sent a one-time link that only your user account can use."
+                ),
+                None => eprintln!(
+                    "milo web: if your browser says \"File not found\" (a snap or sandboxed browser), paste the URL above into it."
+                ),
+            }
             Some(launcher)
         }
         Err(error) => {
@@ -500,6 +506,15 @@ fn serve_clients(
             }
             match progress {
                 Ok(Progress::Wait | Progress::Reply { .. }) => {}
+                Ok(Progress::Handoff(nonce)) => {
+                    let client = &mut clients[index];
+                    let location = match (&mut launcher, client.socket.peer_addr(), client.socket.local_addr()) {
+                        (Some(launch), Ok(peer), Ok(server)) => launch.redeem(&nonce, peer, server, Instant::now()),
+                        _ => None,
+                    };
+                    client
+                        .reply(location.map_or_else(Response::handoff_gone, |location| Response::see_other(&location)));
+                }
                 Ok(Progress::Job(job)) => {
                     if active.is_none() {
                         worker.submit(job)?;
@@ -543,7 +558,11 @@ enum Exchange {
 
 enum Progress {
     Wait,
-    Reply { authenticated: bool },
+    Reply {
+        authenticated: bool,
+    },
+    /// A one-time link, answered by whoever holds the browser handoff.
+    Handoff(http::Nonce),
     Job(EditorJob),
     Done,
 }
@@ -567,6 +586,7 @@ impl Client {
                 Input::Wait => return Ok(Progress::Wait),
                 Input::Disconnected => return Ok(Progress::Done),
                 Input::Rejected(rejection) => (rejection.response(), false),
+                Input::Ready(Route::Handoff(nonce)) => return Ok(Progress::Handoff(nonce)),
                 Input::Ready(
                     route @ (Route::Action
                     | Route::MenuIndicator
@@ -606,6 +626,7 @@ fn respond_read(route: Route, snapshot: &Arc<String>) -> Response {
         | Route::TelegramChats
         | Route::HostedConnect
         | Route::Transfer => unreachable!("route runs on the editor worker"),
+        Route::Handoff(_) => unreachable!("the browser handoff answers its own link"),
     }
 }
 
@@ -937,6 +958,66 @@ mod tests {
             let state = exchange(address, "GET", "/api/state", "");
             assert!(state.contains(r#""appearance":{"icons":"off""#), "the save was lost on restart: {state}");
             1
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confined_browser_follows_its_one_time_link_to_the_session_once() {
+        let folder = Fixture::folder();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let host = address.to_string();
+        let origin = format!("http://{host}");
+        let url = format!("{origin}/#0123456789abcdef");
+        let access = Access { host: &host, origin: &origin, bearer: "Bearer 0123456789abcdef" };
+        let mut opener = std::process::Command::new("/bin/sh");
+        opener.args(["-c", r#"printf '%s' "$1" > link"#, "opener"]).current_dir(&folder.root);
+        let launch = Launch::link(opener, &url, launch::Confinement::Snap).unwrap();
+        let link = folder.root.join("link");
+        let until = Instant::now() + IO_TIMEOUT;
+        while std::fs::read_to_string(&link).map_or(true, |link| link.is_empty()) {
+            assert!(Instant::now() < until, "the opener was not given the link");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let path = std::fs::read_to_string(&link).unwrap().strip_prefix(&origin).unwrap().to_owned();
+
+        let get = |path: &str, host: &str| {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket.set_read_timeout(Some(IO_TIMEOUT * 2)).unwrap();
+            write!(socket, "GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).unwrap();
+            reply
+        };
+        let (wake, running) = io::pipe().unwrap();
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| serve(listener, &wake, &access, Editor::test_outside(&folder), Some(launch)));
+            let _stop_on_failure = running;
+            let rebound = get(&path, "rebound.example");
+            assert!(rebound.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{rebound}");
+            let wrong = get(&format!("/open/{}", "0".repeat(64)), &host);
+            assert!(wrong.starts_with("HTTP/1.1 410 Gone\r\n"), "{wrong}");
+
+            let opened = get(&path, &host);
+            assert!(opened.starts_with("HTTP/1.1 303 See Other\r\n"), "{opened}");
+            assert!(opened.contains(&format!("\r\nLocation: {url}\r\n")), "{opened}");
+            let again = get(&path, &host);
+            assert!(again.starts_with("HTTP/1.1 410 Gone\r\n") && !again.contains("0123456789abcdef"), "{again}");
+
+            let mut socket = TcpStream::connect(address).unwrap();
+            write!(
+                socket,
+                "POST /api/close HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nAuthorization: {}\r\n\
+                 Content-Type: application/json\r\nContent-Length: 13\r\n\r\n{{\"version\":1}}",
+                access.bearer
+            )
+            .unwrap();
+            let mut done = String::new();
+            socket.read_to_string(&mut done).unwrap();
+            assert!(done.starts_with("HTTP/1.1 204 No Content\r\n"), "{done}");
+            server.join().unwrap().unwrap();
         });
     }
 

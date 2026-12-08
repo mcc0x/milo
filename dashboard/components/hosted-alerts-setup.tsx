@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useSession, type AlertDestination } from "./session";
+import { useSession, type HostedAlertDestination } from "./session";
 
 const providerSetup = {
   telegram: {
@@ -14,7 +14,7 @@ const providerSetup = {
     instructions: "Choose a channel and authorize Milo in Discord.",
     manual: "Use your own webhook",
   },
-} satisfies Record<AlertDestination, {description: string; instructions: string; manual: string}>;
+} satisfies Record<HostedAlertDestination, {description: string; instructions: string; manual: string}>;
 
 type RelayMode = "production" | "local";
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -40,7 +40,7 @@ function fields(data: unknown, names: string[]): data is Record<string, unknown>
     Object.keys(data).length === names.length && names.every(name => Object.hasOwn(data, name));
 }
 
-function pairing(data: unknown, provider: AlertDestination): { deviceKey: string; url: string; mode: RelayMode } | undefined {
+function pairing(data: unknown, provider: HostedAlertDestination): { deviceKey: string; url: string; mode: RelayMode } | undefined {
   if (!fields(data, ["deviceKey", "url", "mode"])) return;
   const { deviceKey, url, mode } = data;
   if (typeof deviceKey !== "string" || !exact(keyPattern, deviceKey) || typeof url !== "string" ||
@@ -50,7 +50,7 @@ function pairing(data: unknown, provider: AlertDestination): { deviceKey: string
   if (link && link[1] !== deviceKey) return { deviceKey, url, mode };
 }
 
-function reviewLabel(data: unknown, provider: AlertDestination) {
+function reviewLabel(data: unknown, provider: HostedAlertDestination) {
   if (!fields(data, ["provider", "chat", "label"]) || data.provider !== provider) return;
   const { chat, label } = data;
   if (typeof chat !== "string" || typeof label !== "string") return;
@@ -80,8 +80,26 @@ function clearConnection(connection: Connection) {
   connection.proposal = undefined;
 }
 
+/** Removes a saved destination and its secret, after the caller's confirmation. */
+export function DestinationRemoval({ provider, label, busy, forget }: {
+  provider: string;
+  label: string;
+  busy: boolean;
+  forget: () => void;
+}) {
+  return (
+    <div className="alerts-destination-removal">
+      <button type="button" className="button alerts-forget" id={`alerts-forget-${provider}`} disabled={busy} onClick={forget}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V2.75h4V4.5m2.25 0-.55 8.75H4.3l-.55-8.75M6.5 7v3.75M9.5 7v3.75"/></svg>
+        Forget {label}…
+      </button>
+    </div>
+  );
+}
+
 export default function HostedAlertsSetup({ provider, label, busy, replacingActive, forget, children }: {
-  provider: AlertDestination;
+  provider: HostedAlertDestination;
   label: string;
   busy: boolean;
   replacingActive: boolean;
@@ -249,15 +267,7 @@ export default function HostedAlertsSetup({ provider, label, busy, replacingActi
           <button type="button" className="button text-button alerts-manual" disabled={busy} onClick={() => setStep({ kind: "manual" })}>
             {setup.manual}<span aria-hidden="true">›</span>
           </button>
-          {forget ? (
-            <div className="alerts-destination-removal">
-              <button type="button" className="button alerts-forget" id={`alerts-forget-${provider}`} disabled={busy} onClick={forget}>
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"
-                  strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V2.75h4V4.5m2.25 0-.55 8.75H4.3l-.55-8.75M6.5 7v3.75M9.5 7v3.75"/></svg>
-                Forget {label}…
-              </button>
-            </div>
-          ) : null}
+          {forget ? <DestinationRemoval provider={provider} label={label} busy={busy} forget={forget} /> : null}
         </div>
       ) : step.kind === "manual" ? (
         <>

@@ -163,6 +163,7 @@ impl<'a> ConnectionRequest<'a> {
                 let request = send::relay_request(&claim.credential, "DELETE", None, None);
                 matches!(send::response(&request, RESPONSE_LIMIT), Some((_, 204 | 404)))
             }
+            Destination::Ntfy => false,
         }
     }
 }
@@ -193,7 +194,8 @@ impl<'a> Pairing<'a> {
             std::str::from_utf8(body).ok()?,
             ["action", "provider", "deviceKey", "finishCode", "label", "version"],
         )?;
-        let provider = Destination::parse(&provider?.string(8)?)?;
+        // No relay connects ntfy: its topic link and token are only ever typed in.
+        let provider = Destination::parse(&provider?.string(8)?).filter(|&provider| provider != Destination::Ntfy)?;
         let action = action?.string(7)?;
         if action == "start" && key.is_none() && finish.is_none() && label.is_none() && version.is_none() {
             return Some(Self::Start(provider));
@@ -292,6 +294,7 @@ fn paired(origin: &Origin, provider: Destination, reply: &str) -> Option<String>
             };
             path.strip_prefix("/discord/start/")?
         }
+        Destination::Ntfy => return None,
     };
     // The browser link is not authority to claim and obtain the credential.
     (valid_key(&key) && valid_key(public_key) && public_key != key).then(|| {
@@ -311,6 +314,7 @@ fn label_chat(provider: Destination, label: &str) -> Option<&str> {
             (!id.starts_with('0') && id.bytes().all(|byte| byte.is_ascii_digit()) && id.parse::<u64>().is_ok())
                 .then_some("")
         }
+        Destination::Ntfy => None,
     }
 }
 
@@ -347,6 +351,7 @@ fn claimed<'a>(origin: &Origin, provider: Destination, reply: &'a str) -> Option
     let valid = match provider {
         Destination::Telegram => origin.accepts(&credential),
         Destination::Discord => hosted_webhook(&credential).is_some(),
+        Destination::Ntfy => false,
     };
     valid.then_some((review, credential))
 }

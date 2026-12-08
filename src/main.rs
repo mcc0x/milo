@@ -109,8 +109,9 @@ Usage: milo
 Outside Rex, bare milo opens Home: Outline and Git history for the current
   folder, plus Usage and Terminal settings. Move with ↑/↓, open with Enter,
   and use q to go back. Open browser settings launches your browser
-  and prints its link; if a sandboxed browser reports File not found,
-  paste that link into it.
+  and prints its link; a Snap or Flatpak browser is sent a one-time link
+  instead. If a browser reports File not found, paste the printed link
+  into it.
 milo PATH opens the outline at PATH.
 milo COMMAND --help, or milo --help COMMAND, explains one command briefly.
 On first launch, milo setup shows a short welcome guide. In Rex, bare milo
@@ -124,8 +125,8 @@ milo web opens local Settings in your browser. Use --no-open to print the link
 milo web --host HOST opens the Settings of another Rex host here, through a Rex
   forward that ends with it.
 milo doctor explains local preferences, integration health and usage sources.
-milo alerts mirrors Rex alerts to a Telegram chat or Discord channel you choose.
-  It is off until you turn it on.
+milo alerts mirrors Rex alerts to a Telegram chat, Discord channel or ntfy topic
+  you choose. It is off until you turn it on.
 milo presence shows or changes the optional Discord Rich Presence, which is off
   until you turn it on.
 milo settings copies chosen pane settings to another host as a file, shows what

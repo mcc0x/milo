@@ -589,6 +589,52 @@ fn a_host_that_is_not_there_or_has_no_milo_is_said_plainly_and_leaves_nothing() 
 
 #[test]
 #[ignore = "needs an installed Rex; run with --ignored"]
+fn a_task_for_the_other_host_starts_there_or_says_whether_it_may_have() {
+    let lab = Lab::start();
+    let (a, b) = (&lab.a, &lab.b);
+    let task = |host: &str, branch: &str| {
+        let project = lab.project_b.to_str().unwrap();
+        a.milo_in(
+            &a.root,
+            &[
+                "task", "new", "--host", host, "--project", project, "--branch", branch, "--base", "main", "--agent",
+                "codex",
+            ],
+        )
+    };
+    // A host that does not answer is reported before anything can exist there.
+    let missing = format!("unix://{}", lab.root.join("nobody.sock").display());
+    let (ok, said) = task(&missing, "feature/nowhere");
+    assert!(!ok && said.contains("nothing was created"), "{said}");
+
+    // Host B's own agent, which stays open as a real one does.
+    let codex = b.root.join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let (ok, said) = task(&b.socket(), "feature/away");
+    assert!(ok, "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    let [worktree, session, host] = lines[..] else { panic!("{said}") };
+    let worktree = Path::new(worktree.strip_prefix("worktree ").unwrap());
+    assert!(worktree.starts_with(b.home()) && worktree.join("README").is_file(), "{said}");
+    assert_eq!(host, format!("host {}", b.socket()));
+    let session = session.strip_prefix("session ").unwrap();
+    let listed = b.rex(&["ls", "--json"]);
+    assert!(listed.contains(session), "the task's session is not on host B:\n{listed}");
+    assert!(!a.rex(&["ls", "--json"]).contains(session));
+    // The launcher's own session has ended.
+    assert!(soon(|| !b.rex(&["ls"]).contains("milo-task")), "{}", b.rex(&["ls"]));
+
+    // A launcher that leaves no result may still have started the task, so it is not said that nothing was.
+    fs::remove_file(b.root.join("bin/milo")).unwrap();
+    let (ok, said) = task(&b.socket(), "feature/unseen");
+    assert!(!ok && said.contains("did not report a result"), "{said}");
+    assert!(said.contains("may already be running") && !said.contains("nothing was created"), "{said}");
+    assert!(soon(|| !b.rex(&["ls"]).contains("milo-task")), "{}", b.rex(&["ls"]));
+}
+
+#[test]
+#[ignore = "needs an installed Rex; run with --ignored"]
 fn chosen_settings_travel_from_one_host_to_the_other_and_come_back_out() {
     let lab = Lab::start();
     let (a, b) = (&lab.a, &lab.b);

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::event::{self, Alert, Envelope, Seen, Waiting};
 use super::{
-    Alerts, Content, Destination, Kind, Settings, forward, lifecycle, message, send, stand_in, valid_chat, valid_token,
-    webhook,
+    Alerts, Content, Destination, Kind, Settings, forward, lifecycle, message, ntfy, ntfy_topic, send, stand_in,
+    valid_chat, valid_ntfy_token, valid_token, webhook,
 };
 use crate::fixture::Fixture;
 use crate::json::Value;
@@ -17,6 +17,8 @@ use crate::json::Value;
 const TOKEN: &str = "123456:SYNTHETICsyntheticSYNTHETIC00";
 const LINK: &str = "https://discord.com/api/webhooks/1234567890/SYNTHETIC_synthetic-SYNTHETIC0";
 const CAPABILITY: &str = "milorelay_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+const TOPIC: &str = "https://ntfy.example.org/milo_SYNTHETIC-topic";
+const NTFY_TOKEN: &str = "tk_SYNTHETICsyntheticSYNTHETIC0";
 
 /// A terminal event as `rex events --all --json` prints it.
 fn line(block: &str, name: &str, payload: &str) -> String {
@@ -266,8 +268,8 @@ fn mirroring_is_off_and_sends_no_text_until_chosen() {
     let settings = Settings::default();
     assert!(!settings.enabled && settings.destination.is_none() && settings.content == Content::Metadata);
     assert!(!settings.origin);
-    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false; 2]);
-    assert_eq!(settings.notices, [false; 2]);
+    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false; 3]);
+    assert_eq!(settings.notices, [false; 3]);
     assert_eq!(Kind::ALL.map(|kind| settings.mirrors(kind)), [true, true, true, false, false]);
     assert_eq!(Settings::parse("").unwrap(), settings);
     let legacy = Settings::parse("enabled = true\ncontent = text\ndestination = telegram\n").unwrap();
@@ -283,12 +285,12 @@ fn saved_settings_read_back_and_a_broken_file_mirrors_nothing() {
         kinds: [true, false, false, true, true],
         content: Content::Text,
         origin: true,
-        notices: [true, false],
+        notices: [true, false, false],
         telegram_chat: "@synthetic_channel".into(),
         ..Settings::default()
     };
     assert_eq!(Settings::parse(&chosen.render()).unwrap(), chosen);
-    assert_eq!(Destination::ALL.map(|destination| chosen.active(destination)), [true, false]);
+    assert_eq!(Destination::ALL.map(|destination| chosen.active(destination)), [true, false, false]);
     assert!(!chosen.render().contains("targets"));
     assert_eq!(Settings::parse("events = \n").unwrap().kinds, [false; 5]);
     // A later version's setting is left alone.
@@ -311,12 +313,12 @@ fn saved_settings_read_back_and_a_broken_file_mirrors_nothing() {
 fn an_explicit_target_list_overrides_the_legacy_selection() {
     let prefix = "enabled = true\ndestination = discord\n";
     let legacy = Settings::parse(prefix).unwrap();
-    assert_eq!(Destination::ALL.map(|destination| legacy.active(destination)), [false, true]);
+    assert_eq!(Destination::ALL.map(|destination| legacy.active(destination)), [false, true, false]);
     let explicit = Settings::parse(&format!("{prefix}targets = telegram, discord\n")).unwrap();
-    assert_eq!(Destination::ALL.map(|destination| explicit.active(destination)), [true, true]);
+    assert_eq!(Destination::ALL.map(|destination| explicit.active(destination)), [true, true, false]);
     assert_eq!(Settings::parse(&explicit.render()).unwrap(), explicit);
     let empty = Settings::parse(&format!("{prefix}targets =\n")).unwrap();
-    assert_eq!(Destination::ALL.map(|destination| empty.active(destination)), [false; 2]);
+    assert_eq!(Destination::ALL.map(|destination| empty.active(destination)), [false; 3]);
 }
 
 #[test]
@@ -476,9 +478,9 @@ fn a_notice_review_cannot_opt_in_a_forgotten_and_resaved_connection() {
     alerts.set_discord(LINK).unwrap();
 
     assert!(alerts.set_notices_reviewed(provider, old).unwrap_err().contains("Review them again"));
-    assert_eq!(alerts.settings().unwrap().notices, [false; 2]);
+    assert_eq!(alerts.settings().unwrap().notices, [false; 3]);
     alerts.set_notices_reviewed(provider, review()).unwrap();
-    assert_eq!(alerts.settings().unwrap().notices, [false, true]);
+    assert_eq!(alerts.settings().unwrap().notices, [false, true, false]);
 }
 
 #[test]
@@ -493,7 +495,7 @@ fn turning_on_needs_a_saved_destination_and_says_what_will_be_sent() {
     assert!(alerts.set_telegram(TOKEN, "my chat").is_err());
     assert!(alerts.set_discord("https://example.org/api/webhooks/1234567890/SYNTHETIC_synthetic-SYNTHETIC0").is_err());
     let summary = alerts.summary().unwrap();
-    assert_eq!(summary.saved, [false, false]);
+    assert_eq!(summary.saved, [false, false, false]);
 
     assert!(alerts.set_telegram(TOKEN, "-1001234567890").unwrap().contains("still off"));
     let on = alerts.enable().unwrap();
@@ -515,7 +517,7 @@ fn a_secret_is_kept_apart_from_the_settings_in_a_file_only_the_user_can_read() {
     assert!(!settings.contains("SYNTHETIC") && settings.contains("telegram_chat = @synthetic_channel"), "{settings}");
     let secrets = f.root.join("state/alerts-secrets");
     assert_eq!(std::fs::metadata(&secrets).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(alerts.summary().unwrap().saved, [true, true]);
+    assert_eq!(alerts.summary().unwrap().saved, [true, true, false]);
     assert_eq!(alerts.settings().unwrap().destination, Some(Destination::Discord));
 
     // Forgetting the selected destination also turns mirroring off.
@@ -523,7 +525,7 @@ fn a_secret_is_kept_apart_from_the_settings_in_a_file_only_the_user_can_read() {
     alerts.forget(Destination::Discord).unwrap();
     let after = alerts.settings().unwrap();
     assert!(!after.enabled && after.destination.is_none());
-    assert_eq!(alerts.summary().unwrap().saved, [true, false]);
+    assert_eq!(alerts.summary().unwrap().saved, [true, false, false]);
     alerts.forget(Destination::Telegram).unwrap();
     assert!(!secrets.exists());
     assert!(alerts.settings().unwrap().telegram_chat.is_empty());
@@ -536,7 +538,7 @@ fn a_secrets_file_others_can_read_is_refused() {
     alerts.set_discord(LINK).unwrap();
     let secrets = f.root.join("state/alerts-secrets");
     std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(alerts.summary().unwrap().saved, [false, false]);
+    assert_eq!(alerts.summary().unwrap().saved, [false, false, false]);
     assert!(alerts.enable().unwrap_err().contains("Could not read the saved secret"));
 }
 
@@ -568,30 +570,30 @@ fn scoped_forwarding_and_legacy_selection_do_not_change_each_other() {
     };
     assert!(alerts.set_forwarding(discord, true).is_err());
     assert!(alerts.test_destination(discord).unwrap_err().contains("No Discord destination is saved"));
-    assert_eq!(active(), [false; 2]);
+    assert_eq!(active(), [false; 3]);
 
     alerts.set_telegram(TOKEN, "-1001234567890").unwrap();
     alerts.enable().unwrap();
     alerts.set_discord(LINK).unwrap();
-    assert_eq!(active(), [true, false]);
+    assert_eq!(active(), [true, false, false]);
     alerts.set_forwarding(discord, true).unwrap();
     assert_eq!(alerts.settings().unwrap().destination, Some(telegram));
-    assert_eq!(active(), [true, true]);
+    assert_eq!(active(), [true, true, false]);
 
     alerts.disable().unwrap();
-    assert_eq!(active(), [false; 2]);
+    assert_eq!(active(), [false; 3]);
     alerts.enable().unwrap();
-    assert_eq!(active(), [true, true]);
+    assert_eq!(active(), [true, true, false]);
     alerts.set_forwarding(discord, false).unwrap();
     alerts.choose(discord).unwrap();
     assert_eq!(alerts.settings().unwrap().destination, Some(discord));
-    assert_eq!(active(), [true, false]);
-    assert_eq!(alerts.summary().unwrap().saved, [true, true]);
+    assert_eq!(active(), [true, false, false]);
+    assert_eq!(alerts.summary().unwrap().saved, [true, true, false]);
 
     alerts.set_forwarding(discord, true).unwrap();
     alerts.disable().unwrap();
     alerts.set_forwarding(telegram, true).unwrap();
-    assert_eq!(active(), [true, false]);
+    assert_eq!(active(), [true, false, false]);
 }
 
 #[test]
@@ -611,22 +613,22 @@ fn manual_replacement_disarms_only_the_changed_destination() {
     alerts.set_forwarding(discord, true).unwrap();
     alerts.set_telegram(TOKEN, "42").unwrap();
     alerts.set_discord(LINK).unwrap();
-    assert_eq!(active(), [true, true]);
+    assert_eq!(active(), [true, true, false]);
 
     alerts.set_telegram(TOKEN, "43").unwrap();
-    assert_eq!(active(), [false, true]);
+    assert_eq!(active(), [false, true, false]);
     alerts.set_forwarding(telegram, true).unwrap();
     alerts.set_telegram(NEW_TOKEN, "43").unwrap();
-    assert_eq!(active(), [false, true]);
+    assert_eq!(active(), [false, true, false]);
     alerts.set_forwarding(telegram, true).unwrap();
     alerts.set_discord(NEW_LINK).unwrap();
-    assert_eq!(active(), [true, false]);
+    assert_eq!(active(), [true, false, false]);
 
     alerts.set_forwarding(discord, true).unwrap();
     alerts.disable().unwrap();
     alerts.set_discord(LINK).unwrap();
     alerts.enable().unwrap();
-    assert_eq!(active(), [true, false]);
+    assert_eq!(active(), [true, false, false]);
 }
 
 #[test]
@@ -756,7 +758,7 @@ fn failed_forget_revoke_never_rearms_the_forgotten_provider() {
     let reopened = store(&f);
     reopened.enable().unwrap();
     let settings = reopened.settings().unwrap();
-    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false, true]);
+    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false, true, false]);
     assert_eq!(reopened.secret(telegram).unwrap(), format!("{CAPABILITY}:42"));
 }
 
@@ -800,9 +802,9 @@ fn a_connection_no_relay_can_revoke_is_removed_only_by_the_local_forget_and_disc
     assert!(report.contains("nothing proves that it is revoked"), "{report}");
     assert!(report.contains("send /stop"), "{report}");
     let settings = alerts.settings().unwrap();
-    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false, true]);
+    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false, true, false]);
     assert!(settings.telegram_chat.is_empty());
-    assert_eq!(alerts.summary().unwrap().saved, [false, true]);
+    assert_eq!(alerts.summary().unwrap().saved, [false, true, false]);
     assert_eq!(alerts.secret(discord).unwrap(), webhook);
 
     // A bot token of the user's own was never a relay's to revoke, so there is nothing to warn of.
@@ -879,30 +881,30 @@ fn hosted_replacement_and_forget_leave_the_other_provider_active() {
     };
     alerts.set_telegram(TOKEN, "-1001234567890").unwrap();
     alerts.set_hosted_discord(LINK).unwrap();
-    for destination in Destination::ALL {
+    for destination in [telegram, discord] {
         alerts.locked(|edit| edit.set_notices(destination, true)).unwrap();
     }
-    assert_eq!(active(), [false; 2]);
+    assert_eq!(active(), [false; 3]);
     alerts.set_forwarding(telegram, true).unwrap();
     alerts.set_forwarding(discord, true).unwrap();
-    assert_eq!(active(), [true, true]);
+    assert_eq!(active(), [true, true, false]);
 
     const NEW_LINK: &str = "https://discord.com/api/webhooks/1234567891/SYNTHETIC_synthetic-SYNTHETIC1";
     alerts.set_hosted_discord(NEW_LINK).unwrap();
-    assert_eq!(active(), [true, false]);
-    assert_eq!(alerts.settings().unwrap().notices, [true, false]);
-    assert_eq!(alerts.summary().unwrap().saved, [true, true]);
+    assert_eq!(active(), [true, false, false]);
+    assert_eq!(alerts.settings().unwrap().notices, [true, false, false]);
+    assert_eq!(alerts.summary().unwrap().saved, [true, true, false]);
 
     alerts.locked(|edit| edit.set_notices(discord, true)).unwrap();
     alerts.set_forwarding(discord, true).unwrap();
     alerts.choose(telegram).unwrap();
     alerts.forget(telegram).unwrap();
     let settings = alerts.settings().unwrap();
-    assert_eq!(settings.notices, [false, true]);
+    assert_eq!(settings.notices, [false, true, false]);
     assert_eq!(settings.destination, None);
     assert!(settings.telegram_chat.is_empty());
-    assert_eq!(active(), [false, true]);
-    assert_eq!(alerts.summary().unwrap().saved, [false, true]);
+    assert_eq!(active(), [false, true, false]);
+    assert_eq!(alerts.summary().unwrap().saved, [false, true, false]);
 }
 
 #[test]
@@ -947,4 +949,160 @@ fn the_keychain_keeps_and_forgets_a_secret() {
     store.remove(Destination::Telegram).unwrap();
     store.remove(Destination::Telegram).unwrap();
     assert_eq!(store.get(Destination::Telegram).unwrap(), None);
+    let topic = format!("{NTFY_TOKEN}:https://ntfy.example.org:8443/milo_SYNTHETIC-topic");
+    store.set(Destination::Ntfy, &topic).unwrap();
+    assert_eq!(store.get(Destination::Ntfy).unwrap(), Some(topic));
+    store.remove(Destination::Ntfy).unwrap();
+}
+
+#[test]
+fn only_an_https_ntfy_topic_and_an_ntfy_token_are_accepted() {
+    assert_eq!(ntfy_topic(TOPIC), Some(("https://ntfy.example.org", "milo_SYNTHETIC-topic")));
+    assert_eq!(ntfy_topic("https://ntfy.sh/a"), Some(("https://ntfy.sh", "a")));
+    assert_eq!(ntfy_topic("https://192.168.1.20:8443/alerts"), Some(("https://192.168.1.20:8443", "alerts")));
+    for link in [
+        "",
+        "ntfy.sh/topic",
+        "http://ntfy.example.org/topic",
+        "https://ntfy.example.org",
+        "https://ntfy.example.org/",
+        "https://ntfy.example.org/topic/",
+        "https://ntfy.example.org/topic/json",
+        "https://ntfy.example.org/topic?auth=x",
+        "https://ntfy.example.org/topic#x",
+        "https://ntfy.example.org/../topic",
+        "https://user:secret@ntfy.example.org/topic",
+        "https://ntfy.example.org:0/topic",
+        "https://ntfy.example.org:65536/topic",
+        "https://ntfy.example.org:/topic",
+        "https://-ntfy.example.org/topic",
+        "https://ntfy..example.org/topic",
+        "https://[::1]/topic",
+        "https://ntfy.example.org/two words",
+        "https://ntfy.example.org/tópico",
+    ] {
+        assert_eq!(ntfy_topic(link), None, "{link}");
+    }
+    assert_eq!(ntfy_topic(&format!("https://ntfy.sh/{}", "t".repeat(65))), None);
+    assert_eq!(ntfy_topic(&format!("https://{}.example.org/topic", "h".repeat(64))), None);
+
+    assert!(valid_ntfy_token(NTFY_TOKEN));
+    for token in ["", "tk_", "SYNTHETICsyntheticSYNTHETIC0", "tk_SYNTHETIC:x", "tk_two words", "tk_a/b", "Bearer tk_x"]
+    {
+        assert!(!valid_ntfy_token(token), "{token}");
+    }
+
+    // A saved entry is the link, or a token and the link; nothing else is read as one.
+    let open = ntfy(TOPIC).unwrap();
+    assert_eq!((open.server, open.topic, open.token), ("https://ntfy.example.org", "milo_SYNTHETIC-topic", None));
+    let entry = format!("{NTFY_TOKEN}:{TOPIC}");
+    let protected = ntfy(&entry).unwrap();
+    assert_eq!((protected.server, protected.token), ("https://ntfy.example.org", Some(NTFY_TOKEN)));
+    for entry in [
+        format!("{NTFY_TOKEN}:http://ntfy.example.org/topic"),
+        format!("not-a-token:{TOPIC}"),
+        format!("{TOPIC}:{NTFY_TOKEN}"),
+        NTFY_TOKEN.to_owned(),
+        LINK.to_owned(),
+    ] {
+        assert!(ntfy(&entry).is_none(), "{entry}");
+    }
+}
+
+#[test]
+fn an_ntfy_message_is_plain_text_that_cannot_become_a_link() {
+    let lure = Alert {
+        kind: Kind::Blocked,
+        waiting: Some(Waiting::Auth),
+        app: Some("login.example.com".into()),
+        text: "visit https://example.com/@here now".into(),
+        origin: None,
+    };
+    let text = message::text(&lure, Content::Text, 1, Destination::Ntfy);
+    assert_eq!(
+        text,
+        "login.\u{200b}example.\u{200b}com is waiting for you to sign in\nvisit https:\u{200b}//example.\u{200b}com/@\u{200b}here \
+         now\n(1 earlier alert was not sent.)"
+    );
+    assert_eq!(message::text(&alert(Kind::Done, "x"), Content::Metadata, 0, Destination::Ntfy), "claude-code finished");
+
+    let body = message::body(Destination::Ntfy, "milo_SYNTHETIC-topic", &text, Some(Kind::Blocked));
+    assert!(field(&body, "topic").is("milo_SYNTHETIC-topic"));
+    assert!(field(&body, "title").is("milo - Needs attention"));
+    assert_eq!(field(&body, "message").string(400).unwrap(), text);
+    assert_eq!(field(&body, "priority").unsigned(), Some(4));
+    let mut tags = field(&body, "tags").elements().unwrap();
+    assert!(tags.next().unwrap().is("warning") && tags.next().is_none());
+    // Nothing that ntfy would act on: no mark-up, link, action, attachment, icon or e-mail.
+    let extras = ["markdown", "click", "actions", "attach", "icon", "email", "call", "delay"];
+    assert!(Value::parse(body.as_bytes()).unwrap().fields(extras).iter().all(Option::is_none), "{body}");
+
+    let test = message::body(Destination::Ntfy, "t", message::TEST, None);
+    assert!(field(&test, "title").is("milo - Connection test") && field(&test, "message").is(message::TEST));
+    for notice in lifecycle::Notice::ALL {
+        let body = message::body(Destination::Ntfy, "t", notice.text(), None);
+        assert!(field(&body, "title").is("milo - Forwarding status") && field(&body, "message").is(notice.text()));
+        assert_eq!(field(&body, "priority").unsigned(), Some(3));
+    }
+}
+
+#[test]
+fn an_ntfy_request_goes_to_the_saved_server_with_the_token_only_in_its_header() {
+    let f = Fixture::folder();
+    let mut alerts = store(&f);
+    let request = |alerts: &Alerts, secret: &str| {
+        alerts.message_request(Destination::Ntfy, secret, "", message::TEST, None).unwrap().options
+    };
+    let open = request(&alerts, TOPIC);
+    assert!(open.starts_with("url = \"https://ntfy.example.org/\"\n"), "{open}");
+    assert!(open.contains("proto = \"=https\"\n") && !open.contains("Authorization"), "{open}");
+    assert!(open.contains("\\\"topic\\\":\\\"milo_SYNTHETIC-topic\\\""), "{open}");
+
+    let protected = request(&alerts, &format!("{NTFY_TOKEN}:{TOPIC}"));
+    assert!(protected.contains(&format!("header = \"Authorization: Bearer {NTFY_TOKEN}\"\n")), "{protected}");
+    assert_eq!(protected.matches(NTFY_TOKEN).count(), 1, "{protected}");
+    assert_eq!(protected.matches("ntfy.example.org").count(), 1, "{protected}");
+
+    alerts.stand_in = Some("http://127.0.0.1:9".into());
+    let stand_in = request(&alerts, &format!("{NTFY_TOKEN}:{TOPIC}"));
+    assert!(stand_in.starts_with("url = \"http://127.0.0.1:9/\"\n") && !stand_in.contains("ntfy.example.org"));
+    assert!(alerts.message_request(Destination::Ntfy, "http://ntfy.example.org/t", "", "x", None).is_none());
+    assert!(alerts.message_request(Destination::Ntfy, LINK, "", "x", None).is_none());
+}
+
+#[test]
+fn an_ntfy_topic_is_saved_and_forgotten_like_the_other_destinations() {
+    let f = Fixture::folder();
+    let alerts = store(&f);
+    assert!(alerts.set_ntfy("http://ntfy.example.org/topic", None).unwrap_err().contains("not an ntfy topic link"));
+    assert!(alerts.set_ntfy(TOPIC, Some("secret")).unwrap_err().contains("not an ntfy access token"));
+    assert_eq!(alerts.summary().unwrap().saved, [false; 3]);
+
+    let saved = alerts.set_ntfy(TOPIC, Some(NTFY_TOKEN)).unwrap();
+    assert!(saved.contains("Saved the ntfy destination") && saved.contains("milo alerts on ntfy"), "{saved}");
+    assert!(!saved.contains("SYNTHETIC") && !saved.contains("example.org"), "{saved}");
+    let settings = std::fs::read_to_string(f.root.join("config/alerts.conf")).unwrap();
+    assert!(!settings.contains("SYNTHETIC") && !settings.contains("example.org"), "{settings}");
+    let secrets = std::fs::read_to_string(f.root.join("state/alerts-secrets")).unwrap();
+    assert_eq!(secrets, format!("ntfy = {NTFY_TOKEN}:{TOPIC}\n"));
+    let summary = alerts.summary().unwrap();
+    assert_eq!((summary.saved, summary.settings.destination), ([false, false, true], Some(Destination::Ntfy)));
+    assert!(!summary.note.contains("SYNTHETIC"));
+
+    alerts.locked(|edit| edit.set_notices(Destination::Ntfy, true)).unwrap();
+    let on = alerts.set_forwarding(Destination::Ntfy, true).unwrap();
+    assert!(on.starts_with("ntfy alert mirroring is on."), "{on}");
+    let settings = alerts.settings().unwrap();
+    assert_eq!(Destination::ALL.map(|destination| settings.active(destination)), [false, false, true]);
+    assert_eq!(settings.notices, [false, false, true]);
+    assert_eq!(Settings::parse(&settings.render()).unwrap(), settings);
+    assert!(settings.render().contains("targets = ntfy\nevents"), "{}", settings.render());
+
+    // Saving the same topic without its token is another connection, which needs approval again.
+    alerts.set_ntfy(TOPIC, None).unwrap();
+    let settings = alerts.settings().unwrap();
+    assert!(!settings.active(Destination::Ntfy) && !settings.notices[Destination::Ntfy as usize]);
+    alerts.forget(Destination::Ntfy).unwrap();
+    assert!(!f.root.join("state/alerts-secrets").exists());
+    assert_eq!(alerts.summary().unwrap().saved, [false; 3]);
 }

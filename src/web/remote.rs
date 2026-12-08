@@ -251,7 +251,7 @@ pub(super) fn run(request: &Request<'_>, wake: &PipeReader) -> Result<(), String
          Choose Done in the page or press Ctrl-C here to close both."
     );
     let mut launcher = if request.open_browser {
-        Launch::start(&url)
+        Launch::start(&url, false)
             .inspect_err(|error| eprintln!("milo web: could not open the browser ({error}); open the URL above"))
             .ok()
     } else {

@@ -1,5 +1,6 @@
 //! Keeps a destination's secret: a Telegram bot token or relay capability,
-//! or the `ID/TOKEN` of a Discord webhook link. Each allows posting.
+//! the `ID/TOKEN` of a Discord webhook link, or an ntfy topic link with its
+//! access token, if any. Each allows posting.
 //!
 //! On macOS the secret goes in the user's Keychain, through `/usr/bin/security`.
 //! Elsewhere it goes in a file only the user can read, beside Milo's settings.
@@ -92,7 +93,7 @@ impl Store {
 
     pub(crate) fn set(&self, destination: Destination, secret: &str) -> io::Result<()> {
         // Both stores hold one secret per line or command, unquoted.
-        if secret.is_empty() || !secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-:/".contains(&c)) {
+        if secret.is_empty() || !secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-:/.".contains(&c)) {
             return Err(ErrorKind::InvalidInput.into());
         }
         match self {

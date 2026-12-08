@@ -119,6 +119,7 @@ fn pending(alerts: &Alerts, destination: Destination) -> PathBuf {
     alerts.state_dir().join(match destination {
         Destination::Telegram => "alerts-telegram.notice",
         Destination::Discord => "alerts-discord.notice",
+        Destination::Ntfy => "alerts-ntfy.notice",
     })
 }
 
@@ -162,6 +163,7 @@ fn refusal(alerts: &Alerts, destination: Destination) -> PathBuf {
     alerts.state_dir().join(match destination {
         Destination::Telegram => "alerts-telegram.refused",
         Destination::Discord => "alerts-discord.refused",
+        Destination::Ntfy => "alerts-ntfy.refused",
     })
 }
 
@@ -173,6 +175,7 @@ fn lock_name(destination: Destination) -> &'static CStr {
     match destination {
         Destination::Telegram => c"alerts-telegram-notice.lock",
         Destination::Discord => c"alerts-discord-notice.lock",
+        Destination::Ntfy => c"alerts-ntfy-notice.lock",
     }
 }
 
@@ -235,7 +238,12 @@ pub(super) fn provider_refused(alerts: &Alerts, before: &Settings, destination: 
 }
 
 /// Only a change in forwarding intent sends an enable or explicit pause notice.
-pub(super) fn changed(edit: &AlertsEdit<'_>, settings: &Settings, was_active: [bool; 2], explicit_pause: bool) {
+pub(super) fn changed(
+    edit: &AlertsEdit<'_>,
+    settings: &Settings,
+    was_active: [bool; Destination::COUNT],
+    explicit_pause: bool,
+) {
     for destination in Destination::ALL {
         let active = settings.active(destination);
         if settings.notice_binding(destination).is_none() || was_active[destination as usize] == active {
@@ -253,7 +261,7 @@ pub(super) fn changed(edit: &AlertsEdit<'_>, settings: &Settings, was_active: [b
 
 /// Send only to destinations that kept their forwarding generation through
 /// the interruption; the claimed notice still verifies the approved binding.
-pub(super) fn recovered(alerts: &Alerts, interrupted: [Option<u64>; 2]) {
+pub(super) fn recovered(alerts: &Alerts, interrupted: [Option<u64>; Destination::COUNT]) {
     let _ = alerts.locked(|edit| {
         let settings = edit.editable()?;
         for destination in Destination::ALL {
@@ -398,7 +406,7 @@ mod tests {
         assert!(!known_refused(&alerts, destination));
         alerts.forget(destination).unwrap();
         assert!(!known_refused(&alerts, destination));
-        assert_eq!(alerts.settings().unwrap().notices, [false; 2]);
+        assert_eq!(alerts.settings().unwrap().notices, [false; Destination::COUNT]);
     }
 
     #[test]
