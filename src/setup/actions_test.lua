@@ -146,7 +146,7 @@ do
     end
     refused = refused + 1
   end
-  assert(refused == 15, refused .. " actions")
+  assert(refused == 16, refused .. " actions")
   rex.call, rex.exec, rex.ui, rex.session = reached.call, reached.exec, reached.ui, reached.session
 end
 
@@ -370,6 +370,104 @@ actions.milo_usage(ctx)
 made = splits[#splits]
 assert(made.direction == "horizontal" and made.layout.label == usage.label)
 near(made.ratio, 0.2)
+
+-- Choose Panes asks once, with every pane ticked as the tab shows it, or as
+-- the saved layout has it when the tab has no rail.
+local asked_panes
+local function answer_panes(answer)
+  pick_answer = function(prompt)
+    asked_panes = prompt
+    assert(prompt.multiple == true and prompt.confirm == "Show" and prompt.title == "Milo panes in this tab")
+    assert(#prompt.items == 3 and prompt.items[1].id == "outline" and prompt.items[2].id == "history"
+      and prompt.items[3].id == "usage")
+    if type(answer) == "function" then return answer(prompt) end
+    return answer
+  end
+end
+local function ticked()
+  local on = {}
+  for _, item in ipairs(asked_panes.items) do
+    if item.selected then on[#on + 1] = item.id end
+  end
+  return table.concat(on, ",")
+end
+local close_before, split_before = #closed, #splits
+profile_reply.stdout = "v1 l 0.20 0.70 2 ohu 101"
+answer_panes(function() return nil, "cancelled" end)
+actions.milo_choose_panes(ctx)
+assert(ticked() == "outline,usage" and #closed == close_before and #splits == split_before)
+answer_panes{ "history", "usage" }
+actions.milo_choose_panes(ctx)
+made = splits[#splits]
+assert(#splits == split_before + 1 and #closed == close_before and made.direction == "horizontal")
+assert(made.layout.before.label == history.label and made.layout.after.label == usage.label)
+profile_reply.stdout = ""
+-- Nothing ticked on a tab without a rail changes nothing.
+answer_panes{}
+actions.milo_choose_panes(ctx)
+assert(#splits == split_before + 1 and #closed == close_before)
+
+-- In a rail, unticked panes close and ticked ones that are missing are added
+-- in the saved order. Panes that stay are left where they are.
+local full_rail = tree("horizontal", 0.8, leaf(shell),
+  tree("vertical", 0.6, leaf(outline), tree("vertical", 0.8, leaf(history), leaf(usage))))
+tiled.layout, tiled.blocks = full_rail, { shell, outline, history, usage }
+answer_panes{ "outline" }
+actions.milo_choose_panes(ctx)
+assert(ticked() == "outline,history,usage")
+assert(#closed == close_before + 2 and closed[close_before + 1] == history.block_id
+  and closed[close_before + 2] == usage.block_id and #splits == split_before + 1)
+close_before = #closed
+tiled.layout = tree("horizontal", 0.8, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
+tiled.blocks = { shell, outline, usage }
+answer_panes{ "outline", "history", "usage" }
+actions.milo_choose_panes(ctx)
+made = splits[#splits]
+assert(ticked() == "outline,usage" and #closed == close_before and #splits == split_before + 2)
+assert(made.direction == "vertical" and made.anchor_id == outline.block_id and made.layout.label == history.label)
+-- Every pane unticked closes the rail.
+answer_panes{}
+actions.milo_choose_panes(ctx)
+assert(#closed == close_before + 2 and closed[close_before + 1] == outline.block_id and #splits == split_before + 2)
+close_before = #closed
+
+-- A Rex that ignores `multiple` answers with one id: that pane is added,
+-- as Milo: Add the … adds it, and nothing closes.
+answer_panes("history")
+actions.milo_choose_panes(ctx)
+assert(#closed == close_before and #splits == split_before + 3 and splits[#splits].layout.label == history.label)
+split_before = #splits
+
+-- An answer it did not offer, or a rail that changed while the question was
+-- open, closes and adds nothing.
+answer_panes{ "outline", "shell" }
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why == "That pane was not offered.")
+answer_panes(function()
+  tiled.layout = tree("horizontal", 0.7, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
+  return { "outline" }
+end)
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why == "The Milo rail changed; try again." and #closed == close_before and #splits == split_before)
+unanswered(function(reason, detail)
+  pick_answer = no_pick(reason, detail)
+  local done, result = pcall(actions.milo_choose_panes, ctx)
+  assert(#closed == close_before and #splits == split_before)
+  return done, result
+end, "Choose panes in a connected Rex app, or pass panes.")
+
+-- `panes` answers without a question, so a key or `rex do` can choose them;
+-- a Rex without prompts is told to add panes one at a time instead.
+local picker = rex.ui.pick
+rex.ui.pick = nil
+ok, why = pcall(actions.milo_choose_panes, ctx, {})
+assert(not ok and why:find("Add the Outline, Add the History or Add the Usage instead", 1, true))
+actions.milo_choose_panes(ctx, { panes = "usage" })
+assert(#closed == close_before + 1 and closed[#closed] == outline.block_id and #splits == split_before)
+ok, why = pcall(actions.milo_choose_panes, ctx, { panes = "outline,files" })
+assert(not ok and why == "Choose panes from outline, history and usage." and #closed == close_before + 1)
+rex.ui.pick, pick_answer = picker, nil
+tiled.layout, tiled.blocks = leaf(shell), { shell }
 
 -- Automatic sizing requires the owner's measurement and rechecks the shell
 -- before splitting. A profile saved while the tab waits should still win.
@@ -702,6 +800,7 @@ unanswered(function(reason, detail)
 end, "Run Milo: Arrange This Tab in a connected Rex app to confirm the rebuild.")
 local asked = picked
 aborted("Run Milo: Arrange This Tab to rebuild", "milo_outline")
+aborted("Run Milo: Arrange This Tab to rebuild", "milo_choose_panes")
 assert(picked == asked)
 
 -- A busy, nested, unreadable, or mixed rail does not ask to close anything.
@@ -710,6 +809,7 @@ local function unsupported(process)
   processes[outline.block_id] = process
   assert(observe() == "unverified")
   aborted("could not verify what is running")
+  aborted("could not verify what is running", "milo_choose_panes")
   assert(picked == asked)
 end
 unsupported(nil)

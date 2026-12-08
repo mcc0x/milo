@@ -725,6 +725,33 @@ impl Scene {
         }
     }
 
+    /// Milo: Choose Panes… closes the panes left out and adds those missing,
+    /// in one step. Without an app to ask, it changes nothing and says so.
+    fn panes_are_chosen_in_one_step(&self) {
+        let Self { lab, first, session, .. } = self;
+        let tab = lab.rail_tab(session, first);
+        let shell = lab.view().tab(&tab).panes.last().unwrap().block.clone();
+        let choose = |args: &[&str]| {
+            let mut command = vec!["do", "milo_choose_panes", "-s", session.as_str(), "-b", shell.as_str()];
+            command.extend(args);
+            lab.rex_output(&command).unwrap()
+        };
+        let labels = || {
+            let view = lab.view();
+            let milo = view.tab(&tab).labels().into_iter().filter(|label| label.starts_with("milo:"));
+            milo.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let asked = choose(&[]);
+        let error = String::from_utf8_lossy(&asked.stderr);
+        assert!(!asked.status.success() && error.contains("Choose panes in a connected Rex app"), "{error}");
+        assert_eq!(labels(), RAIL);
+        assert!(choose(&["panes=outline,usage"]).status.success());
+        assert!(soon(|| labels() == [RAIL[0], RAIL[2]]), "{:?}", labels());
+        assert!(choose(&["panes=outline,history,usage"]).status.success());
+        assert!(soon(|| lab.view().tab(&tab).has_rail_for(first)), "{:?}", lab.view().tab(&tab));
+        lab.close_tab(session, &tab);
+    }
+
     /// Tabs opened one straight after another, as holding down the New Tab
     /// key opens them, each get their own worktree's rail. Each round closes
     /// its tabs, so the next begins as it did.
@@ -925,6 +952,7 @@ fn rails_follow_their_worktree_through_new_tabs_resizes_renames_and_a_restart() 
     let mut scene = Scene::start();
     let [one, two] = scene.new_tabs_get_their_worktrees_rail();
     scene.rail_follows_bare_cd(&one);
+    scene.panes_are_chosen_in_one_step();
     scene.tabs_opened_back_to_back_each_get_their_rail();
     let other_session = scene.a_new_session_gets_a_rail_and_a_command_tab_does_not();
     let wide = scene.a_drag_is_remembered_for_its_worktree(&one);

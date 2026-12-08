@@ -512,6 +512,7 @@ local function fill_rail(ctx, selected, live, cwd, shell, rows)
   end
 end
 
+local restored_rail = "Run Milo: Arrange This Tab to rebuild the restored sidebar."
 local unverified_rail = "Milo could not verify what is running in this sidebar. Check its panes and close only shells you no longer need, then run Milo: Arrange This Tab again."
 
 local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, selected, layer)
@@ -587,7 +588,9 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   if not made then raise(err or "Rex could not rebuild the sidebar. Run Milo: Arrange This Tab to try again.") end
 end
 
-local function arrange(ctx, one)
+-- `only` is one role, or a set of roles, to show beside those already in the rail.
+local function arrange(ctx, only)
+  if type(only) == "string" then only = { [only] = true } end
   local window = tab(ctx)
   if not window then raise("no_tab") end
   if window.zoomed_block_id then raise("zoomed") end
@@ -607,7 +610,7 @@ local function arrange(ctx, one)
   if live then
     local verdict, shells = rail_processes(ctx, live)
     if verdict == "restored" then
-      if one then raise("Run Milo: Arrange This Tab to rebuild the restored sidebar.") end
+      if only then raise(restored_rail) end
       return rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, selected, layer)
     elseif verdict ~= "running" then
       raise(unverified_rail)
@@ -615,20 +618,92 @@ local function arrange(ctx, one)
   end
   local _, rows = tab_cells(ctx, layer, source)
   if live then
-    if one then
-      selected.wanted = { [one] = true }
+    if only then
+      selected.wanted = {}
       for _, role in ipairs(roles) do
-        if live.present[role] then selected.wanted[role] = true end
+        if only[role] or live.present[role] then selected.wanted[role] = true end
       end
     end
     fill_rail(ctx, selected, live, cwd, shell, rows)
   else
-    if one then selected.wanted = { [one] = true } end
+    if only then selected.wanted = only end
     local root = node_id(layer.layout)
     if not root then raise("no_tab") end
     local made, _, err = make_rail(ctx, selected, cwd, shell, root, rows)
     if not made then raise(err or "Rex could not add the rail.") end
   end
+end
+
+-- Asks once which of Milo's panes this tab should show, ticked as it is now,
+-- or as the saved layout has them when the tab has no rail. Then it closes
+-- the panes left unticked and adds the ticked ones that are missing. `panes`
+-- names them instead, as "outline,usage", or "" for none.
+local pane_items = {
+  { id = "outline", title = "Outline", subtitle = "Files and changes in this worktree", icon = "folder" },
+  { id = "history", title = "History", subtitle = "Commits and branches", icon = "branch" },
+  { id = "usage", title = "Usage", subtitle = "Coding agents' usage limits", icon = "clock" },
+}
+local function choose_panes(ctx, args)
+  local window = tab(ctx)
+  if not window then raise("no_tab") end
+  if window.zoomed_block_id then raise("zoomed") end
+  local window_id = window.window_id
+  local source, cwd = anchor(ctx, window, true)
+  if not source then raise("no_shell") end
+  local live, why = inspect_rail(tiled(window))
+  if why then raise(why) end
+  local before
+  if live then
+    -- Never close panes that may be restored shells, or anything Milo cannot vouch for.
+    local verdict = rail_processes(ctx, live)
+    if verdict == "restored" then raise(restored_rail) end
+    if verdict ~= "running" then raise(unverified_rail) end
+    before = rail_code(live)
+  end
+  local wanted = {}
+  if args.panes then
+    for role in args.panes:gmatch("[^,%s]+") do
+      if not labels[role] then raise("Choose panes from outline, history and usage.") end
+      wanted[role] = true
+    end
+  else
+    if not (rex.ui and rex.ui.pick) then
+      raise("This Rex version cannot ask which panes to show. Run Milo: Add the Outline, Add the History or Add the Usage instead.")
+    end
+    local ticked = live and live.present or effective(cwd).wanted
+    local items = {}
+    for i, item in ipairs(pane_items) do
+      items[i] = { id = item.id, title = item.title, subtitle = item.subtitle, icon = item.icon,
+        selected = ticked[item.id] and true or nil }
+    end
+    local picked, reason, detail = rex.ui.pick{ title = "Milo panes in this tab", placeholder = "Filter panes",
+      multiple = true, confirm = "Show", items = items }
+    if picked == nil then
+      return unanswered(reason, detail, "Choose panes in a connected Rex app, or pass panes.")
+    end
+    -- A Rex that ignores `multiple` answers with one id. Add that pane, as Milo: Add the … does.
+    if type(picked) == "string" then
+      if not labels[picked] then raise("That pane was not offered.") end
+      return arrange(ctx, picked)
+    end
+    for _, role in ipairs(picked) do
+      if not labels[role] then raise("That pane was not offered.") end
+      wanted[role] = true
+    end
+  end
+  -- The question can stay open a while. Change only the rail that was asked about.
+  window = tab(ctx)
+  if not window or window.window_id ~= window_id then raise("no_tab") end
+  live, why = inspect_rail(tiled(window))
+  if why then raise(why) end
+  if (live and rail_code(live)) ~= before then raise("The Milo rail changed; try again.") end
+  if live then
+    for _, role in ipairs(roles) do
+      local block = live.present[role]
+      if block and not wanted[role] and not close_block(ctx, block) then raise("Rex could not close the " .. role .. " pane.") end
+    end
+  end
+  if next(wanted) then arrange(ctx, wanted) end
 end
 
 if ... == "listener" then
@@ -1085,6 +1160,9 @@ action{ name = "milo_layout", title = "Milo: Arrange This Tab",
 action{ name = "milo_outline", title = "Milo: Add the Outline", keywords = "sidebar rail pane files", run = function(ctx) arrange(ctx, "outline") end }
 action{ name = "milo_history", title = "Milo: Add the History", keywords = "sidebar rail pane commits git", run = function(ctx) arrange(ctx, "history") end }
 action{ name = "milo_usage", title = "Milo: Add the Usage", keywords = "sidebar rail pane limits agent", run = function(ctx) arrange(ctx, "usage") end }
+action{ name = "milo_choose_panes", title = "Milo: Choose Panes…", args = { panes = "string?" },
+  description = "Choose which Milo panes this tab shows, in one question.",
+  keywords = "sidebar rail panes outline history usage show hide", run = function(ctx, args) choose_panes(ctx, args or {}) end }
 action{ name = "milo_remember_layout", title = "Milo: Remember This Layout…", args = { scope = "string?" },
   run = function(ctx, args) return remember(ctx, args or {}, false) end }
 action{ name = "milo_reset_layout", title = "Milo: Reset Saved Layout…", args = { scope = "string?" },

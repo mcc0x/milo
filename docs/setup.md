@@ -369,6 +369,7 @@ Saving installs these actions in the Rex command palette:
 | Milo: Add the Outline | `milo_outline` |
 | Milo: Add the History | `milo_history` |
 | Milo: Add the Usage | `milo_usage` |
+| Milo: Choose Panes… | `milo_choose_panes` |
 | Milo: Close Panes in This Tab | `milo_close` |
 | Milo: Peek Outline | `milo_peek_outline` |
 | [Milo: Reopen Last Reader Tabs…](panes.md#reopening-tabs-and-named-sets) | `milo_reopen_tabs` |
@@ -381,7 +382,9 @@ Saving installs these actions in the Rex command palette:
 | Milo: Open Worktree in New Tab… | `milo_open_worktree` |
 | Milo: Open File from Terminal Output… | `milo_open_output` |
 
-Milo does not install key bindings. For an optional shortcut, check Rex's shortcut settings and `rex keymap` first; the latter lists config bindings, not every Mac app shortcut. If the chord is free, put a binding such as `rex.bind("cmd+shift+m", "milo_peek_outline")` in your own Rex `init.lua`. Actions also work directly in the palette without any binding.
+Milo does not install key bindings. For an optional shortcut, check Rex's shortcut settings and `rex keymap` first; the latter lists config bindings, not every Mac app shortcut. If the chord is free, put a binding such as `rex.bind("cmd+shift+m", "milo_peek_outline")` in your own Rex `init.lua`, or use the [key sequence](#a-key-sequence-for-milos-actions) below. Actions also work directly in the palette without any binding.
+
+**Choose Panes…** asks once which of Outline, History and Usage the tab should show. The panes the tab shows are ticked, or, in a tab without a sidebar, those of its saved layout. Tick or untick a pane with <kbd>Return</kbd> and confirm with <kbd>Cmd</kbd>+<kbd>Return</kbd>: Milo closes the panes you left out and adds the ones you ticked, in the saved order. It closes nothing in a sidebar of restored shells or in one it cannot verify; run **Arrange This Tab** first. A Rex app that lets you pick only one item adds the pane you picked, as **Add the …** does. To choose without the question, as from a key, pass `panes`: `rex do milo_choose_panes panes=outline,usage`. The action changes the tab, not the saved layout; run **Remember This Layout…** afterwards to keep it.
 
 Peek opens a floating outline and takes focus. Invoking it again raises the same peek. Dismiss it to return to the originating pane. Adding the docked Outline instead keeps the shell focused. Your existing custom actions remain yours.
 
@@ -392,6 +395,25 @@ Open File from Terminal Output reads the recent output of the pane you run it in
 Setup adds two marked lines at the top of `~/.config/rex/init.lua` (after the interpreter line, if it has one) and asks Rex to reload. The actions live in `~/.config/milo/rex.lua`. `~/.config/milo/listener.lua` watches for divider changes even when arranging new shell tabs is off, and titles tabs when you have chosen that. If `$XDG_CONFIG_HOME` is an absolute path, both folders live there instead. `$REX_CONFIG` can point directly to a different settings file. Milo keeps its saved state in `~/.local/state/milo` or under an absolute `$XDG_STATE_HOME`.
 
 Setup does not rewrite your actions or key bindings. It refuses to change read-only settings files or use a linked milo configuration folder. The settings file itself may be a symbolic link: setup edits the target and keeps the link.
+
+### A key sequence for Milo's actions
+
+Milo writes no keys, so its actions have none until you add them. To put them under one prefix, paste these lines into your own Rex `init.lua` ([file location](https://www.superlogical.com/rex/docs/customize/config#file-location)) and run `rex config reload`:
+
+```lua
+-- Milo: press Ctrl-Cmd-M, then a letter. Ctrl-Cmd-M then ? lists them.
+rex.bind("ctrl+cmd+m>a", "milo_layout")
+rex.bind("ctrl+cmd+m>c", "milo_choose_panes")
+rex.bind("ctrl+cmd+m>o", "milo_outline")
+rex.bind("ctrl+cmd+m>h", "milo_history")
+rex.bind("ctrl+cmd+m>u", "milo_usage")
+rex.bind("ctrl+cmd+m>p", "milo_peek_outline")
+rex.bind("ctrl+cmd+m>shift+/", "client.key_hints.show")
+```
+
+Press <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>M</kbd>, then <kbd>A</kbd> to arrange the tab, <kbd>C</kbd> to choose its panes, <kbd>O</kbd>, <kbd>H</kbd> or <kbd>U</kbd> to add a pane, or <kbd>P</kbd> to peek at the outline. <kbd>?</kbd> after the prefix (<kbd>Shift</kbd>+<kbd>/</kbd> on a US keyboard) opens Rex's key hints, which list every key that can follow it. With **Show key sequence hints** on, under Settings → Terminal → Keyboard in Rex for Mac, a small reminder appears as soon as you press the prefix. <kbd>Escape</kbd> cancels a sequence.
+
+Once <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>M</kbd> starts a sequence, it no longer reaches the terminal or runs anything else. If `rex keymap` or Rex's shortcut settings show it in use, replace `ctrl+cmd+m` in every line with a free key. A shortcut you set in the Rex app for the same key wins over the sequence. To remove the keys, delete the lines and reload. Milo's setup leaves them alone, as it does the rest of your `init.lua`.
 
 ## Claude Code limits
 
