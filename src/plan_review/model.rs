@@ -189,6 +189,7 @@ impl Store {
             fs::TryLockError::WouldBlock => io::Error::new(ErrorKind::WouldBlock, "another pane is saving; try again"),
             fs::TryLockError::Error(err) => err,
         })?;
+        let _lock = fs_ops::UnlockOnDrop(lock);
         if self.load()? != before {
             return Err(io::Error::new(ErrorKind::AlreadyExists, "another pane changed this review; reopen it"));
         }

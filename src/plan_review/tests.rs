@@ -76,12 +76,12 @@ fn the_second_duplicate_heading_owns_its_quote_and_copy_is_explicit() {
     assert!(!frame.contains("> Probe the read replica."));
     assert_eq!(lab.packet(), None);
     assert_eq!(pane.rounds[0].verdict, None);
-    lab.keys(&mut pane, &[Key::Char('c')]);
+    let frame = lab.keys(&mut pane, &[Key::Char('c')]);
     let expected = format!(
         "Plan review: Revise\nPlan: rollout.md\nSnapshot: {id}\n\nLines 5–6\n\n> ## Verification\n\
          > Roll back by dropping the old index.\n\nSeparate this from rollout.\n\n"
     );
-    assert_eq!(lab.packet(), Some(clipboard_packet(&expected)));
+    assert_eq!(lab.packet(), Some(clipboard_packet(&expected)), "{frame}");
     assert_eq!(fs::read_to_string(lab.plan()).unwrap(), A);
     let reopened = lab.open();
     assert_eq!(reopened.rounds[0].source.text, A);
@@ -203,7 +203,7 @@ fn clear_is_confirmed_local_to_this_path_and_refuses_to_resurrect_in_another_pan
     lab.keys(&mut pane, &[Key::Char('C'), Key::Esc]);
     assert_eq!(lab.open().rounds.len(), 1);
     let frame = lab.keys(&mut pane, &[Key::Char('C'), Key::Enter]);
-    assert!(frame.contains("Saved review cleared. Plan unchanged."));
+    assert!(frame.contains("Saved review cleared. Plan unchanged."), "{frame}");
     assert_eq!(lab.packet(), None);
     assert_eq!(fs::read_to_string(lab.plan()).unwrap(), A);
     assert!(lab.open().rounds.is_empty());
@@ -282,8 +282,8 @@ fn jumps_follow_displayed_changes_and_leave_the_saved_snapshot_alone() {
     lab.frame(&mut pane);
     lab.keys(&mut pane, &[Key::Down, Key::Down, Key::Char('i')]);
     pane.paste(Some("Keep the original alarm until rollout."));
-    lab.keys(&mut pane, &[Key::Enter, Key::Char('a'), Key::Char('c')]);
-    assert!(lab.packet().is_some());
+    let frame = lab.keys(&mut pane, &[Key::Enter, Key::Char('a'), Key::Char('c')]);
+    assert!(lab.packet().is_some(), "{frame}");
     let saved = pane.rounds.clone();
     assert_eq!(saved[0].verdict, Some(Verdict::Approve));
     let state = fs::read_dir(lab.state().join("plan-review"))
