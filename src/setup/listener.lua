@@ -194,6 +194,42 @@ local function pane_changed(ctx, event)
   retitle(window_id)
 end
 
+-- Tabs the listener has just arranged, by window ID, with the sizes it asked
+-- for. Rex for Mac's Autobalance splits evens out new panes right after they
+-- open. That is not a resize anyone chose, so it is neither remembered nor
+-- left in place: the dividers are put back once, as the app then keeps them.
+-- Later changes are the person's own.
+local arranged = {}
+local settle_seconds = 2
+
+local function watch(window_id, asked)
+  if not rex.after or not memory.drifted then return end
+  local entry = { asked = asked }
+  arranged[window_id] = entry
+  rex.after(settle_seconds, function()
+    if arranged[window_id] == entry then arranged[window_id] = nil end
+  end)
+end
+
+-- True while the window is being watched, so that its changes are not saved.
+local function settle(session_id, window)
+  local entry = arranged[window.window_id]
+  if not entry then return false end
+  local moves = memory.drifted(window, entry.asked)
+  if not moves then
+    arranged[window.window_id] = nil
+    return false
+  end
+  if #moves > 0 and not entry.restored then
+    entry.restored = true
+    for _, move in ipairs(moves) do
+      move.session_id = session_id
+      rex.call("session.resize_pane", move)
+    end
+  end
+  return true
+end
+
 local function observe(session_id, revision)
   local last = sessions[session_id]
   if last and revision and last.revision and revision <= last.revision then return end
@@ -203,12 +239,13 @@ local function observe(session_id, revision)
   sessions[session_id] = { revision = view.revision, windows = windows }
   for _, window in ipairs(view.windows or {}) do
     local after = memory.snapshot(window)
+    local settling = settle(session_id, window)
     if after then
       windows[window.window_id] = after
       local before = last and last.windows[window.window_id]
       -- Rex sends no dedicated resize event. A changed ratio on an unchanged
       -- split tree is a resize; opening, closing, and moving panes only seed a baseline.
-      if before and before.key == after.key and before.code ~= after.code then
+      if not settling and before and before.key == after.key and before.code ~= after.code then
         resized(session_id, window.window_id, before, after)
       end
     end
@@ -292,7 +329,7 @@ local function arrange(tab)
   local cwd = foreground and foreground.cwd
   if not cwd or tab.running then return end
   tab.running = true
-  local ok, done = pcall(function()
+  local ok, done, asked = pcall(function()
     if not tab.apply or tab.cwd ~= cwd then
       tab.apply, tab.cwd = tab.prepare(ctx, cwd), cwd
     end
@@ -312,6 +349,7 @@ local function arrange(tab)
     end)
   end)
   tab.running = nil
+  if ok and done and asked then watch(tab.window_id, asked) end
   if not ok or done then forget(ctx.session_id, ctx.block_id, tab) end
 end
 
@@ -372,6 +410,7 @@ rex.on("window_closed", function(ctx, event)
   for block, tab in pairs(waiting[ctx.session_id] or {}) do
     if tab.window_id == event.window_id then forget(ctx.session_id, block) end
   end
+  arranged[event.window_id] = nil
   if pending[event.window_id] then flush() end
 end)
 

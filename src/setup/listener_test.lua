@@ -10,7 +10,8 @@ local function terminal(method, args)
   process_reads = process_reads + 1
   return processes[args.block_id]
 end
-local remembered, on_profile, executable, attached
+local remembered, on_profile, on_split, executable, attached
+local resizes = {}
 -- A stand-in for `milo tab-title`, which names a project from its directory.
 local titling = { on = false, claims = {}, asks = 0, forgotten = {}, relabels = {},
   names = { ["/my project"] = "project", ["/other"] = "other/feature" } }
@@ -41,7 +42,8 @@ rex = {
   on = function(event, fn) handlers[event] = fn end,
   sleep = function() error("a starting shell held up the listener") end,
   after = function(wait, fn)
-    assert(wait == 0 or wait == 0.2, "new tabs must not start retry timers")
+    -- Two seconds is how long a tab the listener arranged is watched (see below).
+    assert(wait == 0 or wait == 0.2 or wait == 2, "new tabs must not start retry timers")
     local cancelled
     timers[#timers + 1] = function() if not cancelled then fn() end end
     return { cancel = function() cancelled = true end }
@@ -57,7 +59,10 @@ rex = {
       end
       return { windows = windows, revision = revision }
     end,
-    new_split = function(args) table.insert(splits, args); return {} end,
+    new_split = function(args)
+      table.insert(splits, args)
+      return on_split and on_split(args) or {}
+    end,
     set_window_label = function(args)
       assert(args.session_id == "project")
       if args.label == titling.refused then
@@ -80,6 +85,32 @@ rex = {
       return { sessions = {{ session_id = "project" }} }
     end
     if method == "server.status" then return { host_id = "host:local" } end
+    if method == "session.resize_pane" then
+      -- Like Rex, move the split between the two blocks. Milo names the first block on each side.
+      assert(args.session_id == "project")
+      resizes[#resizes + 1] = args
+      local function first(node)
+        while node.split do node = node.split.before end
+        return node.block_id
+      end
+      local function find(node)
+        local split = node.split
+        if not split then return end
+        if split.direction == args.direction and first(split.before) == args.before_block_id
+          and first(split.after) == args.after_block_id then
+          return split
+        end
+        return find(split.before) or find(split.after)
+      end
+      for _, window in ipairs(windows) do
+        local split = find(window.layers[1].layout)
+        if split then
+          split.ratio = args.ratio
+          return { revision = revision }
+        end
+      end
+      error("no split between " .. args.before_block_id .. " and " .. args.after_block_id)
+    end
     return terminal(method:match("%.([^.]*)$"), args)
   end,
   exec = function(argv)
@@ -388,6 +419,73 @@ windows[1] = tab("reopened", "reopened")
 processes.reopened = project
 created("reopened")
 assert(#splits == 1 and math.abs(splits[1].layout.ratio - .6) < .000001 and #saves == 1)
+
+-- Rex for Mac's Autobalance splits evens out a rail just after the listener
+-- makes it. The listener puts the sizes back once, and saves neither change
+-- as the person's resize. After two seconds a resize is the person's again.
+local kept_saves, kept_profile, kept_windows = saves, remembered, windows
+splits, timers, saves, remembered, resizes = {}, {}, {}, nil, {}
+windows = { tab("auto", "auto") }
+processes = { auto = project }
+local function evened(node)
+  local split = node.split
+  if split then
+    split.ratio = .5
+    evened(split.before)
+    evened(split.after)
+  end
+end
+on_split = function(args)
+  -- Rex lays out the rail as asked; the stand-in's layout is { before, after, ratio = share }.
+  local window = windows[1]
+  local layer = window.layers[1]
+  local function grow(node)
+    if node.ratio then
+      return { split = { split_id = "auto-" .. node.ratio, direction = "vertical", ratio = node.ratio,
+        before = grow(node[1]), after = grow(node[2]) } }
+    end
+    local block = { block_id = "auto-" .. node.label, label = node.label, creator_name = "com.superlogical.terminal",
+      flavor = "com.superlogical.terminal.shell", host_id = "host:local" }
+    layer.blocks[#layer.blocks + 1] = block
+    processes[block.block_id] = { child = { path = executable, cwd = "/my project" } }
+    return { block_id = block.block_id }
+  end
+  local rail = grow(args.layout)
+  local shell = { block_id = "auto" }
+  layer.layout = { split = { split_id = "auto-width", direction = "horizontal", ratio = args.ratio,
+    before = args.side == "before" and rail or shell, after = args.side == "before" and shell or rail } }
+  local ids = {}
+  for i = 2, #layer.blocks do ids[#ids + 1] = layer.blocks[i].block_id end
+  return { block_ids = ids }
+end
+created("auto")
+on_split = nil
+assert(#splits == 1 and splits[1].ratio == 0.20)
+local width = windows[1].layers[1].layout.split
+changed()
+assert(#resizes == 0, "a rail that kept its sizes is left alone")
+evened(windows[1].layers[1].layout)
+changed()
+assert(#resizes == 3, "every divider the app moved is put back")
+assert(resizes[1].direction == "horizontal" and resizes[1].ratio == 0.20 and resizes[1].after_block_id == "auto")
+assert(width.ratio == 0.20 and math.abs(width.before.split.ratio - 0.96) < 0.000001)
+changed()
+-- Evened out again: the person's Autobalance wins the second time.
+evened(windows[1].layers[1].layout)
+changed()
+assert(#resizes == 3)
+width.ratio = 0.20
+changed()
+for _, timer in ipairs(timers) do timer() end
+assert(#saves == 0, "neither the app's balancing nor putting it back is a resize to remember")
+timers = {}
+width.ratio = 0.3
+changed()
+for _, timer in ipairs(timers) do timer() end
+assert(#saves == 1 and saves[1][5]:match("^v1 l 0%.300000 "))
+table.remove(windows, 1)
+handlers.window_closed({}, { window_id = "auto" })
+saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 
 -- With auto-arrange off, the listener keeps tracking manually arranged rails.
 -- The optional second argument is the generated actions file after disabling it.
