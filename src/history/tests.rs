@@ -1070,6 +1070,32 @@ fn a_phone_width_focus_peek_wraps_a_subject_its_row_cuts_off() {
 }
 
 #[test]
+fn a_phone_width_peek_wraps_exactly_the_subjects_their_rows_cut_off() {
+    let f = Fixture::new();
+    // Every fixture commit has the same time, so only the top row shows an age.
+    let fits = "Explain how to reset a forgotten password from sign-in";
+    commit(&f, fits);
+    let expanded = "Move the reset link below the sign-in form now";
+    f.write("page.txt", "v1\n");
+    f.commit(expanded);
+    let mut history = open(&f);
+    history.key(Key::Focus(true));
+
+    // An expanded commit's object ID and file count leave its subject 39 of 60 columns.
+    history.key(Key::Enter);
+    let rows = draw(&mut history, 60, 14).text();
+    assert!(row(&rows, "Move the reset").contains('…'), "{rows:?}");
+    assert_eq!(row(&rows, "↳").trim(), format!("↳ {expanded}"), "{rows:?}");
+
+    // A row with no age to show has room for a subject the age would have cut.
+    history.key(Key::Enter);
+    history.key(Key::End);
+    let rows = draw(&mut history, 60, 14).text();
+    assert!(row(&rows, "Explain how").trim_end().ends_with(fits), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.contains('↳')), "{rows:?}");
+}
+
+#[test]
 fn a_narrow_subject_peek_keeps_clicked_files_under_the_pointer() {
     let f = Fixture::new();
     for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
