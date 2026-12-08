@@ -280,6 +280,8 @@ This session is on another Rex host where Milo could not run milo 0.2.1, so Milo
 This session is on another Rex host whose Milo is 0.2.0, so Milo did nothing. Install milo 0.2.1 there, the version this computer has.
 ```
 
+If that host does not answer within a few seconds, the action stops the same way and says `This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.` An answer that is not in Milo’s form, or longer than any of its answers, is not read at all: the action says `Milo on this session's host gave an answer Milo could not read, so Milo did nothing.`
+
 Only the Rex on your own computer needs to be that new: the host’s server may be older. With an older Rex on your computer, such as Rex Server 1.0.1, every **Milo:** action in a session on another host stops the same way and says:
 
 ```

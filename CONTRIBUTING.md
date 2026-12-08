@@ -131,7 +131,7 @@ was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 Register every action with `action` in `actions.lua`, never with `rex.action`
 directly. Rex for Mac and Rex for Windows run an action on the app's computer
 even when its session is on another host, and name that host's server in
-`ctx.server`. `action` gives every action a `ctx.host`: this computer, or for
+`ctx.server`. `action` gives every action a `ctx.milo_host`: this computer, or for
 such a session that host, reached with `rex.exec.session` (feature-detected,
 never by version). Run every command and name every Milo path through it
 (`host_of(ctx)`), never through `milo` or `rex.exec` directly, so that nothing
@@ -140,7 +140,13 @@ of this computer's reaches the other host. That host's Milo answers through
 in one line of hex: a terminal turns tabs into spaces, trims lines and mixes
 in standard error. Without `rex.exec.session`, or without a matching Milo
 there, `action` refuses before the action's own code runs. The Lua fixtures
-count the actions and check each one on both sides.
+count the actions and check each one on both sides. Read what that host
+returns as hostile: pass `max_bytes` to every `rex.exec.session` call and
+refuse a `truncated` reply, and match it only with anchored patterns or plain
+`string.find`. An unanchored pattern such as `([^\n]*)$`, or a trim such as
+`^%s*(.-)%s*$`, takes time that grows with the square of a long line, and the
+local server runs no other action meanwhile. `milo host-call` runs only the
+helper subcommands the actions use.
 
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.

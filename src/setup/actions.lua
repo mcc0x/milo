@@ -36,6 +36,15 @@ function here.exec(argv)
   return rex.exec(argv, { timeout = 2, env = { LC_ALL = "C" } })
 end
 
+-- `text` without the space around it. A plain loop, unlike `^%s*(.-)%s*$`,
+-- whose time grows with the square of a long run of spaces from another host.
+local function trim(text)
+  local first, last = 1, #text
+  while first <= last and text:find("^%s", first) do first = first + 1 end
+  while last > first and text:find("^%s", last) do last = last - 1 end
+  return text:sub(first, last)
+end
+
 local function unhex(code)
   return (code:gsub("%x%x", function(byte) return string.char(tonumber(byte, 16)) end))
 end
@@ -68,7 +77,7 @@ end
 -- The host whose commands an action runs. Every action is given one; code
 -- that runs for no action, such as the listener's, is this computer's.
 local function host_of(ctx)
-  if ctx.host then return ctx.host end
+  if ctx.milo_host then return ctx.milo_host end
   if ctx.server ~= nil then raise("other_server") end
   return here
 end
@@ -229,7 +238,8 @@ local function restored_shell(process)
     and type(front.path) == "string" and front.path:sub(1, 1) == "/"
     and type(front.cwd) == "string" and front.cwd:sub(1, 1) == "/"
     and type(front.argv0) == "string" and login_shell(front)) then return end
-  local invoked = type(front.invoked_path) == "string" and front.invoked_path:match("([^/]+)$")
+  local invoked = type(front.invoked_path) == "string"
+    and (front.invoked_path:match("^.*/([^/]+)$") or front.invoked_path:match("^[^/]+$"))
   if front.argv0 ~= "-" .. front.name and (not invoked or front.argv0 ~= "-" .. invoked) then return end
   local ancestors = process.ancestors or {}
   -- macOS starts the shell under login. On other Unix systems it can
@@ -279,7 +289,7 @@ local function resumed_milo(process, role, block, host_id, owner, launcher, host
   end
   local result = host.exec({ "/bin/ps", "-ww", "-o", "args=", "-p", tostring(front.pid) })
   if not result or not result.ok or type(result.stdout) ~= "string" then return false end
-  local args = result.stdout:match("^%s*(.-)%s*$")
+  local args = trim(result.stdout)
   local command = milo .. " " .. role
   if args == command then return true end
   local shell = args:sub(1, #command + 9) == command .. " --shell " and args:sub(#command + 10)
@@ -331,7 +341,7 @@ local function quiet_rail(rail, shells, host_id, host)
   for _, role in ipairs(rail.order) do
     if rail.blocks[role].host_id ~= host_id then return false end
   end
-  local result = host.exec({ "/bin/ps", "-A", "-o", "pid=,ppid=,tty=" })
+  local result = host.exec({ "/bin/ps", "-A", "-o", "pid=,ppid=,tty=" }, 1024 * 1024)
   if not result or not result.ok or type(result.stdout) ~= "string" then return false end
   local processes = {}
   for line in result.stdout:gmatch("[^\r\n]+") do
@@ -1035,15 +1045,23 @@ end
 -- The most of a pane's output that reaches another host's Milo. Rex gives a
 -- command there its input as an environment variable, which systems limit.
 local host_input = 96 * 1024
+-- The most a helper there may print, and say on standard error, as Milo reads
+-- them: far more than any helper's answer. Rex is asked for no more output
+-- than such an answer takes, written as hex, with room for a login message.
+local host_stdout, host_stderr = 256 * 1024, 4 * 1024
+local host_output = 2 * (host_stdout + host_stderr) + 64 * 1024
+-- Enough for the first answer, the path of that host's Milo.
+local host_ready = 16 * 1024
 
 -- The first line of what another host said, as plain text of a sensible length.
 local function said_there(text)
   local line = type(text) == "string" and text:match("[^\r\n]+")
   if not line then return end
-  line = line:gsub("%c", ""):match("^%s*(.-)%s*$")
-  -- Never end inside a character.
-  if #line > 240 then line = line:sub(1, 240):gsub("[\192-\255][\128-\191]*$", "") .. "…" end
-  return line ~= "" and line or nil
+  -- Cut it first, so that its length costs nothing more, and never end inside a character.
+  local cut = #line > 240
+  if cut then line = line:sub(1, 240):gsub("[\192-\255][\128-\191]*$", "") end
+  line = trim((line:gsub("%c", "")))
+  return line ~= "" and line .. (cut and "…" or "") or nil
 end
 
 -- The host of a session on another Rex host: its own Milo, which every
@@ -1062,19 +1080,25 @@ local function elsewhere()
   local version = mine and mine.ok and type(mine.stdout) == "string" and mine.stdout:match("^milo ([%w%.%-%+]+)\n?$")
   if not version then raise("Milo could not read its own version on this computer, so it did nothing.") end
 
-  -- The last line the command left in its terminal. A login shell starts it,
-  -- so it gets three seconds more than it would here.
-  local function call(path, words, timeout, input)
+  -- The last line the command left in its terminal, or nothing if it ran out
+  -- of time. A login shell starts it, so it gets three seconds more than it
+  -- would here. Output longer than `most` is not read at all.
+  local unreadable = "Milo on this session's host gave an answer Milo could not read, so Milo did nothing."
+  local function call(path, words, timeout, input, most)
     local argv = { path, "host-call", version }
     for _, word in ipairs(words) do argv[#argv + 1] = word end
-    local options = { timeout = timeout + 3 }
+    local options = { timeout = timeout + 3, max_bytes = most }
     if input then options.env = { MILO_HOST_INPUT = input } end
     local reply, err = run_there(argv, options)
     if not reply then
       local why = said_there(err)
       raise("Rex could not run Milo on this session's host" .. (why and ": " .. why:gsub("%.$", "") .. "." or "."))
     end
-    local last = type(reply.output) == "string" and reply.output:match("([^\n]*)$") or ""
+    if reply.timed_out then return nil, reply end
+    local output = reply.output
+    if reply.truncated or type(output) ~= "string" or #output > most then raise(unreadable) end
+    -- Anchored, so that this takes as long as the output, however long its lines.
+    local last = output:match("^.*\n(.*)$") or output
     local other = last:match("^milo%-host version ([%w%.%-%+]+)$")
     if other and #other <= 40 then
       raise("This session is on another Rex host whose Milo is " .. other .. ", so Milo did nothing. Install milo "
@@ -1083,7 +1107,11 @@ local function elsewhere()
     return last, reply
   end
 
-  local path = call("milo", {}, 2):match("^milo%-host ready (%x+)$")
+  local ready = call("milo", {}, 2, nil, host_ready)
+  if not ready then
+    raise("This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.")
+  end
+  local path = ready:match("^milo%-host ready (%x+)$")
   path = path and #path % 2 == 0 and unhex(path)
   if not path or path:find("%c") or not (path:sub(1, 1) == "/" or path:match("^%a:[\\/]")) then
     raise("This session is on another Rex host where Milo could not run milo " .. version .. ", so Milo did nothing. "
@@ -1097,36 +1125,41 @@ local function elsewhere()
       -- Keep the end, from the start of a line.
       stdin = stdin:sub(-host_input):match("^[^\n]*\n(.*)$") or ""
     end
-    local last, reply = call(path, words, timeout, stdin and (stdin:gsub("%z", "")))
-    if reply.timed_out then return { ok = false, timed_out = true, stdout = "", stderr = "" } end
+    local last = call(path, words, timeout, stdin and (stdin:gsub("%z", "")), host_output)
+    if not last then return { ok = false, timed_out = true, stdout = "", stderr = "" } end
     local code, out, said = last:match("^milo%-host done (%-?%d+) (%S+) (%S+)$")
-    local function field(text)
+    local function field(text, most)
       if text == "-" then return "" end
-      if text and #text % 2 == 0 and text:match("^%x+$") then return unhex(text) end
+      if text and #text % 2 == 0 and #text <= 2 * most and text:match("^%x+$") then return unhex(text) end
     end
-    out, said = field(out), field(said)
+    out, said = field(out, host_stdout), field(said, host_stderr)
     if not out or not said then
       return { ok = false, stdout = "", stderr = "Milo on this session's host gave an answer Milo could not read." }
     end
     return { ok = code == "0", stdout = out, stderr = said_there(said) or "" }
   end
-  -- A system command, such as ps, whose output is only ever read as text.
-  function host.exec(argv)
-    local reply = run_there(argv, { timeout = 5, env = { LC_ALL = "C" } })
-    if not reply or not reply.ok or reply.truncated or type(reply.output) ~= "string" then return { ok = false } end
+  -- A system command, such as ps, whose output is only ever read as text,
+  -- and only if it is no longer than `most`.
+  function host.exec(argv, most)
+    most = most or 64 * 1024
+    local reply = run_there(argv, { timeout = 5, env = { LC_ALL = "C" }, max_bytes = most })
+    if not reply or not reply.ok or reply.truncated or type(reply.output) ~= "string" or #reply.output > most then
+      return { ok = false }
+    end
     return { ok = true, stdout = reply.output .. "\n" }
   end
   return host
 end
 
 -- Registers an action. Rex runs it with a context of its own, to which
--- `host` is added: this computer, or the other host that owns the session.
+-- `milo_host` is added: this computer, or the other host that owns the
+-- session. The name is Milo's, so that no field of Rex's is ever replaced.
 local function action(spec)
   local run = spec.run
   spec.run = function(ctx, args)
     local own = {}
     for key, value in pairs(ctx or {}) do own[key] = value end
-    own.host = own.server ~= nil and elsewhere() or here
+    own.milo_host = own.server ~= nil and elsewhere() or here
     return run(own, args)
   end
   rex.action(spec)
@@ -1421,9 +1454,13 @@ local function open_output(ctx, args)
   local outside = (head or ""):match("^found %d+ outside (%d+)$")
   if not outside then raise("no_output") end
   local items, offered = {}, {}
-  for place, said in rows:gmatch("([^\t\n]+)\t([^\n]*)\n") do
-    items[#items + 1] = { id = place, title = place, subtitle = said ~= "" and said or nil, icon = "document" }
-    offered[place] = true
+  -- Whole lines only, each read with an anchored pattern, so that a long line costs only its length.
+  for row in (rows:match("^(.*\n)") or ""):gmatch("[^\n]+") do
+    local place, said = row:match("^([^\t]+)\t(.*)$")
+    if place then
+      items[#items + 1] = { id = place, title = place, subtitle = said ~= "" and said or nil, icon = "document" }
+      offered[place] = true
+    end
   end
   if #items == 0 then raise(tonumber(outside) > 0 and "outside_only" or "no_files") end
   local place = args.choice
@@ -1515,7 +1552,7 @@ local function task_place(found)
   local branch = answered(rex.ui.input{ title = "Branch for the new worktree", placeholder = "feature/…",
     confirm = "Use this branch" })
   if not branch then return end
-  branch = branch:match("^%s*(.-)%s*$")
+  branch = trim(branch)
   if branch == "" then raise("A new worktree needs a branch name.") end
   -- A branch that exists and has no worktree is used as it is.
   if found.free[branch] then return { branch = branch } end
@@ -1526,7 +1563,7 @@ local function task_place(found)
   local base = answered(rex.ui.pick{ title = "Start " .. branch .. " from", items = bases, allow_other = true,
     placeholder = "A branch, tag or commit" })
   if not base then return end
-  if type(base) == "table" then base = base.text:match("^%s*(.-)%s*$") end
+  if type(base) == "table" then base = trim(base.text) end
   if base == "" then raise("A new branch needs a commit to start from.") end
   return { branch = branch, base = base }
 end

@@ -990,10 +990,10 @@ fn run_on_other_host(a: &Host, b: &Host, action: &str, session: &str, block: &st
     }
 }
 
-#[test]
-#[ignore = "needs an installed Rex; run with --ignored"]
-fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing() {
-    let lab = Lab::start();
+/// Readies the lab for Milo's actions across hosts: A's Rex file holds the
+/// shipped actions, and B has a Milo of its own on its search path and a
+/// session in its copy of the project. Gives B's Milo, that session and its shell.
+fn actions_on_other_host(lab: &Lab) -> (PathBuf, String, String) {
     let (a, b) = (&lab.a, &lab.b);
     // B's Milo is a file of B's own, so a pane started from it is told apart from one started from A's.
     let b_milo = b.root.join("bin/milo");
@@ -1007,9 +1007,6 @@ fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing
     );
     fs::write(a.home().join(".config/rex/init.lua"), above + include_str!("../src/setup/actions.lua")).unwrap();
     a.rex(&["config", "reload"]);
-    // On B, the layout saved for every project puts Outline and History on the right.
-    b.milo(&b.home(), &["layout-profile", "save", "global", "", "v1 r 0.380000 0.7 2 ohu 110"]);
-    let saved_b = b.files();
 
     let made = b.rex(&["new", "work", "-c", lab.project_b.to_str().unwrap(), "--json"]);
     let field = |key: &str| {
@@ -1023,6 +1020,29 @@ fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing
         made[at..at + made[at..].find('"').unwrap()].to_owned()
     });
     let view_script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex_lab/view.lua");
+    let started = || b.rex(&["do", view_script, "milo=/nowhere"]).contains("|shell|");
+    assert!(soon(started), "B's shell did not start");
+    (b_milo, session, shell)
+}
+
+/// Whether the Rex that runs A's actions can run a command on a session's host.
+fn runs_on_session_host(lab: &Lab) -> bool {
+    let probe = lab.root.join("probe.lua");
+    fs::write(&probe, "print(type(rex.exec) == 'table' and type(rex.exec.session) or 'nil')\n").unwrap();
+    lab.a.rex(&["do", probe.to_str().unwrap()]).trim() == "function"
+}
+
+#[test]
+#[ignore = "needs an installed Rex; run with --ignored"]
+fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing() {
+    let lab = Lab::start();
+    let (a, b) = (&lab.a, &lab.b);
+    let (b_milo, session, shell) = actions_on_other_host(&lab);
+    // On B, the layout saved for every project puts Outline and History on the right.
+    b.milo(&b.home(), &["layout-profile", "save", "global", "", "v1 r 0.380000 0.7 2 ohu 110"]);
+    let saved_b = b.files();
+
+    let view_script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex_lab/view.lua");
     let milo_arg = format!("milo={}", b_milo.canonicalize().unwrap().display());
     let tab = || {
         let view = b.rex(&["do", view_script, &milo_arg]);
@@ -1032,9 +1052,7 @@ fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing
     let before = tab();
 
     // Rex 1.0.1 cannot run a command on the session's host: every action does nothing there.
-    let probe = lab.root.join("probe.lua");
-    fs::write(&probe, "print(type(rex.exec) == 'table' and type(rex.exec.session) or 'nil')\n").unwrap();
-    if a.rex(&["do", probe.to_str().unwrap()]).trim() != "function" {
+    if !runs_on_session_host(&lab) {
         let said = run_on_other_host(a, b, "milo_layout", &session, &shell).unwrap_err();
         assert!(said.contains("this computer's Rex cannot run Milo there, so Milo did nothing."), "{said}");
         assert!(said.contains("Update Rex on this computer"), "{said}");
@@ -1069,4 +1087,62 @@ fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing
     assert_eq!(tab(), arranged, "B's tab changed");
     // Nor did a session of B's own outlast a command run there: one session and the heading.
     assert!(b.rex(&["ls"]).lines().count() == 2, "{}", b.rex(&["ls"]));
+}
+
+#[test]
+#[ignore = "needs an installed Rex; run with --ignored"]
+fn a_host_that_floods_or_stalls_its_answer_is_refused_quickly() {
+    let lab = Lab::start();
+    let (a, b) = (&lab.a, &lab.b);
+    let (b_milo, session, shell) = actions_on_other_host(&lab);
+    if !runs_on_session_host(&lab) {
+        eprintln!("Rex on host A has no rex.exec.session: nothing is asked of host B");
+        return;
+    }
+    // In front of B's own copy of Milo stands a script that says what each case below needs.
+    let real = b.root.join("bin/milo-real");
+    fs::rename(&b_milo, &real).unwrap();
+    let hex = |path: &Path| path.as_os_str().as_encoded_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+    let (real_hex, stand_in_hex): (String, String) = (hex(&real), hex(&b_milo));
+    let stand_in = |script: &str| {
+        fs::write(&b_milo, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&b_milo, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let long_line = |bytes: u32| format!("head -c {bytes} /dev/zero | tr '\\0' x; echo");
+    // Every action of the local server waits while one runs, so each must end soon.
+    let timed = |action: &str, within: u64| {
+        let began = Instant::now();
+        let said = run_on_other_host(a, b, action, &session, &shell);
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(within), "{action} took {took:?}: {said:?}");
+        eprintln!("{action} ended in {took:.2?}");
+        said
+    };
+
+    // A long line before a well-formed first answer.
+    stand_in(&format!("{}\nprintf 'milo-host ready %s\\n' {real_hex}", long_line(120_000)));
+    let said = timed("milo_close", 5).unwrap_err();
+    assert!(said.contains("gave an answer Milo could not read, so Milo did nothing"), "{said}");
+
+    // A long line before each helper's answer is passed over, as a login message would be.
+    let helpers_after = |bytes: u32| {
+        format!(
+            "if [ $# -le 2 ]; then printf 'milo-host ready %s\\n' {stand_in_hex}; exit; fi\n{}\nexec {} \"$@\"",
+            long_line(bytes),
+            real.display()
+        )
+    };
+    stand_in(&helpers_after(120_000));
+    let named = timed("milo_name_session", 5);
+    assert!(named.as_deref().is_ok_and(|said| said.contains("Named this session app-copy")), "{named:?}");
+    // Output longer than any helper's answer is not read at all.
+    stand_in(&helpers_after(2_000_000));
+    let said = timed("milo_name_session", 5).unwrap_err();
+    assert!(said.contains("gave an answer Milo could not read"), "{said}");
+
+    // A host that does not answer in time is not told to install Milo.
+    stand_in("sleep 30");
+    let said = timed("milo_close", 12).unwrap_err();
+    assert!(said.contains("did not answer in time, so Milo did nothing"), "{said}");
+    assert!(!said.contains("Install"), "{said}");
 }

@@ -11,8 +11,9 @@
 //! `host-call VERSION` answers `milo-host ready PATH`, where PATH is this
 //! Milo's own executable, the one this host's panes are to run.
 //! `host-call VERSION HELPER [ARG]...` runs one of the internal helpers of
-//! the Rex actions, or `task new`, with standard input taken from
-//! `MILO_HOST_INPUT`, and answers `milo-host done CODE STDOUT STDERR`. Either
+//! the Rex actions, only as the actions use it, or `task new`, with standard
+//! input taken from `MILO_HOST_INPUT`, and answers `milo-host done CODE
+//! STDOUT STDERR`. Either
 //! answers `milo-host version VERSION` instead, and changes nothing, when the
 //! action's Milo is another version: the helpers are internal and change
 //! between releases.
@@ -25,8 +26,20 @@ use std::process::{Command, Stdio};
 /// Standard input for the helper, which a command run through Rex cannot be given directly.
 const INPUT: &str = "MILO_HOST_INPUT";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The internal helpers that `actions.lua` runs, each with arguments of its own.
-const HELPERS: [&str; 5] = ["layout-profile", "output-files", "tab-title", "task-options", "worktree-options"];
+/// What `actions.lua` runs there: an internal helper, with the subcommand it
+/// uses if the helper has subcommands, then arguments of its own.
+const ALLOWED: [&[&str]; 10] = [
+    &["layout-profile", "read"],
+    &["layout-profile", "worktree"],
+    &["layout-profile", "save"],
+    &["layout-profile", "reset"],
+    &["output-files", "list"],
+    &["output-files", "open"],
+    &["tab-title", "name"],
+    &["task-options"],
+    &["worktree-options"],
+    &["task", "new"],
+];
 
 pub fn host_call(args: &[OsString]) -> i32 {
     let Some((expected, rest)) = args.split_first() else {
@@ -55,13 +68,9 @@ pub fn host_call(args: &[OsString]) -> i32 {
     }
 }
 
-/// One of the internal helpers, or `task new`: never a pane, a server or anything else.
+/// Only what the actions run: never a pane, a server, another subcommand of a helper or anything else.
 fn allowed(words: &[OsString]) -> bool {
-    match words {
-        [helper, ..] if HELPERS.iter().any(|name| helper == name) => true,
-        [task, new, ..] => task == "task" && new == "new",
-        _ => false,
-    }
+    ALLOWED.iter().any(|start| words.len() >= start.len() && start.iter().zip(words).all(|(name, word)| word == name))
 }
 
 fn run(words: &[OsString]) -> Result<String, &'static str> {
@@ -106,15 +115,37 @@ mod tests {
         let words = |text: &str| text.split(' ').map(OsString::from).collect::<Vec<_>>();
         for good in [
             "layout-profile read /x",
+            "layout-profile worktree /x",
+            "layout-profile save global /x v1",
+            "layout-profile reset worktree /x",
             "output-files list /x",
+            "output-files open /x src/a.rs block:1",
             "tab-title name /x",
             "task-options /x",
             "worktree-options /x",
+            "worktree-options /x 1:2 /y",
             "task new --project /x --agent claude",
         ] {
             assert!(allowed(&words(good)), "{good}");
         }
-        for bad in ["outline", "task", "task list", "setup --repair", "web", "listen", "host-call 1", "ssh-helper x"] {
+        for bad in [
+            "outline",
+            "task",
+            "task list",
+            "setup --repair",
+            "web",
+            "listen",
+            "host-call 1",
+            "ssh-helper x",
+            "layout-profile",
+            "layout-profile resize 0.2 0.3 /x",
+            "output-files",
+            "output-files show /x",
+            "tab-title claim window:1 x",
+            "tab-title owned",
+            "tab-title title /x claude",
+            "layout-profile-x read",
+        ] {
             assert!(!allowed(&words(bad)), "{bad}");
         }
     }

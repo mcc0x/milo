@@ -170,15 +170,28 @@ end
 -- `there` lists every command run there. On this computer the only command
 -- an action may run for it is this computer's Milo, asked for its version.
 local studio_milo = "/studio/bin/milo"
+-- `studio.before_ready` is printed there before the first answer of its Milo,
+-- `studio.before` before each later one, and `studio.slow` makes the first
+-- answer take longer than the action waits.
 local studio = { installed = true, version = "9.9.9", helpers = {} }
 local there = {}
 local function hexed(text)
   if text == "" then return "-" end
   return (text:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
 end
+local answer_there
+-- Rex returns at most `max_bytes` of the output, from its start. Every command run there asks for a limit.
 local function run_there(argv, options)
   options = options or {}
   there[#there + 1] = { argv = argv, options = options }
+  assert(type(options.max_bytes) == "number" and options.max_bytes > 0, "no max_bytes for " .. tostring(argv[1]))
+  local reply = answer_there(argv, options)
+  local before = argv[2] == "host-call" and reply.output ~= "" and (#argv == 3 and studio.before_ready or #argv > 3 and studio.before)
+  if before then reply.output = before .. reply.output end
+  if #reply.output > options.max_bytes then reply.output, reply.truncated = reply.output:sub(1, options.max_bytes), true end
+  return reply
+end
+function answer_there(argv, options)
   -- A terminal shows what was printed without its last newline, and tabs as spaces.
   if argv[1] == "/bin/ps" then return { code = 0, ok = true, output = (ps_reply.stdout:gsub("\n$", "")) } end
   if (argv[1] ~= "milo" and argv[1] ~= studio_milo) or not studio.installed then
@@ -187,6 +200,7 @@ local function run_there(argv, options)
   assert(argv[2] == "host-call")
   if argv[3] ~= studio.version then return { code = 1, ok = false, output = "milo-host version " .. studio.version } end
   if #argv == 3 then
+    if studio.slow then return { code = -1, ok = false, output = "", timed_out = true } end
     return { code = 0, ok = true, output = "Last login: today\nmilo-host ready " .. hexed(studio.path or studio_milo) }
   end
   assert(argv[1] == studio_milo, "a helper ran from the search path, not from the Milo that answered")
@@ -233,6 +247,16 @@ do
     refused_everywhere(no_milo)
   end
   studio.path = nil
+  -- A host that does not answer in time is not told to install Milo.
+  studio.slow = true
+  refused_everywhere("This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.")
+  studio.slow = nil
+  -- A long line before the first answer is not read: a slow pattern on it once kept Rex busy for half a minute.
+  studio.before_ready = string.rep("x", 120000) .. "\n"
+  local began = os.clock()
+  refused_everywhere("Milo on this session's host gave an answer Milo could not read, so Milo did nothing.")
+  assert(os.clock() - began < 2, "reading a long line took " .. (os.clock() - began) .. " seconds")
+  studio.before_ready = nil
   rex.call, rex.ui, rex.session = reached.call, reached.ui, reached.session
   back()
 end
@@ -303,6 +327,33 @@ do
   done, err = pcall(actions.milo_name_session, remote)
   assert(not done and err == "milo: Not in a Git project[31mred", tostring(err))
   helpers["tab-title"] = function() return "", "", "garbled" end
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == "Milo on this session's host gave an answer Milo could not read.", tostring(err))
+  -- What it says is cut to a line of 240 bytes before anything else, never inside a character.
+  helpers["tab-title"] = function() return "", string.rep(" ", 4000) .. "x", 1 end
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == "Could not name this session.", tostring(err))
+  helpers["tab-title"] = function() return "", " " .. string.rep("é", 200), 1 end
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == string.rep("é", 119) .. "…", tostring(err))
+  -- A long line before a helper's answer is passed over, as a login message is, and quickly.
+  helpers["tab-title"] = function() return "studio project\n" end
+  studio.before = string.rep("x", 120000) .. "\n"
+  local began = os.clock()
+  assert(actions.milo_name_session(remote) == "Named this session studio project.")
+  assert(os.clock() - began < 2, "reading a long line took " .. (os.clock() - began) .. " seconds")
+  assert(last("tab-title").options.max_bytes < 1024 * 1024)
+  -- Output longer than any helper's answer is not read at all.
+  studio.before = string.rep("x", 1024 * 1024) .. "\n"
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == "Milo on this session's host gave an answer Milo could not read, so Milo did nothing.",
+    tostring(err))
+  studio.before = nil
+  -- So is a helper's output, or what it says, longer than any helper's.
+  helpers["tab-title"] = function() return string.rep("x", 256 * 1024 + 1) end
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == "Milo on this session's host gave an answer Milo could not read.", tostring(err))
+  helpers["tab-title"] = function() return "", string.rep("x", 4 * 1024 + 1), 1 end
   done, err = pcall(actions.milo_name_session, remote)
   assert(not done and err == "Milo on this session's host gave an answer Milo could not read.", tostring(err))
 
@@ -1358,6 +1409,18 @@ do
     return "view\t/my project\t/my project/src/disk.rs\t3\tdisk.rs\n"
   end
   long = string.rep("old line\n", 40000) .. "src/disk.rs:3: re\0cent\n"
+  -- A long line without a tab among the files listed there is passed over, quickly.
+  local list = studio.helpers["output-files"]
+  studio.helpers["output-files"] = function(argv, options)
+    local out = list(argv, options)
+    if argv[5] == "list" then out = out:gsub("\n", "\n" .. string.rep("y", 200000) .. "\n", 1) end
+    return out
+  end
+  local began = os.clock()
+  local done, err = pcall(actions.milo_open_output, remote, { choice = string.rep("y", 200000) })
+  assert(not done and err == "That file is not in this pane's recent output.", tostring(err))
+  assert(os.clock() - began < 2, "reading a long line took " .. (os.clock() - began) .. " seconds")
+  studio.helpers["output-files"] = list
   actions.milo_open_output(remote, {})
   assert(#given <= 96 * 1024 and #given > 96 * 1024 - 10)
   assert(given:sub(1, 9) == "old line\n" and given:sub(-22) == "src/disk.rs:3: recent\n" and not given:find("%z"))
