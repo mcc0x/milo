@@ -361,18 +361,26 @@ impl AlertServer {
     }
 }
 
-/// Whether a `rex` call without `-S` reaches a server on this computer: `REX_SERVER`
-/// is unset, `localhost` or a Unix socket. Any other address may be another host.
-pub(crate) fn server_is_local() -> bool {
-    endpoint_is_local(std::env::var_os("REX_SERVER").as_deref())
+/// The server a `rex` call without `-S` reaches, when it is on this computer: `localhost`
+/// for an unset, empty or `localhost` `REX_SERVER`, or the Unix socket it names. Any other
+/// address may be another host.
+fn local_endpoint(selected: &OsStr) -> Option<&str> {
+    match selected.to_str() {
+        Some("" | "localhost") => Some("localhost"),
+        Some(endpoint) if socket_path(endpoint).is_some() => Some(endpoint),
+        _ => None,
+    }
 }
 
-fn endpoint_is_local(endpoint: Option<&std::ffi::OsStr>) -> bool {
-    match endpoint.map(std::ffi::OsStr::to_str) {
-        None | Some(Some("" | "localhost")) => true,
-        Some(Some(endpoint)) => socket_path(endpoint).is_some(),
-        Some(None) => false,
+/// How to restart the Rex server a call without `-S` reaches, when it is this person's own
+/// on this computer. A server on another host, or a shared one, is restarted by whoever runs it.
+pub(crate) fn restart_steps() -> Option<&'static str> {
+    let selected = std::env::var_os("REX_SERVER").unwrap_or_default();
+    let endpoint = local_endpoint(&selected)?;
+    if cfg!(target_os = "macos") {
+        return Some("use Restart Server… in Rex's command palette, or Settings > Server > Rex Server");
     }
+    activation::restart_steps(endpoint)
 }
 
 /// Rex escapes its Unix URLs, but also accepts bare filesystem paths, where `%` is literal.
@@ -445,11 +453,7 @@ pub(crate) enum AlertSource {
 impl AlertSource {
     pub(crate) fn select(label: bool) -> Self {
         let selected = std::env::var_os("REX_SERVER").unwrap_or_default();
-        let local = match selected.to_str() {
-            Some("" | "localhost") => Some("localhost"),
-            Some(endpoint) if socket_path(endpoint).is_some() => Some(endpoint),
-            _ => None,
-        };
+        let local = local_endpoint(&selected);
         if label && let Some(server) = local.and_then(AlertServer::local) {
             return Self::Pinned(server);
         }
@@ -1107,13 +1111,14 @@ mod tests {
     #[test]
     fn only_an_unset_localhost_or_socket_server_is_on_this_computer() {
         use std::ffi::OsStr;
-        for local in
-            [None, Some(""), Some("localhost"), Some("unix:///run/user/1000/rex/server.sock"), Some("/tmp/r.sock")]
-        {
-            assert!(super::endpoint_is_local(local.map(OsStr::new)), "{local:?}");
+        for (selected, endpoint) in [("", "localhost"), ("localhost", "localhost")] {
+            assert_eq!(super::local_endpoint(OsStr::new(selected)), Some(endpoint));
+        }
+        for socket in ["unix:///run/user/1000/rex/server.sock", "/tmp/r.sock"] {
+            assert_eq!(super::local_endpoint(OsStr::new(socket)), Some(socket));
         }
         for remote in ["studio", "tcp://10.0.0.2:7777", "unix://relative.sock", "user@studio"] {
-            assert!(!super::endpoint_is_local(Some(OsStr::new(remote))), "{remote}");
+            assert_eq!(super::local_endpoint(OsStr::new(remote)), None, "{remote}");
         }
     }
     use super::{

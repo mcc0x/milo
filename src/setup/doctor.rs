@@ -1275,7 +1275,7 @@ mod windows_tests {
             command,
             program,
             forwarded: false,
-            local_server: true,
+            restart: None,
         };
         let (report, health, _) =
             report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host), None).unwrap();
