@@ -69,6 +69,22 @@ impl Surroundings {
     }
 }
 
+/// How to restart the server at `endpoint`, a server on this computer: the person's own
+/// systemd service, or one started by hand. Nothing for the shared or login server under
+/// `/run/rex`, which the system runs: a user's restart would reach their own server instead.
+pub(super) fn restart_steps(endpoint: &str) -> Option<&'static str> {
+    restart_for(Surroundings::current().manager(Some(endpoint)), endpoint)
+}
+
+fn restart_for(manager: Option<Manager>, endpoint: &str) -> Option<&'static str> {
+    match manager {
+        Some(Manager::User) => Some("run systemctl --user restart rex"),
+        Some(Manager::System) => None,
+        None if socket_path(endpoint).is_some_and(|socket| socket.starts_with("/run/rex")) => None,
+        None => Some("run rex server stop, then rex server start"),
+    }
+}
+
 /// The runtime folder a login gives this user, for a process started without `XDG_RUNTIME_DIR`.
 fn login_runtime() -> Option<PathBuf> {
     #[cfg(unix)]
@@ -136,7 +152,7 @@ pub(super) fn dormant(endpoint: Option<&str>) -> bool {
 mod tests {
     use std::fs;
 
-    use super::{Manager, Surroundings, ask, dormant_states};
+    use super::{Manager, Surroundings, ask, dormant_states, restart_for};
     use crate::fixture::Fixture;
 
     fn surroundings(server: Option<&str>, moved: bool) -> Surroundings {
@@ -159,6 +175,18 @@ mod tests {
             assert!(!dormant_states(unknown.as_bytes()), "{unknown:?}");
         }
         assert!(!dormant_states(b"active\n\xff\n"));
+    }
+
+    #[test]
+    fn a_restart_is_suggested_only_for_this_persons_own_server() {
+        let runtime = "unix:///run/user/1000/rex/server.sock";
+        assert_eq!(restart_for(Some(Manager::User), "localhost"), Some("run systemctl --user restart rex"));
+        assert_eq!(restart_for(Some(Manager::User), runtime), Some("run systemctl --user restart rex"));
+        // The shared and login servers are the system's to restart.
+        assert_eq!(restart_for(Some(Manager::System), "/run/rex/server.sock"), None);
+        assert_eq!(restart_for(None, "unix:///run/rex/login-server.sock"), None);
+        assert_eq!(restart_for(None, "/tmp/mine.sock"), Some("run rex server stop, then rex server start"));
+        assert_eq!(restart_for(None, "localhost"), Some("run rex server stop, then rex server start"));
     }
 
     #[test]
