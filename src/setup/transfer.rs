@@ -416,7 +416,13 @@ pub(crate) struct SectionPlan {
 pub(crate) struct Plan {
     pub sections: Vec<SectionPlan>,
     changes: Vec<Change>,
+    /// The import saves a layout below the shell, and this host's Rex actions
+    /// are out of date: an earlier Milo's actions refuse such a layout.
+    pub repair: bool,
 }
+
+/// Importing does not touch Rex's files, so it says when they need a repair.
+pub(crate) const REPAIR_FOR_BELOW: &str = "This host's Milo actions in Rex are out of date, and an earlier Milo's actions cannot arrange a layout below the shell. Run milo setup --repair after importing.";
 
 impl Plan {
     pub(crate) fn changes(&self) -> usize {
@@ -493,6 +499,9 @@ impl Plan {
             for skipped in &section.skipped {
                 writeln!(out, "  Left out: {skipped}").unwrap();
             }
+        }
+        if self.repair {
+            writeln!(out, "{REPAIR_FOR_BELOW}").unwrap();
         }
         out
     }
@@ -573,7 +582,8 @@ pub(crate) fn plan(place: &Place<'_>, bundle: &str, maps: &[(String, PathBuf)]) 
     }) {
         return Err(format!("The bundle has no project named {name}."));
     }
-    let mut plan = Plan { sections: Vec::new(), changes: Vec::new() };
+    let mut plan = Plan { sections: Vec::new(), changes: Vec::new(), repair: false };
+    let mut below = false;
     let mut roots: Vec<PathBuf> = Vec::new();
     for section in sections {
         let destination = match &section.project {
@@ -603,7 +613,7 @@ pub(crate) fn plan(place: &Place<'_>, bundle: &str, maps: &[(String, PathBuf)]) 
                 continue;
             }
         };
-        let (rows, unchanged) = plan_section(place, &section, root, &mut plan.changes)?;
+        let (rows, unchanged) = plan_section(place, &section, root, &mut plan.changes, &mut below)?;
         plan.sections.push(SectionPlan {
             project: section.project.map(|project| project.name),
             destination,
@@ -612,14 +622,24 @@ pub(crate) fn plan(place: &Place<'_>, bundle: &str, maps: &[(String, PathBuf)]) 
             skipped: section.skipped,
         });
     }
+    plan.repair = below && actions_out_of_date(place.config);
     Ok(plan)
 }
 
+/// Whether `rex.lua` is a template an earlier Milo shipped. A custom or
+/// missing file, or one that cannot be read, is not judged.
+fn actions_out_of_date(config: &Path) -> bool {
+    let text = fs::read(config.join("rex.lua")).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+    text.is_some_and(|text| super::layout::actions_template_current(&text) == Some(false))
+}
+
+/// `below` is set when the section saves a layout below the shell.
 fn plan_section(
     place: &Place<'_>,
     section: &Section,
     root: Option<&Path>,
     changes: &mut Vec<Change>,
+    below: &mut bool,
 ) -> Result<(Vec<Row>, usize), String> {
     const UNREADABLE: &str = "Could not read the preferences saved on this host. Run milo doctor, then import again.";
     let mut rows = Vec::new();
@@ -662,6 +682,7 @@ fn plan_section(
                 let from = current.as_ref().map_or_else(|| "not saved".to_owned(), describe);
                 rows.push(Row { label: label(LAYOUT_KEY), from, to: describe(&layout) });
                 changes.push(change);
+                *below |= layout.geometry.side.below();
             }
             None => unchanged += 1,
         }

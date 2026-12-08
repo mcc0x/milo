@@ -586,6 +586,13 @@ pub(super) fn actions_template_current(text: &str) -> Option<bool> {
     shipped_action_template(text, &layout, fields.executable?).map(|template| template == ActionTemplate::Current)
 }
 
+/// A copy of `rex.lua` in a template an earlier Milo shipped, for tests of
+/// what Milo does about one.
+#[cfg(test)]
+pub(super) fn outdated_rex_lua(layout: &Layout, executable: &Path, env: ListenerEnv<'_>) -> String {
+    rex_lua(layout, executable, env).replace(LISTENER_GUARD, CHOSEN_LISTENER_GUARD)
+}
+
 pub(super) fn launcher_matches(text: &str, executable: &Path) -> Option<bool> {
     declarations(text)?.executable.map(|value| value == lua_path(executable))
 }

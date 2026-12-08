@@ -668,9 +668,14 @@ impl Editor {
                 if reviewed.as_deref() != Some(basis_now.as_str()) {
                     return Stale(transfer::STALE.into());
                 }
+                let repair = plan.repair;
                 transfer::apply(&place, plan).map(|count| {
                     let settings = if count == 1 { "1 setting".to_owned() } else { format!("{count} settings") };
-                    format!("Imported {settings}. Undo is in Hosts if you change your mind.")
+                    let mut text = format!("Imported {settings}. Undo is in Hosts if you change your mind.");
+                    if repair {
+                        text = format!("{text} {}", transfer::REPAIR_FOR_BELOW);
+                    }
+                    text
                 })
             }
             "undo" => {

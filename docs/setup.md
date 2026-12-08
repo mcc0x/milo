@@ -342,7 +342,7 @@ The same steps are under **Hosts** in the browser editor: tick the groups, **Cre
 
 **Undo.** `milo settings undo`, or **Undo import** under **Hosts**, restores exactly the files the last import replaced. If a setting it changed has been changed again since, nothing is undone and Milo says so. Only the last import is kept.
 
-**Limits.** One worktree’s settings travel per export, the one you run it in. Importing a layout saves the layout; it does not install the Rex integration on a host that has none, so run `milo setup` there once. Panes that are open read the new settings when you reopen them. A bundle written by a newer Milo is refused with a request to update.
+**Limits.** One worktree’s settings travel per export, the one you run it in. Importing a layout saves the layout; it does not install the Rex integration on a host that has none, so run `milo setup` there once, and it does not update an installed one. When it saves a layout below the shell on a host whose Rex actions are out of date, it says to run `milo setup --repair`, because an earlier Milo's actions cannot arrange that layout. Panes that are open read the new settings when you reopen them. A bundle written by a newer Milo is refused with a request to update.
 
 ### Follow a shell to another computer over SSH
 
