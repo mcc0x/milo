@@ -23,6 +23,8 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   permission to save it. Distinguish the global default from the override for
   this Git worktree. `milo_remember_layout` captures an explicitly chosen rail;
   `milo_peek_outline` opens a temporary floating outline instead of docking it.
+  `milo_choose_panes` closes the tab's Milo panes left out of its answer; pass
+  `panes` only as the user named them.
 - With **Title Rex tabs** on, Milo names tabs nobody has named for their Git
   project, worktree and agent. A tab you or the user rename keeps that name and
   Milo stops titling it. Milo never renames a session on its own.

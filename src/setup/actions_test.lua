@@ -22,6 +22,17 @@ end
 local function tree(direction, ratio, before, after)
   return { split = { split_id = "split:root", direction = direction, ratio = ratio, before = before, after = after } }
 end
+local function remove(node, id)
+  if not node.split then
+    if node.block_id ~= id then return node end
+    return
+  end
+  local split = node.split
+  local before, after = remove(split.before, id), remove(split.after, id)
+  if not before then return after end
+  if not after then return before end
+  return tree(split.direction, split.ratio, before, after)
+end
 local rail = tree("vertical", 0.27, leaf(usage), tree("vertical", 0.4, leaf(history), leaf(outline)))
 local work = tree("vertical", 0.6, leaf(shell), leaf(editor))
 local tiled = { kind = "tiled", layout = tree("horizontal", 0.68, work, rail), blocks = { shell, editor, usage, history, outline } }
@@ -171,7 +182,7 @@ local function refused_everywhere(message)
     end
     count = count + 1
   end
-  assert(count == 15, count .. " actions")
+  assert(count == 16, count .. " actions")
 end
 
 -- Rex 1.0.1 has rex.exec and rex.exec.start, but no rex.exec.session.
@@ -247,7 +258,7 @@ do
     .. "Install milo 9.9.9 on that host, on the search path of its login shell."
   studio.installed = false
   refused_everywhere(no_milo)
-  assert(#there == 30)
+  assert(#there == 32)
   for _, ran in ipairs(there) do
     assert(#ran.argv == 3 and ran.argv[1] == "milo" and ran.argv[2] == "host-call" and ran.argv[3] == "9.9.9")
     assert(ran.options.env == nil and ran.options.block == nil and ran.options.cwd == nil)
@@ -317,6 +328,14 @@ do
   local made = each_command(splits[#splits].layout, {})
   assert(#made == 3)
   for _, command in ipairs(made) do assert(command[1] == studio_milo and command[2]) end
+  -- Choose Panes ticks the panes that host's saved layout has, read with that host's Milo.
+  local reads = #there
+  pick_answer = function() return nil, "cancelled" end
+  actions.milo_choose_panes(remote)
+  pick_answer = nil
+  read = last("layout-profile")
+  assert(#there > reads and read.argv[1] == studio_milo and read.argv[5] == "read" and read.argv[6] == "/my project")
+  assert(#splits == before.splits + 1)
   tiled.layout, tiled.blocks = saved_layout, saved_blocks
 
   -- A sidebar whose panes run this computer's Milo is not that host's: nothing is closed or added.
@@ -667,6 +686,130 @@ actions.milo_usage(ctx)
 made = splits[#splits]
 assert(made.direction == "horizontal" and made.layout.label == usage.label)
 near(made.ratio, 0.2)
+
+-- Choose Panes asks once, with every pane ticked as the tab shows it, or as
+-- the saved layout has it when the tab has no rail.
+local asked_panes
+local function answer_panes(answer)
+  pick_answer = function(prompt)
+    asked_panes = prompt
+    assert(prompt.multiple == true and prompt.confirm == "Show" and prompt.title == "Milo panes in this tab")
+    assert(#prompt.items == 3 and prompt.items[1].id == "outline" and prompt.items[2].id == "history"
+      and prompt.items[3].id == "usage")
+    if type(answer) == "function" then return answer(prompt) end
+    return answer
+  end
+end
+local function ticked()
+  local on = {}
+  for _, item in ipairs(asked_panes.items) do
+    if item.selected then on[#on + 1] = item.id end
+  end
+  return table.concat(on, ",")
+end
+local close_before, split_before = #closed, #splits
+-- Closing a pane takes it out of the tab, as Rex does.
+on_close = function(id)
+  tiled.layout = remove(tiled.layout, id)
+  for i, block in ipairs(tiled.blocks) do
+    if block.block_id == id then table.remove(tiled.blocks, i); break end
+  end
+end
+profile_reply.stdout = "v1 l 0.20 0.70 2 ohu 101"
+answer_panes(function() return nil, "cancelled" end)
+actions.milo_choose_panes(ctx)
+assert(ticked() == "outline,usage" and #closed == close_before and #splits == split_before)
+answer_panes{ "history", "usage" }
+actions.milo_choose_panes(ctx)
+made = splits[#splits]
+assert(#splits == split_before + 1 and #closed == close_before and made.direction == "horizontal")
+assert(made.layout.before.label == history.label and made.layout.after.label == usage.label)
+profile_reply.stdout = ""
+-- Nothing ticked on a tab without a rail changes nothing.
+answer_panes{}
+actions.milo_choose_panes(ctx)
+assert(#splits == split_before + 1 and #closed == close_before)
+
+-- In a rail, unticked panes close and ticked ones that are missing are added
+-- in the saved order. Panes that stay are left where they are.
+local full_rail = tree("horizontal", 0.8, leaf(shell),
+  tree("vertical", 0.6, leaf(outline), tree("vertical", 0.8, leaf(history), leaf(usage))))
+tiled.layout, tiled.blocks = full_rail, { shell, outline, history, usage }
+answer_panes{ "outline" }
+-- The person asked for those panes to close, so Undo Close can bring them back.
+help_reply = preview_help
+actions.milo_choose_panes(ctx)
+-- A fresh load forgets the server's answer, so later closes ask for it again.
+help_reply, rex.args = nil, nil
+assert(loadstring(prefix .. code))()
+assert(ticked() == "outline,history,usage")
+assert(#closed == close_before + 2 and closed[close_before + 1] == history.block_id
+  and closed[close_before + 2] == usage.block_id and #splits == split_before + 1)
+assert(held[close_before + 1] == 60 and held[close_before + 2] == 60)
+close_before = #closed
+tiled.layout = tree("horizontal", 0.8, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
+tiled.blocks = { shell, outline, usage }
+answer_panes{ "outline", "history", "usage" }
+actions.milo_choose_panes(ctx)
+made = splits[#splits]
+assert(ticked() == "outline,usage" and #closed == close_before and #splits == split_before + 2)
+assert(made.direction == "vertical" and made.anchor_id == outline.block_id and made.layout.label == history.label)
+-- Every pane unticked closes the rail.
+answer_panes{}
+actions.milo_choose_panes(ctx)
+assert(#closed == close_before + 2 and closed[close_before + 1] == outline.block_id and #splits == split_before + 2)
+close_before = #closed
+
+-- A single id instead of a list leaves unknown which panes to keep, so
+-- nothing closes and nothing is added.
+answer_panes("history")
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why == "That pane was not offered." and #closed == close_before and #splits == split_before + 2)
+split_before = #splits
+
+-- A pane that stops running Milo while the question is open, for example
+-- after the person quits it and types into the shell, is not closed.
+tiled.layout = tree("horizontal", 0.8, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
+tiled.blocks = { shell, outline, usage }
+local kept_usage = processes[usage.block_id]
+answer_panes(function()
+  processes[usage.block_id] = nil
+  return { "outline" }
+end)
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why:find("could not verify what is running", 1, true), tostring(why))
+assert(#closed == close_before and #splits == split_before)
+processes[usage.block_id] = kept_usage
+
+-- An answer it did not offer, or a rail that changed while the question was
+-- open, closes and adds nothing.
+answer_panes{ "outline", "shell" }
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why == "That pane was not offered.")
+answer_panes(function()
+  tiled.layout = tree("horizontal", 0.7, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
+  return { "outline" }
+end)
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why == "The Milo rail changed; try again." and #closed == close_before and #splits == split_before)
+unanswered(function(reason, detail)
+  pick_answer = no_pick(reason, detail)
+  local done, result = pcall(actions.milo_choose_panes, ctx)
+  assert(#closed == close_before and #splits == split_before)
+  return done, result
+end, "Choose panes in a connected Rex app, or pass panes.")
+
+-- `panes` answers without a question, so a key or `rex do` can choose them;
+-- a Rex without prompts is told to add panes one at a time instead.
+local picker = rex.ui.pick
+rex.ui.pick = nil
+ok, why = pcall(actions.milo_choose_panes, ctx, {})
+assert(not ok and why:find("Add the Outline, Add the History or Add the Usage instead", 1, true))
+actions.milo_choose_panes(ctx, { panes = "usage" })
+assert(#closed == close_before + 1 and closed[#closed] == outline.block_id and #splits == split_before)
+ok, why = pcall(actions.milo_choose_panes, ctx, { panes = "outline,files" })
+assert(not ok and why == "Choose panes from outline, history and usage." and #closed == close_before + 1)
+rex.ui.pick, pick_answer, on_close = picker, nil, nil
 
 -- A rail below the shell, as on a phone, spans the tab's width. Its size is a
 -- share of the tab's height, and Usage's rows are counted in the rail's rows.
@@ -1055,6 +1198,7 @@ unanswered(function(reason, detail)
 end, "Run Milo: Arrange This Tab in a connected Rex app to confirm the rebuild.")
 local asked = picked
 aborted("Run Milo: Arrange This Tab to rebuild", "milo_outline")
+aborted("Run Milo: Arrange This Tab to rebuild", "milo_choose_panes")
 assert(picked == asked)
 
 -- In a session on another host, the restored shells are checked with that host's ps.
@@ -1081,6 +1225,7 @@ local function unsupported(process)
   processes[outline.block_id] = process
   assert(observe() == "unverified")
   aborted("could not verify what is running")
+  aborted("could not verify what is running", "milo_choose_panes")
   assert(picked == asked)
 end
 unsupported(nil)
@@ -1251,17 +1396,6 @@ pick_answer = function() ps_reply.stdout = quiet_ps .. "22 21 ttys001\n"; return
 aborted("could not verify that the restored shells are idle")
 ps_reply.stdout = quiet_ps
 
-local function remove(node, id)
-  if not node.split then
-    if node.block_id ~= id then return node end
-    return
-  end
-  local split = node.split
-  local before, after = remove(split.before, id), remove(split.after, id)
-  if not before then return after end
-  if not after then return before end
-  return tree(split.direction, split.ratio, before, after)
-end
 local app_answers
 on_close = function(id)
   tiled.layout = remove(tiled.layout, id)
