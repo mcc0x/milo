@@ -182,15 +182,19 @@ impl Input {
         self.paste.done.pop_front().flatten()
     }
 
-    /// Reads and drops input until the terminal's last answer or `until`. An
+    /// Reads and drops input until `until`, or sooner once the terminal has
+    /// given what is still due: the last answer to the questions asked on the
+    /// way in, if `answer`, and `backgrounds` more background colours. An
     /// answer left unread would be the shell's to read once the keyboard is its again.
-    pub fn drain_answers(&mut self, keyboard: &mut Keyboard, until: Instant) {
+    pub fn drain_answers(&mut self, keyboard: &mut Keyboard, until: Instant, answer: bool, mut backgrounds: usize) {
         let mut keys = Vec::new();
-        while !self.answered && wait_for_sequence(keyboard, until) {
+        while (answer && !self.answered || backgrounds > 0) && wait_for_sequence(keyboard, until) {
             self.receive(keyboard, &mut keys);
             if keys.contains(&Key::Eof) {
                 return;
             }
+            let answered = keys.iter().filter(|key| matches!(key, Key::Background(_))).count();
+            backgrounds = backgrounds.saturating_sub(answered);
             keys.clear();
         }
     }
