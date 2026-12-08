@@ -22,6 +22,33 @@ local function profile_exec(argv, timeout, stdin)
   if config_home then options.env = { XDG_CONFIG_HOME = config_home } end
   return rex.exec(argv, options)
 end
+
+-- Where an action's commands run, and the Milo its panes start. `here` is
+-- this computer, with the Milo this file was installed for. An action in a
+-- session on another host is given that host's own instead: see `elsewhere`.
+local here = { milo = milo }
+function here.run(words, timeout, stdin)
+  local argv = { milo }
+  for i, word in ipairs(words) do argv[i + 1] = word end
+  return profile_exec(argv, timeout, stdin)
+end
+function here.exec(argv)
+  return rex.exec(argv, { timeout = 2, env = { LC_ALL = "C" } })
+end
+
+-- `text` without the space around it. A plain loop, unlike `^%s*(.-)%s*$`,
+-- whose time grows with the square of a long run of spaces from another host.
+local function trim(text)
+  local first, last = 1, #text
+  while first <= last and text:find("^%s", first) do first = first + 1 end
+  while last > first and text:find("^%s", last) do last = last - 1 end
+  return text:sub(first, last)
+end
+
+local function unhex(code)
+  return (code:gsub("%x%x", function(byte) return string.char(tonumber(byte, 16)) end))
+end
+
 local errors = {
   mixed = "Milo panes must share one side rail, separate from other panes.",
   no_rail = "Add Milo panes in a side rail before remembering this layout.",
@@ -39,11 +66,20 @@ local errors = {
   not_offered = "That file is not in this pane's recent output.",
   no_picker = "Choose a file in a connected Rex app, or pass choice.",
   no_reader = "Rex could not open the reader.",
-  other_server = "This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.",
+  other_server = "This session is on another Rex host, and this computer's Rex cannot run Milo there, so Milo did nothing. "
+    .. "Update Rex on this computer to use Milo's actions in sessions on other hosts.",
 }
 
 local function raise(why)
   error(errors[why] or why, 0)
+end
+
+-- The host whose commands an action runs. Every action is given one; code
+-- that runs for no action, such as the listener's, is this computer's.
+local function host_of(ctx)
+  if ctx.milo_host then return ctx.milo_host end
+  if ctx.server ~= nil then raise("other_server") end
+  return here
 end
 
 -- Ends a question that got no answer, given what Rex returned beside the
@@ -202,7 +238,8 @@ local function restored_shell(process)
     and type(front.path) == "string" and front.path:sub(1, 1) == "/"
     and type(front.cwd) == "string" and front.cwd:sub(1, 1) == "/"
     and type(front.argv0) == "string" and login_shell(front)) then return end
-  local invoked = type(front.invoked_path) == "string" and front.invoked_path:match("([^/]+)$")
+  local invoked = type(front.invoked_path) == "string"
+    and (front.invoked_path:match("^.*/([^/]+)$") or front.invoked_path:match("^[^/]+$"))
   if front.argv0 ~= "-" .. front.name and (not invoked or front.argv0 ~= "-" .. invoked) then return end
   local ancestors = process.ancestors or {}
   -- macOS starts the shell under login. On other Unix systems it can
@@ -220,11 +257,11 @@ end
 -- argv0 stay the launcher. The file counts as Milo only while it is what the
 -- saved launcher points to right now, so a process still running from a replaced
 -- or removed version, or from any other path, never matches.
-local function launcher_file()
-  local linked = rex.exec({ "/usr/bin/readlink", "-f", "--", milo }, { timeout = 2, env = { LC_ALL = "C" } })
+local function launcher_file(host)
+  local linked = host.exec({ "/usr/bin/readlink", "-f", "--", host.milo })
   local target = linked and linked.ok and type(linked.stdout) == "string" and linked.stdout:match("^(/[^\n]+)\n?$")
   if not target then return nil end
-  local file = rex.exec({ "/bin/test", "-f", target, "-a", "-x", target }, { timeout = 2, env = { LC_ALL = "C" } })
+  local file = host.exec({ "/bin/test", "-f", target, "-a", "-x", target })
   return file and file.ok and target or nil
 end
 
@@ -234,14 +271,15 @@ end
 -- server runs as, and the process's command line is exactly this pane's role,
 -- optionally followed by --shell and a block ID. A person who runs Milo by hand
 -- in such a shell looks the same, which is safe: nothing is ever closed for it.
-local function resumed_milo(process, role, block, host, owner, launcher)
+local function resumed_milo(process, role, block, host_id, owner, launcher, host)
+  local milo = host.milo
   local child, front, chain = process.child, process.foreground, process.ancestors
   if not (type(child) == "table" and type(front) == "table" and type(chain) == "table"
     and #chain >= 1 and #chain <= 4 and type(front.pid) == "number" and front.pid > 0
     and type(front.user_id) == "number" and front.invoked_path == milo
     and front.argv0 == milo and type(child.pid) == "number" and front.pid ~= child.pid
     and type(chain[#chain]) == "table" and chain[#chain].pid == child.pid
-    and type(host) == "string" and host ~= "" and block.host_id == host
+    and type(host_id) == "string" and host_id ~= "" and block.host_id == host_id
     and type(owner) == "number" and front.user_id == owner
     and type(front.path) == "string" and (front.path == milo or front.path == launcher())) then return false end
   for i, entry in ipairs(chain) do
@@ -249,9 +287,9 @@ local function resumed_milo(process, role, block, host, owner, launcher)
     local login = i == #chain and entry.path == "/usr/bin/login" and entry.user_id == 0
     if not (login or (shell_names[entry.name] and entry.user_id == front.user_id)) then return false end
   end
-  local result = rex.exec({ "/bin/ps", "-ww", "-o", "args=", "-p", tostring(front.pid) }, { timeout = 2, env = { LC_ALL = "C" } })
+  local result = host.exec({ "/bin/ps", "-ww", "-o", "args=", "-p", tostring(front.pid) })
   if not result or not result.ok or type(result.stdout) ~= "string" then return false end
-  local args = result.stdout:match("^%s*(.-)%s*$")
+  local args = trim(result.stdout)
   local command = milo .. " " .. role
   if args == command then return true end
   local shell = args:sub(1, #command + 9) == command .. " --shell " and args:sub(#command + 10)
@@ -259,10 +297,12 @@ local function resumed_milo(process, role, block, host, owner, launcher)
 end
 
 local function rail_processes(ctx, rail, server)
+  local host = host_of(ctx)
+  local milo = host.milo
   local shells, running, owner = {}, {}
   local resolved, file
   local function launcher()
-    if not resolved then file, resolved = launcher_file(), true end
+    if not resolved then file, resolved = launcher_file(host), true end
     return file
   end
   for _, role in ipairs(rail.order) do
@@ -278,11 +318,10 @@ local function rail_processes(ctx, rail, server)
       and (process.foreground.path == milo or process.foreground.invoked_path == milo) then
       if owner == nil then
         server = server or rex.call("server.status") or {}
-        local ps = type(server.pid) == "number" and rex.exec({ "/bin/ps", "-o", "uid=", "-p", tostring(server.pid) },
-          { timeout = 2, env = { LC_ALL = "C" } })
+        local ps = type(server.pid) == "number" and host.exec({ "/bin/ps", "-o", "uid=", "-p", tostring(server.pid) })
         owner = ps and ps.ok and type(ps.stdout) == "string" and tonumber(ps.stdout:match("^%s*(%d+)%s*$")) or false
       end
-      if not resumed_milo(process, role, block, server.host_id, owner, launcher) then return "unverified" end
+      if not resumed_milo(process, role, block, server.host_id, owner, launcher, host) then return "unverified" end
       running[#running + 1] = process.foreground
     else
       shells[role] = restored_shell(process)
@@ -297,12 +336,12 @@ end
 -- Rex's foreground reply doesn't reveal background jobs. Check that the
 -- shell has no children and nothing else still holds its controlling tty.
 -- Never use local process IDs for blocks from another host or account.
-local function quiet_rail(rail, shells, host)
-  if type(host) ~= "string" or host == "" then return false end
+local function quiet_rail(rail, shells, host_id, host)
+  if type(host_id) ~= "string" or host_id == "" then return false end
   for _, role in ipairs(rail.order) do
-    if rail.blocks[role].host_id ~= host then return false end
+    if rail.blocks[role].host_id ~= host_id then return false end
   end
-  local result = rex.exec({ "/bin/ps", "-A", "-o", "pid=,ppid=,tty=" }, { timeout = 2, env = { LC_ALL = "C" } })
+  local result = host.exec({ "/bin/ps", "-A", "-o", "pid=,ppid=,tty=" }, 1024 * 1024)
   if not result or not result.ok or type(result.stdout) ~= "string" then return false end
   local processes = {}
   for line in result.stdout:gmatch("[^\r\n]+") do
@@ -361,8 +400,8 @@ local function profile(code)
   return { side = side, width = width, outline = outline, rows = rows, order = order, wanted = wanted, shares = shares }
 end
 
-local function effective(cwd)
-  local result = profile_exec({ milo, "layout-profile", "read", cwd or "" }, 2)
+local function effective(host, cwd)
+  local result = host.run({ "layout-profile", "read", cwd or "" }, 2)
   if not result or not result.ok then raise("Could not read the saved Milo layout.") end
   if result.stdout:match("%S") then
     local saved = profile(result.stdout)
@@ -372,7 +411,8 @@ local function effective(cwd)
   return { side = "l", width = column_width, outline = outline_share, rows = usage_rows, order = roles, wanted = chosen }
 end
 
-local function pane(role, cwd, shell, origin, trial)
+local function pane(host, role, cwd, shell, origin, trial)
+  local milo = host.milo
   local command = { milo, role }
   if origin then
     command = { milo, role, "--peek-origin", origin }
@@ -406,14 +446,14 @@ local function weights(selected, rows)
   return shares
 end
 
-local function column(selected, cwd, shell, rows, trial)
+local function column(host, selected, cwd, shell, rows, trial)
   local ordered, shares, remaining = {}, weights(selected, rows), 0
   for _, role in ipairs(selected.order) do
     if shares[role] then ordered[#ordered + 1], remaining = role, remaining + shares[role] end
   end
   local function build(i, total)
     local role = ordered[i]
-    local block = pane(role, cwd, shell, nil, trial)
+    local block = pane(host, role, cwd, shell, nil, trial)
     if i == 1 then return block end
     local rest = total - shares[role]
     return rex.layout.vertical(rest / total, build(i - 1, rest), block)
@@ -498,7 +538,7 @@ local function close_block(ctx, block, hold)
 end
 
 local function make_rail(ctx, selected, cwd, shell, root, rows, trial)
-  local rail, ordered = column(selected, cwd, shell, rows, trial)
+  local rail, ordered = column(host_of(ctx), selected, cwd, shell, rows, trial)
   if not rail then return {}, {} end
   local made, err = split(ctx, root, "horizontal", selected.side == "l", selected.width, rail)
   return made, ordered, err
@@ -531,7 +571,7 @@ local function fill_rail(ctx, selected, live, cwd, shell, rows)
         -- A very short neighbour keeps at least half of its existing space.
         share = math.min(desired[role] / height, 0.5)
       end
-      local made, err = split(ctx, live.present[neighbour], "vertical", before, share, pane(role, cwd, shell))
+      local made, err = split(ctx, live.present[neighbour], "vertical", before, share, pane(host_of(ctx), role, cwd, shell))
       if not made or not made.block_ids or not made.block_ids[1] then raise(err or "Rex could not add the pane.") end
       live.present[role], live.shares[role] = made.block_ids[1], height * share
       live.shares[neighbour] = height * (1 - share)
@@ -552,9 +592,9 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   require_panes(selected)
   if not live.work or not rect_for(layer.layout, source) then raise("Focus a shell outside the sidebar, then try again.") end
   local server = rex.call("server.status")
-  local host = server and server.host_id
+  local host_id = server and server.host_id
   local function require_quiet(rail, processes)
-    if not quiet_rail(rail, processes, host) then
+    if not quiet_rail(rail, processes, host_id, host_of(ctx)) then
       raise("Milo could not verify that the restored shells are idle. Finish any jobs in them, then try again. If needed, close only the shells you no longer need before arranging.")
     end
   end
@@ -570,7 +610,7 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   end
   if answer ~= "rebuild" then return end
 
-  selected = effective(cwd)
+  selected = effective(host_of(ctx), cwd)
   require_panes(selected)
   local changed = "The tab or a restored shell changed. Check the sidebar, then run Milo: Arrange This Tab again."
   local window = tab(ctx)
@@ -629,7 +669,7 @@ local function arrange(ctx, only)
   local source, cwd, shell = anchor(ctx, window, true)
   if not source then raise("no_shell") end
   local window_id = window.window_id
-  local selected = effective(cwd)
+  local selected = effective(host_of(ctx), cwd)
   -- Profile reads can yield. Don't edit using an old view or a different shell's profile.
   window = tab(ctx)
   if not window or window.window_id ~= window_id then raise("no_tab") end
@@ -938,12 +978,12 @@ if ... == "listener" then
     end
 
     memory.prepare_arrangement = function(ctx, cwd)
-      local selected = effective(cwd)
+      local selected = effective(here, cwd)
       local needs_rows = uses_rows(selected)
       return function(still_current)
         if not selected then
           if not owned_rows(ctx) then return false end
-          selected = effective(cwd)
+          selected = effective(here, cwd)
           needs_rows = uses_rows(selected)
         end
         local rows, owner
@@ -964,14 +1004,14 @@ if ... == "listener" then
   return memory
 end
 
-local function scope_for(args, cwd, resetting)
+local function scope_for(host, args, cwd, resetting)
   if args.scope then
     if args.scope == "global" or args.scope == "worktree" then return args.scope end
     raise("Choose global or worktree scope.")
   end
   local items = {}
   if cwd then
-    local git = profile_exec({ milo, "layout-profile", "worktree", cwd }, 2)
+    local git = host.run({ "layout-profile", "worktree", cwd }, 2)
     if git and git.ok then
       items[#items + 1] = { id = "worktree", title = resetting and "Use global default here" or "For this Git worktree",
         subtitle = "Other worktrees are unchanged", icon = "folder" }
@@ -996,7 +1036,7 @@ local function remember(ctx, args, resetting)
     if not rail then raise(why or "no_rail") end
     initial = rail_code(rail)
   end
-  local scope = scope_for(args, cwd, resetting)
+  local scope = scope_for(host_of(ctx), args, cwd, resetting)
   if not scope then return end
   window = tab(ctx)
   if not window or window.window_id ~= window_id then raise("no_tab") end
@@ -1004,14 +1044,14 @@ local function remember(ctx, args, resetting)
     local current, path = anchor(ctx, window)
     if not cwd or current ~= shell or path ~= cwd then raise("Focus the same shell in a Git worktree and try again.") end
   end
-  local argv = { milo, "layout-profile", resetting and "reset" or "save", scope, cwd or "" }
+  local argv = { "layout-profile", resetting and "reset" or "save", scope, cwd or "" }
   if initial then
     local rail, why = inspect_rail(tiled(window))
     if not rail then raise(why or "no_rail") end
     if rail_code(rail) ~= initial then raise("The Milo rail changed; try again.") end
     argv[#argv + 1] = initial
   end
-  local result = profile_exec(argv, 3)
+  local result = host_of(ctx).run(argv, 3)
   if not result or not result.ok then
     local detail = result and result.stderr and result.stderr:match("[^\r\n]+")
     raise(detail or "Could not save the Milo layout.")
@@ -1058,7 +1098,7 @@ local function peek(ctx, closing)
     if not cwd then raise("no_shell") end
     local made, err = rex.session.new_layer{
       session_id = ctx.session_id, window_id = window.window_id, focus = true,
-      bounds = {0.12, 0.10, 0.55, 0.80}, layout = pane("outline", cwd, shell, ctx.block_id),
+      bounds = {0.12, 0.10, 0.55, 0.80}, layout = pane(host_of(ctx), "outline", cwd, shell, ctx.block_id),
     }
     if not made or not made.block_ids or not made.block_ids[1] then raise(err or "Rex could not open Peek Outline.") end
     origins[window.window_id] = { block = made.block_ids[1], origin = ctx.block_id }
@@ -1126,17 +1166,125 @@ local function diagnose(ctx, window, layer)
     resume_state(ctx, live) }, " ")
 end
 
--- Registers an action that works only in sessions of this computer's Rex
--- server. Rex for Mac and Rex for Windows run every action here, from this
--- file, even when its session belongs to a server on another host, and name
--- that server in `ctx.server`. Milo's path, its saved layouts and the
--- processes it can look up are all this computer's, so such a session is
--- refused before anything is read, asked, made or closed.
+-- The most of a pane's output that reaches another host's Milo. Rex gives a
+-- command there its input as an environment variable, which systems limit.
+local host_input = 96 * 1024
+-- The most a helper there may print, and say on standard error, as Milo reads
+-- them: far more than any helper's answer. Rex is asked for no more output
+-- than such an answer takes, written as hex, with room for a login message.
+local host_stdout, host_stderr = 256 * 1024, 4 * 1024
+local host_output = 2 * (host_stdout + host_stderr) + 64 * 1024
+-- Enough for the first answer, the path of that host's Milo.
+local host_ready = 16 * 1024
+
+-- The first line of what another host said, as plain text of a sensible length.
+local function said_there(text)
+  local line = type(text) == "string" and text:match("[^\r\n]+")
+  if not line then return end
+  -- Cut it first, so that its length costs nothing more, and never end inside a character.
+  local cut = #line > 240
+  if cut then line = line:sub(1, 240):gsub("[\192-\255][\128-\191]*$", "") end
+  line = trim((line:gsub("%c", "")))
+  return line ~= "" and line .. (cut and "…" or "") or nil
+end
+
+-- The host of a session on another Rex host: its own Milo, which every
+-- command runs, and its own paths. Rex for Mac and Rex for Windows run an
+-- action here, from this file, even when its session belongs to a server on
+-- another host, and name that server in `ctx.server`. `rex.exec.session` runs
+-- a command on the session's host, in a hidden terminal there. Before the
+-- action reads, asks, makes or closes anything, that host's Milo must answer,
+-- and be this one's version: the helpers it runs are internal to a release.
+-- Nothing of this computer's is sent there, and what comes back is read as
+-- text from another computer.
+local function elsewhere()
+  local run_there = type(rex.exec) == "table" and rex.exec.session
+  if type(run_there) ~= "function" then raise("other_server") end
+  local mine = rex.exec({ milo, "--version" }, { timeout = 2 })
+  local version = mine and mine.ok and type(mine.stdout) == "string" and mine.stdout:match("^milo ([%w%.%-%+]+)\n?$")
+  if not version then raise("Milo could not read its own version on this computer, so it did nothing.") end
+
+  -- The last line the command left in its terminal, or nothing if it ran out
+  -- of time. A login shell starts it, so it gets three seconds more than it
+  -- would here. Output longer than `most` is not read at all.
+  local unreadable = "Milo on this session's host gave an answer Milo could not read, so Milo did nothing."
+  local function call(path, words, timeout, input, most)
+    local argv = { path, "host-call", version }
+    for _, word in ipairs(words) do argv[#argv + 1] = word end
+    local options = { timeout = timeout + 3, max_bytes = most }
+    if input then options.env = { MILO_HOST_INPUT = input } end
+    local reply, err = run_there(argv, options)
+    if not reply then
+      local why = said_there(err)
+      raise("Rex could not run Milo on this session's host" .. (why and ": " .. why:gsub("%.$", "") .. "." or "."))
+    end
+    if reply.timed_out then return nil, reply end
+    local output = reply.output
+    if reply.truncated or type(output) ~= "string" or #output > most then raise(unreadable) end
+    -- Anchored, so that this takes as long as the output, however long its lines.
+    local last = output:match("^.*\n(.*)$") or output
+    local other = last:match("^milo%-host version ([%w%.%-%+]+)$")
+    if other and #other <= 40 then
+      raise("This session is on another Rex host whose Milo is " .. other .. ", so Milo did nothing. Install milo "
+        .. version .. " there, the version this computer has.")
+    end
+    return last, reply
+  end
+
+  local ready = call("milo", {}, 2, nil, host_ready)
+  if not ready then
+    raise("This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.")
+  end
+  local path = ready:match("^milo%-host ready (%x+)$")
+  path = path and #path % 2 == 0 and unhex(path)
+  if not path or path:find("%c") or not (path:sub(1, 1) == "/" or path:match("^%a:[\\/]")) then
+    raise("This session is on another Rex host where Milo could not run milo " .. version .. ", so Milo did nothing. "
+      .. "Install milo " .. version .. " on that host, on the search path of its login shell.")
+  end
+
+  local host = { milo = path }
+  -- The same reply as `rex.exec` gives here, from the helper's own output.
+  function host.run(words, timeout, stdin)
+    if stdin and #stdin > host_input then
+      -- Keep the end, from the start of a line.
+      stdin = stdin:sub(-host_input):match("^[^\n]*\n(.*)$") or ""
+    end
+    local last = call(path, words, timeout, stdin and (stdin:gsub("%z", "")), host_output)
+    if not last then return { ok = false, timed_out = true, stdout = "", stderr = "" } end
+    local code, out, said = last:match("^milo%-host done (%-?%d+) (%S+) (%S+)$")
+    local function field(text, most)
+      if text == "-" then return "" end
+      if text and #text % 2 == 0 and #text <= 2 * most and text:match("^%x+$") then return unhex(text) end
+    end
+    out, said = field(out, host_stdout), field(said, host_stderr)
+    if not out or not said then
+      return { ok = false, stdout = "", stderr = "Milo on this session's host gave an answer Milo could not read." }
+    end
+    return { ok = code == "0", stdout = out, stderr = said_there(said) or "" }
+  end
+  -- A system command, such as ps, whose output is only ever read as text,
+  -- and only if it is no longer than `most`.
+  function host.exec(argv, most)
+    most = most or 64 * 1024
+    local reply = run_there(argv, { timeout = 5, env = { LC_ALL = "C" }, max_bytes = most })
+    if not reply or not reply.ok or reply.truncated or type(reply.output) ~= "string" or #reply.output > most then
+      return { ok = false }
+    end
+    return { ok = true, stdout = reply.output .. "\n" }
+  end
+  return host
+end
+
+-- Registers an action. Rex runs it with a context of its own, to which
+-- `milo_host` is added: this computer, or the other host that owns the
+-- session. The name is Milo's, so that no field of Rex's is ever replaced.
 local function action(spec)
   local run = spec.run
   spec.run = function(ctx, args)
-    if ctx and ctx.server ~= nil then raise("other_server") end
-    return run(ctx, args)
+    local own = {}
+    for key, value in pairs(ctx or {}) do own[key] = value end
+    own.milo_host = own.server ~= nil and elsewhere() or here
+    return run(own, args)
   end
   rex.action(spec)
 end
@@ -1208,7 +1356,7 @@ if operation then
         -- Preview over the chosen edge when another rail already exists.
         -- Never move or close existing panes just to show the draft.
         local layout
-        layout, ordered = column(selected, cwd, shell, rows, true)
+        layout, ordered = column(here, selected, cwd, shell, rows, true)
         if not layout then return "no_panes" end
         mode = "floating"
         made = rex.session.new_layer{
@@ -1257,7 +1405,7 @@ local function reader_tabs(ctx, last)
   if not window then raise("no_tab") end
   local _, cwd = anchor(ctx, window, true)
   if not cwd then raise("no_shell") end
-  local command = { milo, "tabs" }
+  local command = { host_of(ctx).milo, "tabs" }
   if last then command[3] = "--last" end
   local made, err = rex.session.new_layer{
     session_id = ctx.session_id, window_id = window.window_id, focus = true, bounds = {0.12, 0.08, 0.76, 0.84},
@@ -1278,8 +1426,10 @@ local function name_session(ctx)
   if not window then raise("no_tab") end
   local _, cwd = anchor(ctx, window, true)
   if not cwd then raise("no_shell") end
-  local reply = profile_exec({ milo, "tab-title", "name", cwd }, 3)
-  local label = (reply and reply.ok and reply.stdout or ""):match("^([^\n]+)\n$")
+  local reply = host_of(ctx).run({ "tab-title", "name", cwd }, 3)
+  -- A line of plain text, as a session's label is: no control characters, and short.
+  local label = (reply and reply.ok and reply.stdout or ""):match("^([^%c]+)\n$")
+  if label and #label > 200 then label = nil end
   if not label then
     raise(reply and reply.stderr and reply.stderr:match("[^\r\n]+") or "Could not name this session.")
   end
@@ -1296,7 +1446,7 @@ local output_bytes = 256 * 1024
 local remote_programs = { ssh = true, slogin = true, autossh = true, mosh = true, ["mosh-client"] = true,
   telnet = true, et = true }
 
-local function runs_milo(process)
+local function runs_milo(process, milo)
   local child = process and process.child
   return child and (child.path == milo or child.invoked_path == milo) and child
 end
@@ -1309,7 +1459,7 @@ local function output_source(ctx)
   local block, layer = find_block(window, ctx.block_id)
   if not block or block.creator_name ~= terminal then raise("no_terminal") end
   local process = terminal_call(ctx, block.block_id, "process")
-  if (block.label or ""):sub(1, 5) == "milo:" or runs_milo(process) then raise("milo_pane") end
+  if (block.label or ""):sub(1, 5) == "milo:" or runs_milo(process, host_of(ctx).milo) then raise("milo_pane") end
   local server = rex.call("server.status")
   local host = server and server.host_id
   if type(host) ~= "string" or host == "" or block.host_id ~= host then raise("other_host") end
@@ -1384,9 +1534,10 @@ local function show_place(ctx, source, place)
   local window = tab(ctx)
   if not window then raise("no_tab") end
   local readers = floating_terminals(window)
-  local argv = { milo, "output-files", "open", source.cwd, place }
+  local host = host_of(ctx)
+  local argv = { "output-files", "open", source.cwd, place }
   for _, reader in ipairs(readers) do argv[#argv + 1] = reader.block end
-  local answer = fields(output_reply(profile_exec(argv, 10), "no_reader"):match("^([^\n]*)\n$") or "")
+  local answer = fields(output_reply(host.run(argv, 10), "no_reader"):match("^([^\n]*)\n$") or "")
   local label = answer[#answer] ~= "" and answer[#answer] or nil
   if answer[1] == "shown" and #answer == 3 then
     for _, reader in ipairs(readers) do
@@ -1402,7 +1553,7 @@ local function show_place(ctx, source, place)
       end
     end
   elseif answer[1] == "view" and #answer == 5 then
-    local command = { milo, "view", answer[3] }
+    local command = { host.milo, "view", answer[3] }
     if answer[4] ~= "-" then command[4], command[5] = "--line", answer[4] end
     if source.tiled then
       -- A Markdown preview opened from this reader goes beside the source terminal.
@@ -1427,14 +1578,18 @@ end
 local function open_output(ctx, args)
   local source = output_source(ctx)
   local text = recent_output(ctx, source.block)
-  local listed = output_reply(profile_exec({ milo, "output-files", "list", source.cwd }, 10, text), "no_output")
+  local listed = output_reply(host_of(ctx).run({ "output-files", "list", source.cwd }, 10, text), "no_output")
   local head, rows = listed:match("^([^\n]*)\n(.*)$")
   local outside = (head or ""):match("^found %d+ outside (%d+)$")
   if not outside then raise("no_output") end
   local items, offered = {}, {}
-  for place, said in rows:gmatch("([^\t\n]+)\t([^\n]*)\n") do
-    items[#items + 1] = { id = place, title = place, subtitle = said ~= "" and said or nil, icon = "document" }
-    offered[place] = true
+  -- Whole lines only, each read with an anchored pattern, so that a long line costs only its length.
+  for row in (rows:match("^(.*\n)") or ""):gmatch("[^\n]+") do
+    local place, said = row:match("^([^\t]+)\t(.*)$")
+    if place then
+      items[#items + 1] = { id = place, title = place, subtitle = said ~= "" and said or nil, icon = "document" }
+      offered[place] = true
+    end
   end
   if #items == 0 then raise(tonumber(outside) > 0 and "outside_only" or "no_files") end
   local place = args.choice
@@ -1458,10 +1613,6 @@ action{ name = "milo_open_output", title = "Milo: Open File from Terminal Output
 -- action only asks for what was not passed and hands the answers over, each
 -- as an argument of its own. Closing any question ends the action before
 -- Milo is asked to start anything, so nothing has been created.
-local function unhex(code)
-  return (code:gsub("%x%x", function(byte) return string.char(tonumber(byte, 16)) end))
-end
-
 local function worktree_row(line)
   local path, branch, here = line:match("^worktree (%x+) (%S+) (%S+)$")
   if path then
@@ -1474,8 +1625,8 @@ local function first_line(reply, fallback)
   return said and said:gsub("^milo: ", "") or fallback
 end
 
-local function task_options(cwd)
-  local reply = profile_exec({ milo, "task-options", cwd }, 10)
+local function task_options(host, cwd)
+  local reply = host.run({ "task-options", cwd }, 10)
   if not reply or not reply.ok then raise(first_line(reply, "Could not read this project.")) end
   local found = { agents = {}, worktrees = {}, bases = {}, free = {} }
   for line in reply.stdout:gmatch("[^\n]+") do
@@ -1530,7 +1681,7 @@ local function task_place(found)
   local branch = answered(rex.ui.input{ title = "Branch for the new worktree", placeholder = "feature/…",
     confirm = "Use this branch" })
   if not branch then return end
-  branch = branch:match("^%s*(.-)%s*$")
+  branch = trim(branch)
   if branch == "" then raise("A new worktree needs a branch name.") end
   -- A branch that exists and has no worktree is used as it is.
   if found.free[branch] then return { branch = branch } end
@@ -1541,7 +1692,7 @@ local function task_place(found)
   local base = answered(rex.ui.pick{ title = "Start " .. branch .. " from", items = bases, allow_other = true,
     placeholder = "A branch, tag or commit" })
   if not base then return end
-  if type(base) == "table" then base = base.text:match("^%s*(.-)%s*$") end
+  if type(base) == "table" then base = trim(base.text) end
   if base == "" then raise("A new branch needs a commit to start from.") end
   return { branch = branch, base = base }
 end
@@ -1551,7 +1702,7 @@ local function new_task(ctx, args)
   if not window then raise("no_tab") end
   local _, cwd = anchor(ctx, window, true)
   if not cwd then raise("no_shell") end
-  local found = task_options(cwd)
+  local found = task_options(host_of(ctx), cwd)
   local agent = args.agent or task_agent(found)
   if not agent then return end
   local place = (args.worktree or args.branch) and { worktree = args.worktree, branch = args.branch, base = args.base }
@@ -1564,12 +1715,12 @@ local function new_task(ctx, args)
   local prompt = args.prompt or answered(rex.ui.input{ title = "Task for " .. name, confirm = "Start " .. name,
     placeholder = "What should it do? Leave this empty to start without a task." })
   if not prompt then return end
-  local argv = { milo, "task", "new", "--project", cwd, "--agent", agent }
+  local argv = { "task", "new", "--project", cwd, "--agent", agent }
   for _, flag in ipairs{ "worktree", "branch", "base" } do
     if place[flag] then argv[#argv + 1], argv[#argv + 2] = "--" .. flag, place[flag] end
   end
   if prompt ~= "" then argv[#argv + 1], argv[#argv + 2] = "--prompt", prompt end
-  local reply = profile_exec(argv, 20)
+  local reply = host_of(ctx).run(argv, 20)
   if reply and reply.timed_out then
     raise("Milo did not finish in time. Run git worktree list to see whether a worktree was added.")
   end
@@ -1624,7 +1775,7 @@ do
       raise("This Rex version cannot open worktrees from the palette.")
     end
     local before = source_shell(ctx)
-    local reply = profile_exec({ milo, "worktree-options", before.cwd }, 10)
+    local reply = host_of(ctx).run({ "worktree-options", before.cwd }, 10)
     local text = output_reply(reply, "Could not list worktrees for this shell.")
     local project = text:match("^project (%x+:%x+)\n")
     local items, paths = {}, {}
@@ -1646,7 +1797,7 @@ do
     for key, value in pairs(before) do
       if after[key] ~= value then raise("The original shell changed. Open the picker again.") end
     end
-    local checked = profile_exec({ milo, "worktree-options", after.cwd, project, path }, 10)
+    local checked = host_of(ctx).run({ "worktree-options", after.cwd, project, path }, 10)
     output_reply(checked, "Could not verify the chosen worktree.")
     local made, err = rex.session.new_window{ session_id = ctx.session_id,
       layout = rex.layout.block{ flavor = shell_flavor, options = { cwd = path } } }

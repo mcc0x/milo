@@ -22,6 +22,7 @@ mod icons;
 mod interrupt;
 mod json;
 mod keys;
+mod link;
 mod manual_check;
 mod menubar;
 mod native;
@@ -913,7 +914,7 @@ fn history(repo: Repo, prefs: &preferences::Preferences) -> Box<dyn Pane> {
         History::new(repo, rex::PaneContext::current().managed())
             .refreshing_away()
             .with_follow_new(prefs.history_follow_new)
-            .with_appearance(prefs.icons.effective(), prefs.text_git_marks),
+            .with_appearance(prefs),
     )
 }
 
@@ -935,6 +936,9 @@ fn main() {
     }
     if first.as_deref() == Some(OsStr::new("worktree-options")) {
         exit(git::worktrees::options(&args.collect::<Vec<_>>()));
+    }
+    if first.as_deref() == Some(OsStr::new("host-call")) {
+        exit(setup::host_call(&args.collect::<Vec<_>>()));
     }
     if first.as_deref() == Some(OsStr::new(presence::HELPER_COMMAND)) {
         exit(presence::helper(&args.collect::<Vec<_>>()));

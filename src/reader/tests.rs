@@ -428,6 +428,62 @@ fn a_long_name_keeps_its_extension_in_a_narrow_heading() {
     assert!(rows[0].contains('…') && rows[0].ends_with(".txt"), "{rows:?}");
 }
 
+/// Open opens nothing on Windows, so no file there is a link.
+#[cfg(unix)]
+#[test]
+fn the_heading_names_the_working_file_as_a_link_and_a_commit_version_as_none() {
+    let f = Fixture::new();
+    f.write("src/page one.txt", "hi\n");
+    f.commit("first");
+    let mut reader = Reader::open(&f.root.join("src/page one.txt")).unwrap();
+    let mut screen = Screen::linked(40, 6);
+    reader.draw(&mut screen);
+    assert_eq!(screen.text(), drawn(&mut reader, 40, 6), "the link changes nothing drawn");
+    let heading = &screen.text()[0];
+    let linked: Vec<usize> = (0..screen.w).filter(|&x| screen.link_at(x, 0).is_some()).collect();
+    let url = screen.link_at(linked[0], 0).unwrap();
+    assert!(url.starts_with("file://studio/") && url.ends_with("/src/page%20one.txt"), "{url}");
+    assert!(url.contains(&Repo::open(&f.root).unwrap().root.file_name().unwrap().to_string_lossy().into_owned()));
+    assert_eq!(linked.first(), Some(&1), "from the icon on: {heading:?}");
+    assert_eq!(linked.last(), Some(&(crate::width::str_width(heading.trim_end()) - 1)), "the folder after it too");
+
+    let source = Source::Committed { project: f.root.clone(), hash: "123abcd".into(), time: 0, since: None };
+    let mut committed = Reader::new("src/page one.txt".into(), source, Look::from(&Preferences::default()), None);
+    let mut screen = Screen::linked(40, 6);
+    committed.draw(&mut screen);
+    assert!((0..screen.w).all(|x| screen.link_at(x, 0).is_none()), "a commit's version is not on disk");
+}
+
+/// The heading of a file the Reader opens is a link only where Open would open it.
+#[cfg(unix)]
+#[test]
+fn the_heading_links_no_script_link_or_file_through_a_linked_folder() {
+    let f = Fixture::new();
+    crate::link::tests::write_refused_and_notes(&f);
+    f.commit("first");
+    let heading_link = |reader: &mut Reader| {
+        let mut screen = Screen::linked(40, 6);
+        reader.draw(&mut screen);
+        (0..screen.w).find_map(|x| screen.link_at(x, 0).map(str::to_owned))
+    };
+    let mut shown = Vec::new();
+    for name in crate::link::tests::REFUSED {
+        if let Some(mut reader) = Reader::open(&f.root.join(name)) {
+            assert_eq!(heading_link(&mut reader), None, "{name}");
+            shown.push(name);
+        }
+    }
+    assert_eq!(shown, crate::link::tests::REFUSED, "each is shown, or a notice is");
+    let mut reader = Reader::open(&f.root.join("notes.md")).unwrap();
+    assert!(heading_link(&mut reader).is_some_and(|url| url.ends_with("/notes.md")));
+
+    // Replaced by a link to a script, the file stops being a link once the reader looks again.
+    std::fs::remove_file(f.root.join("notes.md")).unwrap();
+    std::os::unix::fs::symlink("run.command", f.root.join("notes.md")).unwrap();
+    reader.check();
+    assert_eq!(heading_link(&mut reader), None);
+}
+
 #[test]
 fn a_long_run_of_combining_marks_does_not_hide_later_text_on_the_same_line() {
     let f = Fixture::folder();
@@ -1276,7 +1332,7 @@ fn jumping_wraps_even_when_two_changes_share_the_last_page_top() {
     kinds[94] = LineKind::Add;
     kinds[96] = LineKind::Del;
     let source = Source::Committed { project: PathBuf::new(), hash: "123abcd".into(), time: 0, since: None };
-    let mut reader = Reader::new("page.txt".into(), source, Preferences::default().icons, None);
+    let mut reader = Reader::new("page.txt".into(), source, Look::from(&Preferences::default()), None);
     reader.body =
         Body::Text(Text::new((1..).zip(kinds).map(|(number, kind)| Line::new(kind, number, "")).collect(), None));
     drawn(&mut reader, 40, 20);

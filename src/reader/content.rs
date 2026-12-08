@@ -193,7 +193,7 @@ impl WorkingTarget {
             repo.only(path);
         }
         let path = relative.to_string_lossy().into_owned();
-        let (icons, note) = Reader::appearance_for(&repo);
+        let (look, note) = Reader::appearance_for(&repo);
         let note = if repo.git_unavailable() { Some(GIT_UNAVAILABLE) } else { note };
         let watch_only = repo.reader_filter(&relative);
         let attributes = Attributes::new(&repo, &relative);
@@ -211,7 +211,7 @@ impl WorkingTarget {
             media_check: None,
             media_recheck: false,
         }));
-        let mut reader = Reader::new(path, source, icons, note);
+        let mut reader = Reader::new(path, source, look, note);
         reader.refresh(true);
         reader
     }
@@ -461,8 +461,8 @@ impl Reader {
                 }
             }),
         };
-        let (icons, note) = Self::appearance_for(repo);
-        let mut reader = Self::new(change.path.clone(), Source::WorktreeChange, icons, note);
+        let (look, note) = Self::appearance_for(repo);
+        let mut reader = Self::new(change.path.clone(), Source::WorktreeChange, look, note);
         reader.body = Body::from_lines(lines, syntax::for_file(&change.path));
         reader.read_only = reader.edit_refusal();
         reader.reveal_first_change();
@@ -586,11 +586,11 @@ impl Reader {
         commit: CommitVersion,
         lines: Result<Vec<Line>, &'static str>,
     ) -> Self {
-        let (icons, note) = Self::appearance_for(repo);
+        let (look, note) = Self::appearance_for(repo);
         let body = Body::from_lines(lines, syntax::for_file(&path));
         let source =
             Source::Committed { project: repo.root.clone(), hash: commit.hash, time: commit.time, since: None };
-        let mut reader = Self::new(path, source, icons, note);
+        let mut reader = Self::new(path, source, look, note);
         reader.body = body;
         reader.read_only = reader.edit_refusal();
         reader
@@ -604,11 +604,11 @@ impl Reader {
         since: &str,
         lines: Result<Vec<Line>, &'static str>,
     ) -> Self {
-        let (icons, note) = Self::appearance_for(repo);
+        let (look, note) = Self::appearance_for(repo);
         let body = Body::from_lines(lines, syntax::for_file(&path));
         let since = Some(since.to_owned());
         let source = Source::Committed { project: repo.root.clone(), hash: tip.to_owned(), time: 0, since };
-        let mut reader = Self::new(path, source, icons, note);
+        let mut reader = Self::new(path, source, look, note);
         reader.body = body;
         reader.read_only = reader.edit_refusal();
         reader

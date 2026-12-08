@@ -4,6 +4,7 @@ mod claude;
 pub(crate) mod doctor;
 mod draw;
 mod files;
+mod host_call;
 mod install;
 mod layout;
 #[cfg(unix)]
@@ -20,6 +21,7 @@ pub(crate) mod web;
 mod welcome;
 
 pub(crate) use draw::wrap;
+pub use host_call::host_call;
 pub use profiles::{layout_profile, return_from_peek};
 pub use welcome::{Welcome, needs_welcome, skip_welcome};
 
@@ -146,6 +148,7 @@ enum Row {
     Icons,
     Activity,
     GitMarks,
+    FileLinks,
     UsageStyle,
     UsageTool(UsageTool),
     FollowProject,
@@ -420,6 +423,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
                 Row::Icons,
                 Row::Activity,
                 Row::GitMarks,
+                Row::FileLinks,
                 Row::UsageStyle,
                 Row::UsageTool(UsageTool::Codex),
                 Row::UsageTool(UsageTool::Claude),
@@ -824,6 +828,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             }
             Row::Activity => self.prefs.static_marks = !self.prefs.static_marks,
             Row::GitMarks => self.prefs.text_git_marks = !self.prefs.text_git_marks,
+            Row::FileLinks => self.prefs.file_links = !self.prefs.file_links,
             Row::UsageStyle => self.prefs.usage_large_figures = !self.prefs.usage_large_figures,
             Row::UsageTool(tool) => self.prefs.usage_tools[tool] = self.prefs.usage_tools[tool].next(),
             Row::FollowProject => {
@@ -1171,6 +1176,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             | Row::Icons
             | Row::Activity
             | Row::GitMarks
+            | Row::FileLinks
             | Row::UsageStyle
             | Row::UsageTool(_)
             | Row::FollowProject

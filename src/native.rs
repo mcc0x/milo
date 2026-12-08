@@ -134,6 +134,23 @@ pub(crate) fn choices(root: &Path, identity: Option<(u64, u64)>, relative: &Path
     Choices { open: Action::Open.validate(&entry).is_ok(), reveal: true }
 }
 
+/// Whether Open would hand `relative` to the opener, short of asking where the
+/// viewer is: a regular file reached without a link that cannot launch anything.
+#[cfg(unix)]
+pub(crate) fn openable(root: &Path, identity: Option<(u64, u64)>, relative: &Path) -> bool {
+    working_entry(root, identity, relative).is_ok_and(|entry| Action::Open.validate(&entry).is_ok())
+}
+
+#[cfg(windows)]
+pub(crate) fn openable(_: &Path, _: Option<(u64, u64)>, _: &Path) -> bool {
+    false
+}
+
+/// Whether the pane is shown on this computer alone, as Open requires before it opens anything.
+pub(crate) fn viewer_is_local(root: &Path) -> bool {
+    locality(root).is_ok()
+}
+
 fn locality(root: &Path) -> Result<(), &'static str> {
     #[cfg(test)]
     if let Some(result) = tests::locality() {
