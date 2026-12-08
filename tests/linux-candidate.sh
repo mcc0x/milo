@@ -11,8 +11,10 @@ export HOME="$lab/home" PATH=/usr/bin:/bin MILO_TELEMETRY=0
 unset MILO_BIN_DIR
 mkdir -p "$HOME"
 cd "$lab"
-asset=milo-x86_64-unknown-linux-gnu
-(cd "$assets" && sha256sum -c SHA256SUMS)
+asset=milo-$(uname -m)-unknown-linux-musl
+# A release lists the other architecture's build too, which this machine does not need.
+(cd "$assets" && grep -E "  ($asset|install-linux\\.sh)\$" SHA256SUMS | sha256sum -c -)
+if readelf -lW "$assets/$asset" | grep -Fq 'program interpreter'; then exit 1; fi
 sh "$assets/install-linux.sh"
 installed=$HOME/.local/bin/milo
 cmp "$assets/$asset" "$installed"

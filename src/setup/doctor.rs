@@ -137,11 +137,61 @@ pub(crate) fn report() -> Result<String, String> {
 /// alone do not run it.
 pub(super) fn full_report(store: &Store, root: Option<&Path>) -> Result<String, String> {
     let (mut report, (tools, accounts)) = inspect(store, root)?;
-    for line in usage::doctor(tools, accounts) {
+    #[cfg(unix)]
+    let programs = programs(crate::git::run::version().as_deref(), usage::programs());
+    #[cfg(windows)]
+    let programs = Vec::new();
+    for line in programs.into_iter().chain(usage::doctor(tools, accounts)) {
         report.push('\n');
         report.push_str(&line);
     }
     Ok(report)
+}
+
+/// The oldest Git whose options Milo uses everywhere. 2.30 lacks `--diff-merges=first-parent`.
+#[cfg(unix)]
+const GIT_MINIMUM: (u32, u32) = (2, 31);
+/// The oldest SQLite program that accepts `-safe`.
+#[cfg(unix)]
+const SQLITE_MINIMUM: (u32, u32) = (3, 37);
+
+/// The programs Milo runs but does not ship, and what each one missing or too old costs.
+#[cfg(unix)]
+fn programs(git: Option<&str>, usage: usage::Programs) -> Vec<String> {
+    let sqlite = usage.sqlite_at.display();
+    let curl = usage.curl_at.display();
+    vec![
+        match git {
+            None => "Git: could not be run. Outline still browses folders; History, change marks and branch review need Git 2.31 or later.".into(),
+            Some(version) if older(version, GIT_MINIMUM) => {
+                format!("Git: {version}, older than 2.31, so Outline and History can fail. Install Git 2.31 or later.")
+            }
+            Some(version) => format!("Git: {version}"),
+        },
+        match usage.sqlite {
+            None => format!("SQLite: {sqlite} not found. OpenCode and OMP usage need SQLite 3.37 or later there."),
+            Some(None) => format!("SQLite: {sqlite} reported no version. OpenCode and OMP usage need SQLite 3.37 or later."),
+            Some(Some(version)) if older(&version, SQLITE_MINIMUM) => format!(
+                "SQLite: {version} at {sqlite}, older than 3.37, so OpenCode and OMP usage cannot be read. Install SQLite 3.37 or later there."
+            ),
+            Some(Some(version)) => format!("SQLite: {version} at {sqlite}"),
+        },
+        if usage.curl {
+            format!("curl: {curl}")
+        } else {
+            format!("curl: {curl} not found. Alerts and account usage need curl there.")
+        },
+    ]
+}
+
+/// Whether a dotted version such as `2.30.6` is known to be below `minimum`.
+#[cfg(unix)]
+fn older(version: &str, minimum: (u32, u32)) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < minimum,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1312,6 +1362,54 @@ mod tests {
         assert!(report.contains("Saved Usage: fills the sidebar"));
         assert!(!report.contains("Autobalance"));
     }
+
+    fn found(sqlite: Option<Option<&str>>, curl: bool) -> usage::Programs {
+        usage::Programs {
+            sqlite_at: "/usr/bin/sqlite3".into(),
+            sqlite: sqlite.map(|version| version.map(str::to_owned)),
+            curl_at: "/usr/bin/curl".into(),
+            curl,
+        }
+    }
+
+    #[test]
+    fn doctor_names_each_program_milo_runs_and_what_a_missing_or_old_one_costs() {
+        assert_eq!(
+            programs(Some("2.43.0"), found(Some(Some("3.45.1")), true)),
+            ["Git: 2.43.0", "SQLite: 3.45.1 at /usr/bin/sqlite3", "curl: /usr/bin/curl"]
+        );
+        let missing = programs(None, found(None, false));
+        assert!(missing[0].starts_with("Git: could not be run.") && missing[0].contains("Git 2.31 or later"));
+        assert_eq!(
+            missing[1],
+            "SQLite: /usr/bin/sqlite3 not found. OpenCode and OMP usage need SQLite 3.37 or later there."
+        );
+        assert_eq!(missing[2], "curl: /usr/bin/curl not found. Alerts and account usage need curl there.");
+        // The newest releases measured to fail, as Debian 11 and Rocky Linux 9 ship them.
+        let old = programs(Some("2.30.6"), found(Some(Some("3.34.1")), true));
+        assert!(old[0].starts_with("Git: 2.30.6, older than 2.31"));
+        assert!(old[1].starts_with("SQLite: 3.34.1 at /usr/bin/sqlite3, older than 3.37"));
+        let silent = programs(Some("2.31.0"), found(Some(None), true));
+        assert_eq!(silent[0], "Git: 2.31.0");
+        assert!(silent[1].starts_with("SQLite: /usr/bin/sqlite3 reported no version."));
+    }
+
+    #[test]
+    fn only_a_version_known_to_be_below_the_minimum_counts_as_old() {
+        for (version, old) in [
+            ("2.30.6", true),
+            ("1.99", true),
+            ("2.31", false),
+            ("2.32.7", false),
+            ("3.0", false),
+            ("2", false),
+            ("x.y", false),
+        ] {
+            assert_eq!(older(version, GIT_MINIMUM), old, "{version}");
+        }
+        assert!(older("3.36.0", SQLITE_MINIMUM));
+        assert!(!older("3.37.2", SQLITE_MINIMUM));
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -1335,7 +1433,15 @@ mod windows_tests {
         let store = fixture_store(&fixture);
         std::fs::write(&store.init, "-- Rex settings Milo does not manage\n").unwrap();
         let (command, program) = (rex::CommandReport::Unavailable, rex::program::Search::default());
-        let host = Host { name: "studio".into(), rex: None, dormant: false, command, program, forwarded: false };
+        let host = Host {
+            name: "studio".into(),
+            rex: None,
+            dormant: false,
+            command,
+            program,
+            forwarded: false,
+            restart: None,
+        };
         let (report, health, _) =
             report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host), None).unwrap();
         assert!(
