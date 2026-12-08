@@ -299,8 +299,9 @@ local function arrange(tab)
     return tab.apply(function(owner)
       -- Rex runs handlers one at a time, but the tab can change while a
       -- profile or size is being read. Revalidate just before the split.
-      local current = shell(tab)
-      if not current then return false end
+      local current, cancelled = shell(tab)
+      -- Rex can briefly lose the foreground process during shell startup.
+      if not current then return false, not cancelled end
       -- A shell that moved meanwhile is arranged for where it went, once an event says so.
       if current.cwd ~= cwd then return false, true end
       local view = rex.session.view{ session_id = ctx.session_id }
