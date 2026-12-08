@@ -783,7 +783,9 @@ mod tests {
     use super::*;
     use std::io::Read as _;
 
-    // A concurrent fork can keep a pipe writer open until the child calls exec.
+    // A program another test starts at the same moment can hold a pipe's writer:
+    // until it calls exec, or on macOS, if it starts before the pipe is marked
+    // close-on-exec, for as long as it runs (#305). The wait covers the first.
     const PIPE_CLOSE_TIMEOUT_MS: i32 = 5_000;
 
     #[test]
