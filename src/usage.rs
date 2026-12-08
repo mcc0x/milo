@@ -1187,6 +1187,22 @@ pub fn doctor(tools: UsageTools, chosen: UsageAccounts) -> Vec<String> {
     lines
 }
 
+/// The programs usage reading runs from fixed paths, as found on this computer.
+#[cfg(unix)]
+pub(crate) struct Programs {
+    pub(crate) sqlite_at: PathBuf,
+    /// `None` when the SQLite program is missing, otherwise the version it reports.
+    pub(crate) sqlite: Option<Option<String>>,
+    pub(crate) curl_at: PathBuf,
+    pub(crate) curl: bool,
+}
+
+#[cfg(unix)]
+pub(crate) fn programs() -> Programs {
+    let curl_at = http::executable();
+    Programs { sqlite_at: sqlite::executable().into(), sqlite: sqlite::version(), curl: curl_at.is_file(), curl_at }
+}
+
 /// Why Windows leaves a tool's database unread, from its files' names and size alone.
 #[cfg(windows)]
 fn database_note(tool: &str, path: &Path) -> Option<String> {

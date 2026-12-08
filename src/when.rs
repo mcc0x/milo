@@ -17,7 +17,8 @@ pub fn local_day(ts: i64) -> i64 {
 
 #[cfg(unix)]
 fn local_offset(ts: i64) -> i64 {
-    let Ok(t) = libc::time_t::try_from(i128::from(ts)) else { return 0 };
+    // `time_t` comes from `localtime_r`, as naming it is deprecated on musl.
+    let Ok(t) = i128::from(ts).try_into() else { return 0 };
     // SAFETY: Zero is valid for the integer fields and null is valid for the raw zone pointer.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: `t` is readable and `tm` is writable for the call.
