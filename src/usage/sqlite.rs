@@ -204,6 +204,27 @@ pub(super) fn executable() -> &'static OsStr {
     OsStr::new("/usr/bin/sqlite3")
 }
 
+/// `None` when the SQLite program is not installed, otherwise the version it
+/// reports, if it reports one in time.
+#[cfg(unix)]
+pub(super) fn version() -> Option<Option<String>> {
+    let executable = executable();
+    if !Path::new(executable).is_file() {
+        return None;
+    }
+    let reported = Command::new(executable)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+        .and_then(|child| capture(child, 1024, Instant::now() + QUERY_WAIT))
+        .and_then(|out| String::from_utf8(out).ok())
+        .and_then(|text| text.split_whitespace().next().map(str::to_owned));
+    Some(reported)
+}
+
 /// The start of a regular file that begins as a SQLite database does, read
 /// without following a link.
 fn header(path: &Path) -> Option<[u8; 20]> {

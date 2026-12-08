@@ -8,17 +8,17 @@ trap 'rm -rf -- "$lab"' EXIT
 trap 'exit 1' HUP INT TERM
 export HOME="$lab/home"
 unset MILO_BIN_DIR CDPATH
-asset=milo-x86_64-unknown-linux-gnu
+case $(uname -m) in
+    x86_64) arch=x86_64 other=aarch64 ;;
+    aarch64) arch=aarch64 other=x86_64 ;;
+    *) echo "Run this on x86-64 or ARM64 Linux." >&2; exit 1 ;;
+esac
+asset=milo-$arch-unknown-linux-musl
 destination="$HOME/.local/bin"
 binary=$destination/milo
 receipt=$destination/.milo-install-receipt
 mkdir -p "$lab/first" "$lab/second" "$lab/caller" "$HOME/.config/milo"
 cd "$lab/caller"
-for release in first second; do
-    (cd "$lab/$release" && printf '%s\n' "$release" > "$asset" && sha256sum "$asset" > SHA256SUMS)
-    sh "$root/.github/ci/stage-linux.sh" "$lab/$release"
-    (cd "$lab/$release" && sha256sum -c SHA256SUMS)
-done
 
 refuses() {
     message=$1
@@ -27,10 +27,40 @@ refuses() {
     printf '%s\n' "$output" | grep -Fq -- "$message" || { echo "$output" >&2; exit 1; }
 }
 
+# Stand-in builds. The first release stages this architecture alone, as a local
+# candidate does; the second pins both, as the two CI jobs do.
+for release in first second; do
+    (cd "$lab/$release" && printf '%s\n' "$release" > "$asset" && sha256sum "$asset" > SHA256SUMS)
+done
+elsewhere=$(printf 'other\n' | sha256sum)
+elsewhere=${elsewhere%% *}
+own=$(cd "$lab/second" && sha256sum "$asset")
+own=${own%% *}
+stage=$root/.github/ci/stage-linux.sh
+pins() { if [ "$arch" = x86_64 ]; then echo "$1 $2"; else echo "$2 $1"; fi; }
+# shellcheck disable=SC2046
+refuses "differs from the pinned $arch build" sh "$stage" "$lab/second" $(pins "$elsewhere" "$elsewhere")
+# shellcheck disable=SC2046
+refuses 'Not a SHA-256: nope' sh "$stage" "$lab/second" $(pins "$own" nope)
+cp "$lab/second/SHA256SUMS" "$lab/build-sums"
+printf 'tampered\n' >> "$lab/second/SHA256SUMS"
+refuses 'Build checksum does not match' sh "$stage" "$lab/second"
+cp "$lab/build-sums" "$lab/second/SHA256SUMS"
+touch "$lab/second/milo-$other-unknown-linux-musl"
+refuses 'Expected exactly one Linux build' sh "$stage" "$lab/second"
+rm "$lab/second/milo-$other-unknown-linux-musl"
+[ ! -e "$lab/second/install-linux.sh" ]
+sh "$stage" "$lab/first"
+# shellcheck disable=SC2046
+sh "$stage" "$lab/second" $(pins "$own" "$elsewhere")
+(cd "$lab/first" && sha256sum -c SHA256SUMS && [ "$(wc -l < SHA256SUMS)" = 2 ])
+grep -Fqx "$elsewhere  milo-$other-unknown-linux-musl" "$lab/second/SHA256SUMS"
+(cd "$lab/second" && grep -v "milo-$other" SHA256SUMS | sha256sum -c - && [ "$(wc -l < SHA256SUMS)" = 3 ])
+
 first=$lab/first/install-linux.sh
 second=$lab/second/install-linux.sh
 mkdir "$lab/tools"
-for tool in uname getconf awk mkdir sha256sum mktemp rm cp chmod mv; do
+for tool in uname mkdir sha256sum mktemp rm cp chmod mv; do
     ln -s "$(command -v "$tool")" "$lab/tools/$tool"
 done
 isolated() {
@@ -103,20 +133,43 @@ isolated "$second" --uninstall
 rm "$lab/tools/cmp"
 isolated "$second" --uninstall
 
+# Releases up to v0.2.1 installed a glibc build with the same receipt, so the
+# static build replaces it in place.
+printf 'glibc build\n' > "$binary"
+chmod 755 "$binary"
+old=$(sha256sum < "$binary")
+printf '%s\n%s\n' "${old%% *}" "$(CDPATH= cd -P -- "$destination" && pwd -P)/milo" > "$receipt"
+chmod 600 "$receipt"
+ln -s "$(command -v cmp)" "$lab/tools/cmp"
+isolated "$second"
+cmp "$binary" "$lab/second/$asset"
+isolated "$second" --uninstall
+rm "$lab/tools/cmp"
+[ ! -e "$binary" ]
+
 # Only these command-scoped probes see the stand-ins. No user PATH or files change.
 mkdir "$lab/probes"
 printf '#!/bin/sh\ncase "$1" in -s) echo "$OS";; -m) echo "$ARCH";; esac\n' > "$lab/probes/uname"
-printf '#!/bin/sh\ncase "$1" in LONG_BIT) echo "$BITS";; GNU_LIBC_VERSION) echo "$LIBC";; esac\n' > "$lab/probes/getconf"
-chmod +x "$lab/probes/"*
+chmod +x "$lab/probes/uname"
 probe() {
-    env PATH="$lab/probes:/usr/bin:/bin" OS="$1" ARCH="$2" BITS="$3" LIBC="$4" sh "$second"
+    release=$1 os=$2 machine=$3
+    shift 3
+    env PATH="$lab/probes:/usr/bin:/bin" OS="$os" ARCH="$machine" sh "$lab/$release/install-linux.sh" "$@"
 }
-refuses '64-bit x86 Linux' probe Darwin x86_64 64 'glibc 2.35'
-refuses '64-bit x86 Linux' probe Linux aarch64 64 'glibc 2.35'
-refuses '64-bit x86 Linux' probe Linux x86_64 32 'glibc 2.35'
-refuses 'glibc 2.35' probe Linux x86_64 64 'glibc 2.34'
-refuses 'glibc 2.35' probe Linux x86_64 64 'musl 1.2'
-refuses 'glibc 2.35' probe Linux x86_64 64 ''
+case $arch in x86_64) alias=amd64 other_alias=arm64 ;; aarch64) alias=arm64 other_alias=amd64 ;; esac
+refuses 'This installer is for Linux.' probe second Darwin arm64
+refuses 'x86-64 and ARM64 (aarch64), not i686' probe second Linux i686
+refuses 'x86-64 and ARM64 (aarch64), not armv7l' probe second Linux armv7l
+refuses "This release has no Milo build for $other Linux." probe first Linux "$other"
+refuses "This release has no Milo build for $other_alias Linux." probe first Linux "$other_alias"
+# The other architecture's pin chooses the other file, which this lab does not have.
+refuses "Place milo-$other-unknown-linux-musl beside this installer first." probe second Linux "$other"
+refuses "Place milo-$other-unknown-linux-musl beside this installer first." probe second Linux "$other_alias"
 [ ! -e "$binary" ]
 [ ! -e "$receipt" ]
-echo 'Linux install, upgrade, refusal and receipt-only removal passed.'
+probe second Linux "$alias"
+cmp "$binary" "$lab/second/$asset"
+probe second Linux "$alias" --uninstall
+[ ! -e "$binary" ]
+[ ! -e "$receipt" ]
+echo 'Linux install, upgrade, architecture choice, refusal and receipt-only removal passed.'
