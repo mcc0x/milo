@@ -7,19 +7,21 @@ case "$#:${1-}" in
     *) fail 'Usage: sh install-linux.sh [--uninstall]' ;;
 esac
 
-expected=@SHA256@
-asset=milo-x86_64-unknown-linux-gnu
+# Static builds: they need a 64-bit Linux kernel, not a particular C library.
+x86_64=@SHA256_X86_64@
+aarch64=@SHA256_AARCH64@
 dir=${MILO_BIN_DIR:-${HOME:?Set HOME or MILO_BIN_DIR first.}/.local/bin}
 case "$dir" in /*) ;; *) dir=$PWD/$dir ;; esac
 
 if [ "${1-}" != --uninstall ]; then
-    [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] && [ "$(getconf LONG_BIT)" = 64 ] ||
-        fail 'This binary requires 64-bit x86 Linux.'
-    getconf GNU_LIBC_VERSION 2>/dev/null | awk '
-        $1 == "glibc" && $2 ~ /^[0-9]+\.[0-9]+$/ && NF == 2 {
-            split($2, v, "."); ok = v[1]+0 > 2 || (v[1]+0 == 2 && v[2]+0 >= 35)
-        }
-        END { exit !ok }' || fail 'This binary requires glibc 2.35 or later (not musl).'
+    [ "$(uname -s)" = Linux ] || fail 'This installer is for Linux.'
+    machine=$(uname -m)
+    case $machine in
+        x86_64 | amd64) asset=milo-x86_64-unknown-linux-musl expected=$x86_64 ;;
+        aarch64 | arm64) asset=milo-aarch64-unknown-linux-musl expected=$aarch64 ;;
+        *) fail "Milo for Linux runs on x86-64 and ARM64 (aarch64), not $machine." ;;
+    esac
+    [ -n "$expected" ] || fail "This release has no Milo build for $machine Linux."
     mkdir -p -- "$dir"
 elif [ ! -d "$dir" ]; then
     printf 'Nothing installed in %s.\n' "$dir"
