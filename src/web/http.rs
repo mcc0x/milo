@@ -18,6 +18,7 @@ const POLICY_START: &str = "Content-Security-Policy: default-src 'none'; script-
 const POLICY_END: &str = "; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; \
     base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n";
 const JSON: &str = "application/json; charset=utf-8";
+const TEXT: &str = "text/plain; charset=utf-8";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Route {
@@ -29,12 +30,25 @@ pub(super) enum Route {
     TelegramChats,
     HostedConnect,
     Transfer,
+    /// A one-time link a confined browser was opened with, in place of the private page.
+    Handoff(Nonce),
 }
+
+/// The hex code in a one-time link, `/open/` followed by as many characters as a session token.
+pub(super) type Nonce = [u8; NONCE_LEN];
+pub(super) const NONCE_LEN: usize = 64;
+pub(super) const HANDOFF_PATH: &str = "/open/";
 
 impl Route {
     pub(super) fn authenticated(&self) -> bool {
-        !matches!(self, Self::Static(_))
+        !matches!(self, Self::Static(_) | Self::Handoff(_))
     }
+}
+
+fn handoff_nonce(path: &str) -> Option<Nonce> {
+    let code = path.strip_prefix(HANDOFF_PATH)?.as_bytes();
+    let valid = code.len() == NONCE_LEN && code.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    valid.then(|| code.try_into().ok()).flatten()
 }
 
 pub(super) struct Access<'a> {
@@ -126,6 +140,9 @@ fn request(head: &[u8], access: &Access<'_>) -> Result<(Route, usize), Rejection
         ("POST", "/api/telegram-chats") => Route::TelegramChats,
         ("POST", "/api/hosted-connect") => Route::HostedConnect,
         ("POST", "/api/transfer") => Route::Transfer,
+        ("GET", path) if path.starts_with(HANDOFF_PATH) => {
+            Route::Handoff(handoff_nonce(path).ok_or(Rejection::NotFound)?)
+        }
         ("GET", path) => Route::Static(Asset::at(path).ok_or(Rejection::NotFound)?),
         _ => return Err(Rejection::NotFound),
     };
@@ -325,6 +342,21 @@ impl Response {
         Self::new("410 Gone", Some(JSON), Body::Borrowed(body), "")
     }
 
+    /// Sends the browser on to `location`, the session URL, so the one-time link is not kept in the tab's history.
+    pub(super) fn see_other(location: &str) -> Self {
+        let mut response = Self::new("303 See Other", Some(TEXT), Body::Borrowed(b"Opening Milo\n"), "");
+        let end = response.header.len() - 2;
+        response.header.insert_str(end, &format!("Location: {location}\r\n"));
+        response
+    }
+
+    /// What a one-time link shows once it has been used, has expired, or was opened by another user.
+    pub(super) fn handoff_gone() -> Self {
+        let body =
+            b"This one-time Milo link has been used or has expired. Use the private link printed in your terminal.\n";
+        Self::new("410 Gone", Some(TEXT), Body::Borrowed(body), "")
+    }
+
     pub(super) fn no_content() -> Self {
         Self::new("204 No Content", None, Body::Borrowed(b""), "")
     }
@@ -423,6 +455,50 @@ mod tests {
         assert_eq!(incoming("GET", "/%61pi/state", bearer), Err(Rejection::NotFound));
         assert_eq!(incoming("GET", "/../../etc/passwd", bearer), Err(Rejection::NotFound));
         assert_eq!(request(b"GET / HTTP/1.1\r\nHost: rebound.example:4321", &ACCESS), Err(Rejection::Forbidden));
+    }
+
+    #[test]
+    fn a_one_time_link_is_an_exact_unauthenticated_get_on_the_right_host() {
+        let code = "0123456789abcdef".repeat(4);
+        let path = format!("/open/{code}");
+        let expected: Nonce = code.as_bytes().try_into().unwrap();
+        assert_eq!(incoming("GET", &path, ""), Ok((Route::Handoff(expected), 0)));
+        assert!(!Route::Handoff(expected).authenticated(), "the browser has no bearer yet");
+        for wrong in [
+            "/open/".to_owned(),
+            format!("/open/{}", &code[1..]),
+            format!("/open/{code}0"),
+            format!("/open/{}", code.to_uppercase()),
+            format!("/open/{code}?x"),
+            format!("/open/{code}/"),
+            format!("/open//{}", &code[1..]),
+        ] {
+            assert_eq!(incoming("GET", &wrong, ""), Err(Rejection::NotFound), "{wrong}");
+        }
+        assert_eq!(incoming("POST", &path, "\r\nOrigin: http://127.0.0.1:4321"), Err(Rejection::NotFound));
+        let rebound = format!("GET {path} HTTP/1.1\r\nHost: rebound.example:4321");
+        assert_eq!(request(rebound.as_bytes(), &ACCESS), Err(Rejection::Forbidden));
+        assert_eq!(incoming("GET", &path, "\r\nOrigin: http://evil.example"), Err(Rejection::Forbidden));
+    }
+
+    #[test]
+    fn the_one_time_link_redirects_without_caching_and_fails_in_plain_words() {
+        let mut sent = Vec::new();
+        let mut redirect = Response::see_other("http://127.0.0.1:4321/#the-token");
+        assert!(redirect.write_to(&mut sent).unwrap());
+        let text = String::from_utf8(sent).unwrap();
+        assert!(text.starts_with("HTTP/1.1 303 See Other\r\n"));
+        assert!(text.contains("\r\nCache-Control: no-store\r\n"));
+        assert!(text.contains("\r\nReferrer-Policy: no-referrer\r\n"));
+        assert!(text.contains("\r\nLocation: http://127.0.0.1:4321/#the-token\r\n\r\nOpening Milo\n"));
+
+        let mut sent = Vec::new();
+        assert!(Response::handoff_gone().write_to(&mut sent).unwrap());
+        let text = String::from_utf8(sent).unwrap();
+        assert!(text.starts_with("HTTP/1.1 410 Gone\r\n"));
+        assert!(text.contains("Content-Type: text/plain; charset=utf-8\r\n"));
+        assert!(!text.contains("Location:"));
+        assert!(text.ends_with("Use the private link printed in your terminal.\n"));
     }
 
     #[test]
