@@ -188,8 +188,9 @@ local function fraction(number)
   return number and number > 0 and number < 1
 end
 
--- Accept exactly one rail at an outer edge. The other side may be any work
--- area, but the rail must contain only Milo roles in a vertical stack.
+-- Accept exactly one rail at an outer edge: the left, the right, or below the
+-- work area. The other side may be any work area, but the rail must contain
+-- only Milo roles in a vertical stack.
 local function inspect_rail(layer)
   if not layer then return nil, "no_tab" end
   local found, blocks, total = {}, {}, 0
@@ -203,7 +204,9 @@ local function inspect_rail(layer)
   end
   if total == 0 then return nil end
   local root = layer.layout and layer.layout.split
-  if not root or root.direction ~= "horizontal" or not fraction(root.ratio) then return nil, "mixed" end
+  if not root or not fraction(root.ratio) then return nil, "mixed" end
+  local sides = root.direction == "horizontal" and { "l", "r" } or root.direction == "vertical" and { "b" }
+  if not sides then return nil, "mixed" end
   local ids = {}
   for role, block in pairs(found) do ids[block] = role end
   local function column(node, share, order, shares)
@@ -218,7 +221,7 @@ local function inspect_rail(layer)
       and column(split.before, share * split.ratio, order, shares)
       and column(split.after, share * (1 - split.ratio), order, shares)
   end
-  for _, side in ipairs{ "l", "r" } do
+  for _, side in ipairs(sides) do
     local order, shares = {}, {}
     local node = side == "l" and root.before or root.after
     if column(node, 1, order, shares) and #order == total then
@@ -228,6 +231,15 @@ local function inspect_rail(layer)
     end
   end
   return nil, "mixed"
+end
+
+-- The terminal rows a rail has, from the tab's: a rail below the shell has
+-- its share of them, a rail beside it all of them.
+-- Without a measured tab, a rail below has its share of the 35 rows setup's
+-- preview assumes. Doctor measures, and does not assume.
+local function rail_rows(side, width, rows)
+  if side == "b" then return (rows or 35) * width end
+  return rows
 end
 
 local function restored_shell(process)
@@ -381,7 +393,7 @@ local function profile(code)
   for value in code:gmatch("%S+") do values[#values + 1] = value end
   if (#values ~= 7 and #values ~= 10) or values[1] ~= "v1" then return end
   local side, width, outline, rows = values[2], tonumber(values[3]), tonumber(values[4]), tonumber(values[5])
-  if (side ~= "l" and side ~= "r") or not fraction(width) or not fraction(outline)
+  if (side ~= "l" and side ~= "r" and side ~= "b") or not fraction(width) or not fraction(outline)
     or not rows or rows < 1 or not values[6]:match("^[ohu][ohu][ohu]$") or not values[7]:match("^[01][01][01]$") then
     return
   end
@@ -538,15 +550,16 @@ local function close_block(ctx, block, hold)
 end
 
 local function make_rail(ctx, selected, cwd, shell, root, rows, trial)
-  local rail, ordered = column(host_of(ctx), selected, cwd, shell, rows, trial)
+  local rail, ordered = column(host_of(ctx), selected, cwd, shell, rail_rows(selected.side, selected.width, rows), trial)
   if not rail then return {}, {} end
-  local made, err = split(ctx, root, "horizontal", selected.side == "l", selected.width, rail)
+  local direction = selected.side == "b" and "vertical" or "horizontal"
+  local made, err = split(ctx, root, direction, selected.side == "l", selected.width, rail)
   return made, ordered, err
 end
 
 -- Adding a single pane is additive. Never reinterpret or move an existing rail.
 local function fill_rail(ctx, selected, live, cwd, shell, rows)
-  local desired = weights(selected, rows)
+  local desired = weights(selected, rail_rows(live.side, live.width, rows))
   local positions = {}
   for i, role in ipairs(selected.order) do positions[role] = i end
   for _, role in ipairs(selected.order) do
@@ -1152,15 +1165,16 @@ local function diagnose(ctx, window, layer)
   local expected, different
   if selected.wanted.usage and (selected.wanted.outline or selected.wanted.history) then
     local _, tab_rows = tab_cells(ctx, layer, ctx.block_id, true)
-    if tab_rows and tab_rows > 0 then
-      local share = weights(selected, tab_rows)
-      local target = tab_rows * share.usage / (share.usage + (share.outline or 0) + (share.history or 0))
+    local rows_in_rail = tab_rows and rail_rows(live.side, live.width, tab_rows)
+    if rows_in_rail and rows_in_rail > 0 then
+      local share = weights(selected, rows_in_rail)
+      local target = rows_in_rail * share.usage / (share.usage + (share.outline or 0) + (share.history or 0))
       expected = math.max(1, math.floor(target + 0.5))
       -- A lone Usage pane intentionally fills its sidebar. For a stack, allow
       -- one row of rounding and require the divider to disagree too: fonts can
       -- change the terminal's row count without moving any divider.
       different = rows and live.shares.usage < 1 and math.abs(rows - expected) > 1
-        and math.abs(live.shares.usage * tab_rows - target) > 1
+        and math.abs(live.shares.usage * rows_in_rail - target) > 1
     end
   end
   return table.concat({ "ok", live.side, string.format("%.9g", live.width),
@@ -1358,12 +1372,14 @@ if operation then
         -- Preview over the chosen edge when another rail already exists.
         -- Never move or close existing panes just to show the draft.
         local layout
-        layout, ordered = column(here, selected, cwd, shell, rows, true)
+        layout, ordered = column(here, selected, cwd, shell, rail_rows(selected.side, selected.width, rows), true)
         if not layout then return "no_panes" end
         mode = "floating"
+        local bounds = { selected.side == "l" and 0 or 1 - selected.width, 0, selected.width, 1 }
+        if selected.side == "b" then bounds = { 0, 1 - selected.width, 1, selected.width } end
         made = rex.session.new_layer{
           session_id = ctx.session_id, window_id = window.window_id, focus = false, layout = layout,
-          bounds = { selected.side == "l" and 0 or 1 - selected.width, 0, selected.width, 1 },
+          bounds = bounds,
         }
       else
         local root = node_id(layer.layout)

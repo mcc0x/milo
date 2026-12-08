@@ -99,7 +99,9 @@ The receiving application stores aggregate counters, not individual requests. Li
 
 ## In Rex
 
-In a Rex shell run `milo setup`. Pick **Just the tree**, **Project sidebar**, or start from the tab you already arranged. Adjust the individual panes and appearance if needed. Trying the layout does not change your saved default; undo the trial before saving if it isn't what you want.
+In a Rex shell run `milo setup`. Pick **Just the tree**, **Project sidebar**, **Phone**, or start from the tab you already arranged. Adjust the individual panes and appearance if needed. Trying the layout does not change your saved default; undo the trial before saving if it isn't what you want.
+
+**Phone** puts Outline alone below the shell, across the whole width, in 40% of the tab's height. A rail beside the shell suits a desktop window but leaves a phone's shell or Outline only a few columns. To build it yourself, set **Rail side** to **Below** in Setup's **Customize panes** or in Settings; the rail's size is then a share of the tab's height (Short 30%, Medium 40%, Tall 50%), and its panes stack top to bottom as they do beside the shell. Milo uses the layout only where you saved it, as a worktree override or the global default: it never switches layouts because of the device you are looking from, and a Mac and a phone looking at the same session see the same tab. An older Milo cannot read a saved layout below the shell and says so. It refuses each saved layout that holds one, the global default and every worktree override alike, so before going back to an older Milo, save a layout beside the shell in each of them, or remove the worktree overrides that use one.
 
 In Home, the welcome guide and Settings, moving the pointer over a clickable control underlines it without changing your keyboard selection. **Click once** to open a menu, switch sections or change a value. Click **Save** and choose a scope to keep your changes. Terminals without mouse-motion reporting still support the arrow keys and Enter.
 
@@ -353,7 +355,7 @@ The same steps are under **Hosts** in the browser editor: tick the groups, **Cre
 
 **Undo.** `milo settings undo`, or **Undo import** under **Hosts**, restores exactly the files the last import replaced. If a setting it changed has been changed again since, nothing is undone and Milo says so. Only the last import is kept.
 
-**Limits.** One worktree’s settings travel per export, the one you run it in. Importing a layout saves the layout; it does not install the Rex integration on a host that has none, so run `milo setup` there once. Panes that are open read the new settings when you reopen them. A bundle written by a newer Milo is refused with a request to update.
+**Limits.** One worktree’s settings travel per export, the one you run it in. Importing a layout saves the layout; it does not install the Rex integration on a host that has none, so run `milo setup` there once, and it does not update an installed one. When it saves a layout below the shell on a host whose Rex actions are out of date, it says to run `milo setup --repair`, because an earlier Milo's actions cannot arrange that layout. Panes that are open read the new settings when you reopen them. A bundle written by a newer Milo is refused with a request to update.
 
 ### Follow a shell to another computer over SSH
 

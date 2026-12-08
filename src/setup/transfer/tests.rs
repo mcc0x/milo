@@ -244,6 +244,32 @@ fn a_project_follows_its_repository_to_another_path_and_never_a_name_alone() {
 }
 
 #[test]
+fn importing_a_layout_below_the_shell_asks_for_a_repair_of_out_of_date_rex_actions() {
+    use super::super::layout::{self, ListenerEnv};
+    let below = "milo-settings 1\n[global]\nlayout = v1 b 0.40 0.70 2 ohu 100\n";
+    let beside = format!("milo-settings 1\n[global]\nlayout = {RAIL}\n");
+    let host = Host::new();
+    let env = ListenerEnv { config_home: &host.folder.root, state_home: &host.folder.root };
+    let milo = Path::new("/fixture/bin/milo");
+    let report = |bundle: &str| {
+        let plan = host.with(|place| plan(place, bundle, &[])).unwrap();
+        (plan.repair, plan.report("bundle.txt"))
+    };
+
+    host.write("rex.lua", &layout::outdated_rex_lua(&Layout::default(), milo, env));
+    let (repair, text) = report(below);
+    assert!(repair && text.ends_with(&format!("{REPAIR_FOR_BELOW}\n")), "{text}");
+    // A layout beside the shell runs on the earlier actions, and is left to doctor.
+    assert!(!report(&beside).0);
+
+    host.write("rex.lua", &layout::rex_lua(&Layout::default(), milo, env));
+    let (repair, text) = report(below);
+    assert!(!repair && !text.contains("repair"), "{text}");
+    host.write("rex.lua", "-- my own Rex code\n");
+    assert!(!report(below).0, "a custom file is not judged");
+}
+
+#[test]
 fn an_import_stops_when_the_host_changed_after_its_preview() {
     let a = seeded();
     let b = Host::new();

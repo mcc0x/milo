@@ -2,6 +2,7 @@
 -- tab-separated line per session and per window:
 --   session <id> <label>
 --   window <session id> <window id> <label> <left column's share or -> <pane>...
+-- The share is b<bottom row's share> instead when the tab is split top and bottom.
 -- A pane is <block id>|<label>|<milo, shell or other>|<directory or ->, in the
 -- order the tab lays its panes out. Pass milo=PATH to name the binary under test.
 local terminal = "com.superlogical.terminal"
@@ -58,6 +59,7 @@ for _, session in ipairs(listed and listed.sessions or {}) do
       if layer.kind == "tiled" then
         local root = layer.layout and layer.layout.split
         if root and root.direction == "horizontal" then fields[5] = string.format("%.6f", root.ratio) end
+        if root and root.direction == "vertical" then fields[5] = string.format("b%.6f", 1 - root.ratio) end
       end
       walk(layer.layout)
     end

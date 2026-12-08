@@ -677,6 +677,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
         match row {
             Row::Tree => Cell::action("Just the tree", "Just the tree", "Browse files beside your shell."),
             Row::Sidebar => Cell::action("Project sidebar", "Sidebar", "Files, commits and usage beside your shell."),
+            Row::Phone => Cell::action("Phone", "Phone", "Just the tree, below your shell, for Rex on a phone."),
             Row::Capture => Cell::action(
                 "Use this tab’s layout",
                 "Use tab layout",
@@ -699,8 +700,18 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             Row::Side => Cell::choice(
                 "Rail side",
                 "Side",
-                if layout.geometry.side == Side::Left { "Left" } else { "Right" },
-                "Which side of your shell holds Milo panes.",
+                match layout.geometry.side {
+                    Side::Left => "Left",
+                    Side::Right => "Right",
+                    Side::Below => "Below",
+                },
+                "Beside your shell, or below it for a narrow window such as a phone.",
+            ),
+            Row::Width if layout.geometry.side == Side::Below => Cell::choice(
+                "Rail height",
+                "Height",
+                layout.width_name(),
+                "Cycle relative heights. The preview shows the draft percentage.",
             ),
             Row::Width => Cell::choice(
                 "Rail width",

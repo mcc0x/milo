@@ -810,6 +810,61 @@ assert(#closed == close_before + 1 and closed[#closed] == outline.block_id and #
 ok, why = pcall(actions.milo_choose_panes, ctx, { panes = "outline,files" })
 assert(not ok and why == "Choose panes from outline, history and usage." and #closed == close_before + 1)
 rex.ui.pick, pick_answer, on_close = picker, nil, nil
+
+-- A rail below the shell, as on a phone, spans the tab's width. Its size is a
+-- share of the tab's height, and Usage's rows are counted in the rail's rows.
+tiled.layout, tiled.blocks = leaf(shell), { shell }
+sizes[shell.block_id] = { owner = "client:phone", columns = 45, rows = 30 }
+profile_reply.stdout = "v1 b 0.40 0.70 2 ohu 101"
+actions.milo_layout(ctx)
+made = splits[#splits]
+assert(made.direction == "vertical" and made.anchor_id == shell.block_id and made.side == "after")
+near(made.ratio, 0.6)
+assert(made.layout.before.label == outline.label and made.layout.after.label == usage.label)
+near(1 - made.layout.ratio, 2 / 12)
+-- Before any client measures the tab, the rail has its share of the 35 rows
+-- that setup's preview assumes, as the preview shows it.
+sizes[shell.block_id] = nil
+actions.milo_layout(ctx)
+near(1 - splits[#splits].layout.ratio, 2 / 14)
+sizes[shell.block_id] = { owner = "client:phone", columns = 45, rows = 30 }
+profile_reply.stdout = "v1 b 0.40 0.70 2 ohu 100"
+actions.milo_layout(ctx)
+assert(splits[#splits].layout.label == outline.label and splits[#splits].direction == "vertical")
+
+-- That rail is read back as below, and a stack above the shell is not a rail.
+local below = tree("vertical", 0.6, leaf(shell, {0, 0, 1, 0.6}),
+  tree("vertical", 0.7, leaf(outline, {0, 0.6, 1, 0.28}), leaf(history, {0, 0.88, 1, 0.12})))
+tiled.layout, tiled.blocks = below, { shell, outline, history }
+assert(probe{ milo_operation = "capture" } == "ok v1 b 0.400000 0.7 2 ohu 110 700000 300000 0")
+tiled.layout = tree("vertical", 0.4, below.split.after, leaf(shell))
+assert(probe{ milo_operation = "capture" } == "mixed")
+
+-- Adding a pane to it splits the pane beside it, as in a side rail. The shell's
+-- 30 rows are 60% of the tab, so the rail has 20 of the tab's 50.
+tiled.layout = below
+actions.milo_usage(ctx)
+made = splits[#splits]
+assert(made.direction == "vertical" and made.anchor_id == history.block_id and made.layout.label == usage.label)
+near((1 - made.ratio) * 0.3, 2 / 20)
+
+-- Doctor counts Usage's expected rows in the rail's 20 of the tab's 50 rows,
+-- where 40% of the rail caps a ten-row strip at eight.
+tiled.layout = tree("vertical", 0.6, leaf(shell, {0, 0, 1, 0.6}),
+  tree("vertical", 0.6, leaf(outline, {0, 0.6, 1, 0.24}), leaf(usage, {0, 0.84, 1, 0.16})))
+tiled.blocks = { shell, outline, usage }
+sizes[shell.block_id] = { owner = "client:phone", columns = 45, rows = 30 }
+sizes[usage.block_id] = { owner = "client:phone", columns = 45, rows = 8 }
+assert(probe({ milo_operation = "doctor", caller = shell.block_id }, "v1 b 0.4 0.7 10 ohu 101") == "ok b 0.4 8 8 ok none")
+
+-- A trial beside an existing rail floats over the bottom edge.
+assert(probe({ milo_operation = "trial" }, "v1 b 0.4 0.7 2 hou 110")
+  == "ok window:work floating history=block:trial-history outline=block:trial-outline")
+local bounds = floats[#floats].bounds
+assert(bounds[1] == 0 and bounds[3] == 1)
+near(bounds[2], 0.6)
+near(bounds[4], 0.4)
+profile_reply.stdout, sizes[usage.block_id] = "", nil
 tiled.layout, tiled.blocks = leaf(shell), { shell }
 
 -- Automatic sizing requires the owner's measurement and rechecks the shell

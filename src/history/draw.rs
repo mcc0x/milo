@@ -18,6 +18,9 @@ const DOT_COLS: usize = 52;
 const HINT_ROWS: usize = 12;
 const DETAIL_COLS: usize = 28;
 const DETAIL_ROWS: usize = 6;
+/// Up to a phone's width, the focused commit's subject wraps below the list
+/// when its row cuts it off: there is no wider pane to read it in.
+const WRAP_COLS: usize = 60;
 
 impl History {
     pub(super) fn help_page() -> Page {
@@ -111,46 +114,50 @@ impl History {
         let mut detail = [""; DETAIL_ROWS];
         let mut remaining = "";
         let mut detail_rows = 0;
-        if self.focused && s.w <= DETAIL_COLS && room > 0 {
-            let commit = match selected {
-                Some(TimelineRow::Commit(i)) => Some(i),
-                Some(TimelineRow::File(_) | TimelineRow::More) => self.open_index(),
-                _ => None,
-            };
-            if let Some(i) = commit {
-                let subject = &self.entries[i].commit.subject;
-                let start = previous_detail.filter(|detail| detail.commit == i).map_or(0, |detail| detail.start);
+        let commit = match selected {
+            _ if !self.focused || s.w > WRAP_COLS || room == 0 => None,
+            Some(TimelineRow::Commit(i)) => Some(i),
+            Some(TimelineRow::File(_) | TimelineRow::More) => self.open_index(),
+            _ => None,
+        };
+        let mut top = self.list_top(click_offset, list_rows);
+        // Whether the row cut the subject depends on what else it shows: an
+        // age, or an expanded commit's object ID and file count. So draw the
+        // list first and ask the row itself.
+        let cut = self.draw_body(s, body_top, top, commit);
+        if let Some(i) = commit {
+            let subject = &self.entries[i].commit.subject;
+            let start = previous_detail.filter(|detail| detail.commit == i).map_or(0, |detail| detail.start);
+            // A commit scrolled out of the list shows nothing of its subject.
+            let cut = cut.unwrap_or_else(|| str_width(subject) > s.w - 4);
+            if start != 0 || cut {
                 let (first, rest) = wrap_line(&subject[start..], s.w - 4);
-                if start != 0 || !rest.is_empty() {
-                    detail[0] = first;
-                    detail_rows = 1;
-                    remaining = rest;
-                    for line in &mut detail[1..room] {
-                        if remaining.is_empty() {
-                            break;
-                        }
-                        (*line, remaining) = wrap_line(remaining, s.w - 4);
-                        detail_rows += 1;
+                detail[0] = first;
+                detail_rows = 1;
+                remaining = rest;
+                for line in &mut detail[1..room] {
+                    if remaining.is_empty() {
+                        break;
                     }
-                    let next = (!remaining.is_empty()).then(|| subject.len() - remaining.len());
-                    self.detail = Some(super::Detail { commit: i, start, next });
+                    (*line, remaining) = wrap_line(remaining, s.w - 4);
+                    detail_rows += 1;
                 }
+                let next = (!remaining.is_empty()).then(|| subject.len() - remaining.len());
+                self.detail = Some(super::Detail { commit: i, start, next });
             }
         }
-        self.shown -= detail_rows;
-        // Keep the clicked row under the pointer; otherwise the peek can hide
-        // rows without changing the underlying list.
-        let top = click_offset.map_or_else(
-            || self.top.max((self.cursor + list_rows.min(self.shown)).saturating_sub(self.shown)),
-            |offset| self.cursor.saturating_sub(offset.min(self.shown - 1)),
-        );
+        if detail_rows > 0 {
+            self.shown -= detail_rows;
+            top = self.list_top(click_offset, list_rows);
+            s.clear();
+            self.draw_body(s, body_top, top, None);
+        }
         if !compact {
             self.draw_heading(s);
         }
         if dots {
             self.draw_dots(s);
         }
-        self.draw_body(s, body_top, top);
         self.painted = Some(Painted { width: s.w, body_top, top });
         let bottom = body_top + self.shown;
         for (i, line) in detail.into_iter().take(detail_rows).enumerate() {
@@ -166,6 +173,15 @@ impl History {
         if hint {
             self.draw_hint(s);
         }
+    }
+
+    /// Keep the clicked row under the pointer; otherwise the peek can hide
+    /// rows without changing the underlying list.
+    fn list_top(&self, click_offset: Option<usize>, list_rows: usize) -> usize {
+        click_offset.map_or_else(
+            || self.top.max((self.cursor + list_rows.min(self.shown)).saturating_sub(self.shown)),
+            |offset| self.cursor.saturating_sub(offset.min(self.shown - 1)),
+        )
     }
 
     fn draw_heading(&self, s: &mut Screen) {
@@ -272,7 +288,10 @@ impl History {
         }
     }
 
-    fn draw_body(&self, s: &mut Screen, body_top: usize, top: usize) {
+    /// Returns whether the row of commit `watch` cut its subject short, or
+    /// `None` when that row is not in the list's visible rows.
+    fn draw_body(&self, s: &mut Screen, body_top: usize, top: usize, watch: Option<usize>) -> Option<bool> {
+        let mut cut = None;
         let mut ages = Ages::default();
         let open_files = self.open_files();
         let files = open_files.map_or(&[][..], |diff| diff.files.as_slice());
@@ -303,7 +322,10 @@ impl History {
                     } else {
                         ages.draw(s, y, self.entries[index].commit.time)
                     };
-                    self.draw_commit(s, y, end, index);
+                    let short = self.draw_commit(s, y, end, index);
+                    if watch == Some(index) {
+                        cut = Some(short);
+                    }
                 }
                 TimelineRow::File(index) => {
                     let root = self.file_links.then_some(self.repo.root.as_path());
@@ -321,6 +343,7 @@ impl History {
             }
         }
         ui::thumb(s, right, body_top, self.shown, self.rows.len(), top);
+        cut
     }
 
     fn draw_uncommitted(&self, s: &mut Screen, y: usize) {
@@ -330,7 +353,8 @@ impl History {
         s.put_fit(3, y, s.w - 4, &format!("{} {word} to commit", self.uncommitted), bold);
     }
 
-    fn draw_commit(&self, s: &mut Screen, y: usize, end: usize, i: usize) {
+    /// Returns whether the subject was cut short to fit before `end`.
+    fn draw_commit(&self, s: &mut Screen, y: usize, end: usize, i: usize) -> bool {
         let Entry { commit, fresh, .. } = &self.entries[i];
         let bold = Style::PLAIN.bold();
         if *fresh {
@@ -352,6 +376,7 @@ impl History {
         let room = end.saturating_sub(3);
         let used = s.put(3, y, room, &commit.subject[..split], FAINT);
         s.put_fit(3 + used, y, room - used, &commit.subject[split..], style);
+        str_width(&commit.subject) > room
     }
 
     fn draw_hint(&mut self, s: &mut Screen) {

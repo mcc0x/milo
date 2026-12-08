@@ -428,6 +428,27 @@ fn a_long_name_keeps_its_extension_in_a_narrow_heading() {
     assert!(rows[0].contains('…') && rows[0].ends_with(".txt"), "{rows:?}");
 }
 
+#[test]
+fn a_narrow_heading_keeps_the_whole_name_and_a_wide_one_says_what_changed() {
+    let f = Fixture::new();
+    let name = "release-notes-for-the-phone-build.md";
+    f.write(name, "first\n");
+    f.commit("notes");
+    f.write(name, "second\n");
+    let mut reader = Reader::open(&f.root.join(name)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reader.kind == Kind::None {
+        assert!(Instant::now() < deadline, "the file's status did not arrive");
+        drawn(&mut reader, 45, 12);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // On a phone the name says which file it is; the lines already show what changed.
+    let narrow = drawn(&mut reader, 45, 12);
+    assert!(narrow[0].contains(name) && !narrow[0].contains("edited"), "{narrow:?}");
+    let wide = drawn(&mut reader, 100, 12);
+    assert!(wide[0].contains(name) && wide[0].contains("edited"), "{wide:?}");
+}
+
 /// Open opens nothing on Windows, so no file there is a link.
 #[cfg(unix)]
 #[test]

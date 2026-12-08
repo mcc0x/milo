@@ -443,6 +443,8 @@ fn exit_layout_save_reports_failure_and_requires_global_scope_for_auto_arrange()
     assert_eq!(pane.panel, Panel::Tune);
     assert!(pane.rows()[pane.selected] == Row::Side);
 
+    // Right, then Below, then Left again: the saved side.
+    choose(&mut pane, Row::Side);
     choose(&mut pane, Row::Side);
     choose(&mut pane, Row::AutoArrange);
     assert_eq!(pane.key(Key::Char('s')), After::Stay);
@@ -589,6 +591,34 @@ fn presets_and_tuning_change_the_diagram_but_not_the_settings() {
     assert!(tuned.iter().any(|line| line.contains("30% right")));
     assert!(tuned.iter().any(|line| line.contains("Medium")));
     assert!(!f.root.join("init.lua").exists());
+}
+
+#[test]
+fn the_phone_preset_puts_the_outline_alone_below_the_shell() {
+    let f = Fixture::folder();
+    let store = store(&f);
+    let mut pane = Setup::new(Some(store.clone()), true, None, None, |_| panic!("drawing does not call Rex"));
+    pane.tab_size = Some((45, 30));
+    assert_eq!(choose(&mut pane, Row::Phone), After::Stay);
+    assert!(pane.layout == Layout::phone(false));
+    let rows = frame(&mut pane, 110, 27);
+    assert!(rows.iter().any(|line| line.contains("Draft preview  40% below")), "{rows:?}");
+    let work = rows.iter().position(|line| line.contains("Your work")).unwrap();
+    let outline = rows.iter().position(|line| line.contains("Outline")).unwrap();
+    assert!(work < outline, "the shell is above the rail: {rows:?}");
+    assert!(rows[work + 1..outline].iter().any(|line| line.contains("├────")), "{rows:?}");
+    assert!(!rows.iter().any(|line| line.contains("History")));
+    assert_eq!(choose(&mut pane, Row::Tune), After::Stay);
+    let tuned = frame(&mut pane, 110, 27);
+    for label in ["Rail side", "Below", "Rail height", "Medium"] {
+        assert!(tuned.iter().any(|line| line.contains(label)), "missing {label}: {tuned:?}");
+    }
+    assert!(!store.config.exists(), "choosing a preset saves nothing");
+
+    // Setup opens on the preset a saved layout matches.
+    store.save_for(&Layout::phone(false), Scope::Global, None, None, &|_| true).unwrap();
+    let reopened = Setup::new(Some(store), true, None, None, |_| panic!("drawing does not call Rex"));
+    assert!(reopened.rows()[reopened.selected] == Row::Phone);
 }
 
 #[test]
@@ -1177,6 +1207,7 @@ fn hovering_setup_rows_only_matches_rendered_enabled_parts() {
     assert_eq!(pane.hover_span(x, y), None, "keyboard input makes the previous frame stale");
 
     assert_eq!(pane.key(Key::Down), After::Stay);
+    assert_eq!(pane.key(Key::Down), After::Stay);
     let rows = frame(&mut pane, 110, 27);
     let Key::Click(x, y) = click_label(&rows, "Use this tab’s layout") else { unreachable!() };
     assert!(rows[y].starts_with('›'));
@@ -1349,7 +1380,7 @@ fn narrow_rails_keep_tabs_scrolled_rows_and_footer_actions_mouse_accessible() {
 
     // The first row is selected when entering the Layout section; a one-row
     // view must not skip any controls when using the wheel.
-    for label in ["Project sidebar", "Use this tab’s layout", "Customize panes"] {
+    for label in ["Project sidebar", "Phone", "Use this tab’s layout", "Customize panes"] {
         frame(&mut pane, 28, 3);
         assert_eq!(pane.key(Key::WheelDown), After::Stay);
         let rows = frame(&mut pane, 28, 3);

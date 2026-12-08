@@ -60,7 +60,8 @@ struct Pane {
 
 #[derive(Debug)]
 struct Tab {
-    /// The left column's share of the tab when the tab is split side by side.
+    /// The left column's share of the tab when the tab is split side by side,
+    /// or `b` and the bottom row's share when it is split top and bottom.
     left: String,
     panes: Vec<Pane>,
 }
@@ -1007,6 +1008,54 @@ fn rails_follow_their_worktree_through_new_tabs_resizes_renames_and_a_restart() 
     let [fresh, barrier] = scene.a_restart_brings_everything_back(&before, &other_session);
     scene.a_restored_rail_is_remembered_only_if_milo_runs_in_it(&two, &other_session, [&fresh, &barrier]);
     scene.a_restored_rail_needs_confirmation_to_rebuild(&two);
+}
+
+/// The Phone layout puts Outline alone below the shell, across the tab. A new
+/// shell tab gets it, doctor reports the rail's height, and a drag of its
+/// divider is remembered as a height. The lab has no phone to size the tab,
+/// so how the panes look at a phone's width is left to the panes' own tests.
+#[test]
+#[ignore = "needs an installed Rex; starts a disposable server"]
+fn a_phone_layout_puts_the_outline_below_a_new_tabs_shell() {
+    let lab = Lab::start();
+    let [first, _] = lab.worktrees();
+    let [session, named] = lab.new_session("phone", "first tab", &first);
+    lab.alone.borrow_mut().push(named);
+    lab.install(&session, &first);
+    lab.milo(&["layout-profile", "save", "global", "", "v1 b 0.40 0.70 2 ohu 100"]);
+
+    let tab = lab.new_tab(&session, &first);
+    let arranged = || {
+        let view = lab.check();
+        let tab = view.tab(&tab);
+        let [shell, outline] = tab.panes.as_slice() else { return false };
+        tab.left == "b0.400000"
+            && shell.program == "shell"
+            && outline.label == RAIL[0]
+            && outline.program == "milo"
+            && Path::new(&outline.dir) == first
+    };
+    assert!(soon(arranged), "the new tab did not get its Outline below the shell: {:?}", lab.view());
+    let view = lab.view();
+    let [shell, outline] = view.tab(&tab).panes.as_slice() else { unreachable!() };
+
+    let shows = || lab.screen(&session, outline).contains("only-in-first.txt");
+    assert!(soon(shows), "{}", lab.screen(&session, outline));
+
+    let report = lab.in_pane(&lab.milo, &session, &shell.block).current_dir(&first).arg("doctor").output().unwrap();
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("Saved sidebar: 40.0% high, below the shell (global default)"), "{report}");
+    assert!(report.contains("Live sidebar: 40.0% high, below the shell"), "{report}");
+
+    let drag = format!(
+        "{{\"session_id\":\"{session}\",\"direction\":\"vertical\",\"before_block_id\":\"{}\",\
+         \"after_block_id\":\"{}\",\"ratio\":0.5}}",
+        shell.block, outline.block
+    );
+    lab.rex(&["api", "call", "session.resize_pane", &drag]);
+    lab.remembers(&first, "0.500000");
+    let profile = lab.milo(&["layout-profile", "read", first.to_str().unwrap()]);
+    assert!(profile.starts_with("v1 b 0.500000 "), "{profile}");
 }
 
 /// Milo's sidebar panes tell Rex how to start them again, and Rex keeps the

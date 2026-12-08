@@ -738,9 +738,14 @@ impl Reader {
         if matches!(self.source, Source::Working(_)) && self.kind != Kind::None {
             let word = ui::kind_word(self.kind);
             let status = word.len() + 2;
-            if status <= right.saturating_sub(NAME_ROOM) {
+            // The lines show what changed; the name says which file it is,
+            // so in a narrow reader, such as on a phone, the name comes first.
+            let name = self.path.rsplit_once('/').map_or(self.path.as_str(), |(_, name)| name);
+            let icon = if icons::file(self.icons, name).glyph.is_empty() { 0 } else { 2 };
+            let name_room = NAME_ROOM.max(1 + icon + str_width(name) + 2);
+            if status <= right.saturating_sub(name_room) {
                 if let Body::Text(text) = &self.body
-                    && ui::size_width(text.added, text.removed) + status <= right.saturating_sub(NAME_ROOM)
+                    && ui::size_width(text.added, text.removed) + status <= right.saturating_sub(name_room)
                 {
                     right -= ui::size_right(s, right, 0, text.added, text.removed);
                 }
