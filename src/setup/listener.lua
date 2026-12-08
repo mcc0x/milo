@@ -197,37 +197,69 @@ end
 -- Tabs the listener has just arranged, by window ID, with the sizes it asked
 -- for. Rex for Mac's Autobalance splits evens out new panes right after they
 -- open. That is not a resize anyone chose, so it is neither remembered nor
--- left in place: the dividers are put back once, as the app then keeps them.
--- Any other change, and every change after two seconds, is the person's own.
+-- left in place: each divider found exactly at an even split is put back once,
+-- as the app then keeps it. A divider moved anywhere else is the person's,
+-- and only those are remembered. After two seconds every change is theirs.
+-- A listener that restarts in between forgets the tab, so its balancing is
+-- then remembered as before.
 local arranged = {}
 local settle_seconds = 2
 
 local function watch(window_id, asked)
   if not rex.after or not memory.drifted then return end
-  local entry = { asked = asked }
+  local entry = { asked = asked, restored = {} }
   arranged[window_id] = entry
   rex.after(settle_seconds, function()
     if arranged[window_id] == entry then arranged[window_id] = nil end
   end)
 end
 
--- True while the window is being watched and has changed only as the app's
--- balancing does, so that its changes are not saved.
+local function divider(asked, path)
+  local node = asked
+  for side in path:gmatch(".") do node = side == "b" and node.before or node.after end
+  return node
+end
+
+-- One divider at a time, each read afresh just before it moves, so that a
+-- divider someone else moves meanwhile stays where they put it.
+local function restore(session_id, window_id, entry)
+  while true do
+    local window = find_window(rex.session.view{ session_id = session_id }, window_id)
+    local dividers = window and memory.drifted(window, entry.asked)
+    if not dividers then return end
+    local move
+    for _, found in ipairs(dividers) do
+      if found.even and not entry.restored[found.path] then
+        move = found
+        break
+      end
+    end
+    if not move then return end
+    entry.restored[move.path] = true
+    rex.call("session.resize_pane", { session_id = session_id, direction = move.direction, ratio = move.ratio,
+      before_block_id = move.before_block_id, after_block_id = move.after_block_id })
+  end
+end
+
+-- True while the window is being watched, so that observe saves nothing of it.
 local function settle(session_id, window)
   local entry = arranged[window.window_id]
   if not entry then return false end
-  local moves, even = memory.drifted(window, entry.asked)
-  if not moves or not even then
+  local dividers = memory.drifted(window, entry.asked)
+  if not dividers then
     arranged[window.window_id] = nil
     return false
   end
-  if #moves > 0 and not entry.restored then
-    entry.restored = true
-    for _, move in ipairs(moves) do
-      move.session_id = session_id
-      rex.call("session.resize_pane", move)
-    end
+  local moved = {}
+  for _, found in ipairs(dividers) do
+    if not found.even then moved[found.path] = found.now end
   end
+  if next(moved) then
+    local before, after = memory.as_asked(window, entry.asked, {}), memory.as_asked(window, entry.asked, moved)
+    if before and after then resized(session_id, window.window_id, before, after) end
+    for path, ratio in pairs(moved) do divider(entry.asked, path).ratio = ratio end
+  end
+  restore(session_id, window.window_id, entry)
   return true
 end
 

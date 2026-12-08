@@ -10,7 +10,7 @@ local function terminal(method, args)
   process_reads = process_reads + 1
   return processes[args.block_id]
 end
-local remembered, on_profile, on_split, executable, attached
+local remembered, on_profile, on_split, on_resize, executable, attached
 local resizes = {}
 -- A stand-in for `milo tab-title`, which names a project from its directory.
 local titling = { on = false, claims = {}, asks = 0, forgotten = {}, relabels = {},
@@ -106,6 +106,7 @@ rex = {
         local split = find(window.layers[1].layout)
         if split then
           split.ratio = args.ratio
+          if on_resize then on_resize(args) end
           return { revision = revision }
         end
       end
@@ -467,6 +468,13 @@ local function close_auto()
   handlers.window_closed({}, { window_id = "auto" })
 end
 
+local function flush_saves()
+  for _, timer in ipairs(timers) do timer() end
+  timers = {}
+end
+local function rows(width) return width.before.split.ratio, width.before.split.before.split.ratio end
+local column, outline_rows = 0.96, 0.7
+
 local width = arrange_auto()
 changed()
 assert(#resizes == 0, "a rail that kept its sizes is left alone")
@@ -474,15 +482,15 @@ evened(width)
 changed()
 assert(#resizes == 3, "every divider the app moved is put back")
 assert(resizes[1].direction == "horizontal" and resizes[1].ratio == 0.20 and resizes[1].after_block_id == "auto")
-assert(width.ratio == 0.20 and math.abs(width.before.split.ratio - 0.96) < 0.000001)
+local share, inner = rows(width)
+assert(width.ratio == 0.20 and math.abs(share - column) < 0.000001 and math.abs(inner - outline_rows) < 0.000001)
 changed()
--- Evened out again: the person's Autobalance wins the second time.
+-- Evened out again: each divider is put back once, so the person's Autobalance wins the second time.
 evened(width)
 changed()
 assert(#resizes == 3)
-for _, timer in ipairs(timers) do timer() end
+flush_saves()
 assert(#saves == 0, "neither the app's balancing nor putting it back is a resize to remember")
-timers = {}
 width.ratio = 0.3
 changed()
 close_auto()
@@ -496,6 +504,78 @@ changed()
 assert(#resizes == 0)
 close_auto()
 assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.200000 ") and saves[1][5]:match("^v1 l 0%.300000 "))
+
+-- The app evens out the rail and the person drags its width before the
+-- listener sees either. Only the width is theirs: the rows go back, and the
+-- even rows are not remembered.
+width = arrange_auto()
+changed()
+evened(width)
+width.ratio = 0.3
+changed()
+assert(#resizes == 2 and width.ratio == 0.3)
+share, inner = rows(width)
+assert(math.abs(share - column) < 0.000001 and math.abs(inner - outline_rows) < 0.000001)
+flush_saves()
+assert(#saves == 1 and saves[1][5]:match("^v1 l 0%.300000 "), saves[1] and saves[1][5])
+assert(not saves[1][5]:find("333333"), "even rows must not be remembered")
+assert(saves[1][4]:gsub("^v1 l %S+", "") == saves[1][5]:gsub("^v1 l %S+", ""), "only the width changed")
+close_auto()
+
+-- Only a divider exactly at an even split is the app's. With or without
+-- Autobalance, a drag that is near it but changes the saved size is the person's.
+width = arrange_auto()
+changed()
+width.ratio = 0.2005
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 1 and saves[1][5]:match("^v1 l 0%.200500 "))
+width = arrange_auto()
+changed()
+width.ratio = 0.4995
+changed()
+close_auto()
+assert(#resizes == 0 and width.ratio == 0.4995 and #saves == 1 and saves[1][5]:match("^v1 l 0%.499500 "))
+-- A change too small to show in the saved size is neither put back nor saved.
+width = arrange_auto()
+changed()
+width.ratio = 0.2000001
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 0)
+
+-- Another client moves a row while Milo puts the width back. Each divider is
+-- read again just before it moves, so the row stays where the person put it.
+width = arrange_auto()
+changed()
+evened(width)
+on_resize = function()
+  on_resize = nil
+  width.before.split.before.split.ratio = 0.61
+end
+changed()
+share, inner = rows(width)
+assert(#resizes == 2 and width.ratio == 0.20 and math.abs(share - column) < 0.000001 and inner == 0.61)
+changed()
+flush_saves()
+assert(#saves == 1 and saves[1][5]:match("^v1 l 0%.200000 ") and not saves[1][5]:find("333333"))
+assert(saves[1][4] ~= saves[1][5], "the row the person moved is remembered")
+close_auto()
+
+-- The app's balancing can arrive in steps: the width in one view, the rows in
+-- a later one. Each divider is put back when it is found evened out.
+width = arrange_auto()
+changed()
+width.ratio = 0.5
+changed()
+assert(#resizes == 1 and width.ratio == 0.20)
+evened(width)
+width.ratio = 0.20
+changed()
+share, inner = rows(width)
+assert(#resizes == 3 and math.abs(share - column) < 0.000001 and math.abs(inner - outline_rows) < 0.000001)
+close_auto()
+assert(#saves == 0)
 saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 
 -- With auto-arrange off, the listener keeps tracking manually arranged rails.

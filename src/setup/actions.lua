@@ -874,16 +874,18 @@ if ... == "listener" then
   -- Rex for Mac's Autobalance splits evens out a tab's panes just after they
   -- open, so a rail Milo has just made lands at half the tab, its panes in
   -- equal rows. The app keeps a divider moved after that, as it keeps one that
-  -- was dragged. Given the sizes Milo asked for, list the dividers that moved
-  -- since, each as a session.resize_pane request that puts it back. The second
-  -- result says whether every one of them now sits where an even split puts it,
-  -- which a drag almost never does. Nil if the tab no longer holds the splits
-  -- Milo made.
+  -- was dragged. Given the sizes Milo asked for, list the dividers whose saved
+  -- size (to six decimals) has changed since. Each has its place in the tree
+  -- (`path`: "" beside the shell, then "b" or "a" per side), the ratio asked
+  -- for and the ratio now, whether it sits exactly where an even split puts it,
+  -- and the blocks on each side for a session.resize_pane request. Nil if the
+  -- tab no longer holds the splits Milo made.
+  local function micro(ratio) return math.floor(ratio * 1000000 + 0.5) end
   local function drifted(window, asked)
     if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
     local layer = tiled(window)
     if not layer then return end
-    local moves, even = {}, true
+    local dividers = {}
     local function first(node)
       while node.split do node = node.split.before end
       return node.block_id
@@ -896,24 +898,42 @@ if ... == "listener" then
       if split.direction == direction then return before + after end
       return math.max(before, after)
     end
-    local function walk(node, want)
+    local function walk(node, want, path)
       if not node then return false end
       if not want.direction then return node.block_id ~= nil end
       local split = node.split
       if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
-      if math.abs(split.ratio - want.ratio) > 0.001 then
+      if micro(split.ratio) ~= micro(want.ratio) then
         local before = across(split.before, want.direction)
         local share = before / (before + across(split.after, want.direction))
-        even = even and math.abs(split.ratio - share) <= 0.001
-        moves[#moves + 1] = { direction = want.direction, ratio = want.ratio,
+        dividers[#dividers + 1] = { path = path, direction = want.direction, ratio = want.ratio, now = split.ratio,
+          even = math.abs(split.ratio - share) < 1e-9,
           before_block_id = first(split.before), after_block_id = first(split.after) }
       end
-      return walk(split.before, want.before) and walk(split.after, want.after)
+      return walk(split.before, want.before, path .. "b") and walk(split.after, want.after, path .. "a")
     end
-    if walk(layer.layout, asked) then return moves, even end
+    if walk(layer.layout, asked, "") then return dividers end
   end
 
-  local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted }
+  -- The snapshot the window would give with the sizes Milo asked for, except
+  -- for the dividers in `moved` (ratios by path). Only for a window `drifted`
+  -- accepts.
+  local function as_asked(window, asked, moved)
+    local layer = tiled(window)
+    local function copy(node, want, path)
+      if not want.direction then return node end
+      local split = node.split
+      return { split = { split_id = split.split_id, direction = split.direction, ratio = moved[path] or want.ratio,
+        before = copy(split.before, want.before, path .. "b"), after = copy(split.after, want.after, path .. "a") } }
+    end
+    local copied = {}
+    for key, value in pairs(layer) do copied[key] = value end
+    copied.layout = copy(layer.layout, asked, "")
+    return snapshot({ window_id = window.window_id, layers = { copied } })
+  end
+
+  local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted,
+    as_asked = as_asked }
 
   -- Tab titles come from process names and directories only. A terminal's
   -- title, screen and status text can hold a prompt, so none of them is read.
