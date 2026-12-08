@@ -952,6 +952,35 @@ local function peek(ctx, closing)
   end
 end
 
+-- What Rex would do with the sidebar's panes if its server restarted now:
+-- "trusted" when a resume rule trusts every pane's report, "none" when a pane
+-- has not reported, Rex's own reason when a report is not trusted, and "-"
+-- when this Rex keeps no resume records.
+local function resume_state(ctx, live)
+  local state
+  for _, role in ipairs(roles) do
+    local block = live.present[role]
+    if block then
+      local ok, reply = pcall(terminal_call, ctx, block, "program_resume_records")
+      if not ok or type(reply) ~= "table" or type(reply.records) ~= "table" then return "-" end
+      local chosen
+      for _, record in ipairs(reply.records) do
+        if type(record) == "table" and record.chosen then chosen = record end
+      end
+      local this = "none"
+      if chosen and chosen.trusted == true then
+        this = "trusted"
+      elseif chosen then
+        local reason = chosen.untrusted_reason
+        this = type(reason) == "string" and reason:match("^[a-z_]+$") or "untrusted"
+      end
+      -- One pane that will come back as a shell decides what Doctor says.
+      if state == nil or state == "trusted" then state = this end
+    end
+  end
+  return state or "-"
+end
+
 local function diagnose(ctx, window, layer)
   if window.zoomed_block_id then return "zoomed" end
   local live, why = inspect_rail(layer)
@@ -981,7 +1010,8 @@ local function diagnose(ctx, window, layer)
     end
   end
   return table.concat({ "ok", live.side, string.format("%.9g", live.width),
-    usage and (rows or "-") or "absent", expected or "-", different and "different" or "ok" }, " ")
+    usage and (rows or "-") or "absent", expected or "-", different and "different" or "ok",
+    resume_state(ctx, live) }, " ")
 end
 
 -- Registers an action that works only in sessions of this computer's Rex
