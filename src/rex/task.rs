@@ -91,19 +91,24 @@ pub(crate) struct Carried {
 
 /// Runs that host's `milo` with `args` in a session of its own there, waits
 /// for it to end, reads its terminal and ends the session. The host finds
-/// `milo` on its own search path. `None` when the host could not be asked.
+/// `milo` on its own search path. `None` once the host has been asked but
+/// its answer, or the launcher's screen, was lost: the launcher may have
+/// started the task by then, so the caller must not say nothing was made.
 pub(crate) fn carry(host: &OsStr, args: &[OsString]) -> Option<Carried> {
     let mut command = rex(Some(host))?;
     command.args(["new", "milo-task", "--keep-open", "--json", "--", "milo"]).args(args);
     let (session, block) = parse_created(&probe_output(&mut command, WAIT)?)?;
-    let mut wait = rex(Some(host))?;
-    wait.args(["wait", "--for", CARRY_FOR, "-s", &session, &block]);
-    let succeeded = finished(wait.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), CARRY_WAIT);
-    let mut capture = rex(Some(host))?;
-    capture.args(["capture", "--trim", "--unwrap", "-s", &session, "-b", &block]);
-    let screen = probe_output(&mut capture, WAIT).and_then(|screen| String::from_utf8(screen).ok());
+    let screen = rex(Some(host)).and_then(|mut wait| {
+        wait.args(["wait", "--for", CARRY_FOR, "-s", &session, &block]);
+        let succeeded = finished(wait.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), CARRY_WAIT);
+        let mut capture = rex(Some(host))?;
+        capture.args(["capture", "--trim", "--unwrap", "-s", &session, "-b", &block]);
+        let screen = probe_output(&mut capture, WAIT).and_then(|screen| String::from_utf8(screen).ok())?;
+        Some(Carried { succeeded, screen })
+    });
+    // The launcher's own session ends even when its screen could not be read.
     let _ = rex(Some(host)).and_then(|mut kill| probe_output(kill.args(["kill", &session]), WAIT));
-    Some(Carried { succeeded, screen: screen? })
+    screen
 }
 
 #[cfg(test)]
