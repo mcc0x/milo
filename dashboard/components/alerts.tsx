@@ -2,12 +2,12 @@
 
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ChoiceSetting, SwitchSetting } from "./controls";
-import HostedAlertsSetup from "./hosted-alerts-setup";
+import HostedAlertsSetup, { DestinationRemoval } from "./hosted-alerts-setup";
 import { useSession, type TelegramChat } from "./session";
 import IntegrationSwitch from "./integration-switch";
 import "./alerts.css";
 
-const destinations = [["telegram", "Telegram"], ["discord", "Discord"]] as const;
+const destinations = [["telegram", "Telegram"], ["discord", "Discord"], ["ntfy", "ntfy"]] as const;
 const events = [
   ["blocked", "Waiting for you", "A program is blocked on a permission, a question or a sign-in."],
   ["error", "Reported an error", "A program says it failed."],
@@ -19,6 +19,11 @@ const content = [["metadata", "Kind and program name"], ["text", "Also program t
 const noticeDisclosure = "Milo can send a short notice when forwarding is turned on, paused, or recovers. Notices don’t include Rex alerts or program text, and they never include Rex origin labels. A pause notice may not arrive.";
 
 type Destination = (typeof destinations)[number][0];
+
+/** "A", "A and B", or "A, B and C". */
+export function listing(names: readonly string[]) {
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] ?? "";
+}
 type DestinationEditor = "closed" | "list" | Destination;
 type Field = "forwarding" | "notices" | "content" | "origin" | "test" | "forget" | "forget_local" | Destination | `events.${(typeof events)[number][0]}`;
 
@@ -33,11 +38,12 @@ function AlertGroup({ id, title, children }: { id: string; title: string; childr
 
 // A masked text control avoids password-manager prompts. No name or default
 // value for a secret: it can leave the form only through the explicit POST.
-function DestinationInput({ id, label, disabled, secret = false, initial, onInput, children }: {
+function DestinationInput({ id, label, disabled, secret = false, optional = false, initial, onInput, children }: {
   id: string;
   label: string;
   disabled: boolean;
   secret?: boolean;
+  optional?: boolean;
   initial?: string;
   onInput?: () => void;
   children?: ReactNode;
@@ -47,7 +53,7 @@ function DestinationInput({ id, label, disabled, secret = false, initial, onInpu
       <label className="setting-label" htmlFor={id}>{label}</label>
       <div className={children ? "alerts-entry" : undefined}>
       <input type="text" id={id} className={secret ? "masked" : undefined} placeholder={secret ? " " : undefined}
-        autoComplete="off" autoCapitalize="off" spellCheck={false} required disabled={disabled} defaultValue={initial} onInput={onInput} />
+        autoComplete="off" autoCapitalize="off" spellCheck={false} required={!optional} disabled={disabled} defaultValue={initial} onInput={onInput} />
         {children}
       </div>
     </div>
@@ -179,8 +185,8 @@ export default function Alerts() {
   useLayoutEffect(() => {
     const previous = previousPage.current;
     previousPage.current = editor;
-    if (editor === "discord" || editor === "telegram") manager.current?.querySelector<HTMLElement>("h2")?.focus();
-    else if (editor === "list" && (previous === "discord" || previous === "telegram"))
+    if (editor !== "closed" && editor !== "list") manager.current?.querySelector<HTMLElement>("h2")?.focus();
+    else if (editor === "list" && previous !== "closed" && previous !== "list")
       manager.current?.querySelector<HTMLElement>(`#alerts-edit-${previous}`)?.focus();
   }, [editor]);
   const alerts = state.alerts;
@@ -191,7 +197,7 @@ export default function Alerts() {
   const localForgetLabel = `Forget on ${forgetHost}`;
   const active = destinations.filter(([name]) => alerts[name].active);
   const saved = destinations.filter(([name]) => alerts[name].saved);
-  const targetLabels = { telegram: `Telegram chat ${alerts.telegram.chat}`, discord: "Discord channel" };
+  const targetLabels = { telegram: `Telegram chat ${alerts.telegram.chat}`, discord: "Discord channel", ntfy: "ntfy topic" };
   const targets = (active.length ? active : saved).map(([name]) => targetLabels[name]);
   const destinationsOpen = editor !== "closed";
   const actionError = localError || operationWarning;
@@ -237,6 +243,19 @@ export default function Alerts() {
     if (!busy) send("discord", valueOf(event.currentTarget, "alerts-discord-link"));
   }
 
+  function saveNtfy(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const token = valueOf(event.currentTarget, "alerts-ntfy-token");
+    send("ntfy", { link: valueOf(event.currentTarget, "alerts-ntfy-link"), token: token || null });
+  }
+
+  function forget(name: Destination, label: string) {
+    confirm(`Forget ${label}?`,
+      `This removes the saved ${label} destination and its secret from ${alerts?.place}. Forwarding to it ends.`,
+      "Forget", () => send("forget", name));
+  }
+
   function toggleForwarding(destination: Destination) {
     if (!alerts) return;
     const {active, consent, notices} = alerts[destination];
@@ -269,11 +288,11 @@ export default function Alerts() {
         <div className="alerts-destination">
           <div className="alerts-destination-copy">
             <div className="alerts-destination-line">
-              <p className="setting-label">{targets.length ? targets.join(" and ") : "No destination"}</p>
+              <p className="setting-label">{targets.length ? listing(targets) : "No destination"}</p>
               <span className="setting-detail alerts-status" id="group-alerts-status" role="status"
                 data-running={alerts.running}>{alerts.health}</span>
             </div>
-            {!targets.length ? <p className="setting-detail">Connect a chat or channel. Forwarding stays off until you turn it on.</p> : null}
+            {!targets.length ? <p className="setting-detail">Connect a chat, channel or topic. Forwarding stays off until you turn it on.</p> : null}
             {alerts.note ? <p className="setting-detail disclosure-text">{alerts.note}</p> : null}
           </div>
           <div className="button-row">
@@ -311,6 +330,7 @@ export default function Alerts() {
                           onClick={() => showEditor(name)}>
                           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                             {name === "telegram" ? <path d="M21.5 3.7 18 20.1c-.2.9-.8 1.1-1.5.6l-5.3-3.9-2.5 2.4.4-4.8L18 6.6c.4-.4.1-.6-.4-.3L6.5 13.2 2 11.8c-1-.3-1-1 .2-1.5L20.5 3.3c.7-.3 1.2-.1 1 .4Z"/> :
+                              name === "ntfy" ? <path d="M12 2.5a6 6 0 0 0-6 6v3.8L4 16v1.5h16V16l-2-3.7V8.5a6 6 0 0 0-6-6Zm-2.6 16.5a2.7 2.7 0 0 0 5.2 0Z"/> :
                               <path fillRule="evenodd" d="M8.5 4.5c-1.6.2-3 .7-4.1 1.3C2 9.4 1.1 13.3 1.5 17c1.6 1.2 3.2 2 5.1 2.5l1.1-1.7-1.7-.9.4-.3c3.5 1.6 7.7 1.6 11.2 0l.4.3-1.7.9 1.1 1.7c1.9-.5 3.5-1.3 5.1-2.5.4-3.7-.5-7.6-2.9-11.2-1.1-.6-2.5-1.1-4.1-1.3l-.6 1.2a15 15 0 0 0-5.8 0ZM8.4 14.6a1.6 2 0 1 1 0-4 1.6 2 0 1 1 0 4Zm7.2 0a1.6 2 0 1 1 0-4 1.6 2 0 1 1 0 4Z"/>}
                           </svg>
                           <span>{label}<small>{active ? alerts.health : saved ? "Forwarding off" : "Not connected"}</small></span>
@@ -346,7 +366,27 @@ export default function Alerts() {
                   <div key={name}>
                     {alerts[name].saved ? <p className="setting-detail alerts-saved-destination">Saved destination{name === "telegram" ? ` · ${alerts.telegram.chat}` : ""}</p> : null}
                     {alerts[name].notices ? <p className="setting-detail">Replacing this destination turns off its lifecycle notices.</p> : null}
-                    {name === "telegram" && alerts.telegram.needs_local_forget ? (
+                    {name === "ntfy" ? (
+                      <div className="alerts-setup">
+                        <form id="alerts-ntfy" className="secret-form alerts-form alerts-ntfy-form" autoComplete="off" ref={form}
+                          onSubmit={saveNtfy}>
+                          <ol className="setting-detail alerts-steps" aria-label="ntfy setup steps">
+                            <li>In the ntfy app, subscribe to a topic on <strong>ntfy.sh</strong> or on your own server. Anyone who knows an open topic’s name can read it, so choose one that’s hard to guess.</li>
+                            <li>Paste the topic’s HTTPS link, such as https://ntfy.sh/your-topic.</li>
+                            <li>If only some may publish to the topic, also paste an access token. It begins with tk_.</li>
+                          </ol>
+                          <DestinationInput id="alerts-ntfy-link" label="Topic link" disabled={busy} secret />
+                          <DestinationInput id="alerts-ntfy-token" label="Access token (optional)" disabled={busy} secret optional>
+                            <DestinationSave name="ntfy" label="ntfy" disabled={busy} />
+                          </DestinationInput>
+                        </form>
+                        <p className="setting-detail">{alerts.ntfy.active ?
+                          "Saving this replacement turns off forwarding to ntfy. Turn it back on when you’re ready." :
+                          "Saving does not turn forwarding on."}</p>
+                        {alerts.ntfy.saved ? <DestinationRemoval provider="ntfy" label={label} busy={busy}
+                          forget={() => forget(name, label)} /> : null}
+                      </div>
+                    ) : name === "telegram" && alerts.telegram.needs_local_forget ? (
                       <div className="alerts-setup alerts-local-forget">
                         <p className="setting-detail">Milo can’t disconnect this Telegram connection using the current relay. Return to the original relay if possible, or forget the connection on {forgetHost} before connecting again.</p>
                         <button type="button" className="button alerts-forget" id="alerts-forget-telegram-local"
@@ -354,9 +394,7 @@ export default function Alerts() {
                       </div>
                     ) : <HostedAlertsSetup provider={name} label={label} busy={busy}
                       replacingActive={alerts[name].active}
-                      forget={alerts[name].saved ? () => confirm(`Forget ${label}?`,
-                        `This removes the saved ${label} destination and its secret from ${alerts.place}. Forwarding to it ends.`,
-                        "Forget", () => send("forget", name)) : undefined}>
+                      forget={alerts[name].saved ? () => forget(name, label) : undefined}>
                       {name === "telegram" ? (
                         <TelegramSetup form={form} busy={busy} savedChat={alerts.telegram.chat} save={saveTelegram} />
                       ) : (
