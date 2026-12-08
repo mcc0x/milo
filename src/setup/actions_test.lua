@@ -428,7 +428,7 @@ tiled.layout = tree("vertical", 0.6, leaf(shell, {0, 0, 1, 0.6}),
 tiled.blocks = { shell, outline, usage }
 sizes[shell.block_id] = { owner = "client:phone", columns = 45, rows = 30 }
 sizes[usage.block_id] = { owner = "client:phone", columns = 45, rows = 8 }
-assert(probe({ milo_operation = "doctor", caller = shell.block_id }, "v1 b 0.4 0.7 10 ohu 101") == "ok b 0.4 8 8 ok")
+assert(probe({ milo_operation = "doctor", caller = shell.block_id }, "v1 b 0.4 0.7 10 ohu 101") == "ok b 0.4 8 8 ok none")
 
 -- A trial beside an existing rail floats over the bottom edge.
 assert(probe({ milo_operation = "trial" }, "v1 b 0.4 0.7 2 hou 110")
