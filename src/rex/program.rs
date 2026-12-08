@@ -177,10 +177,32 @@ pub(super) fn for_project(root: &Path) -> Option<PathBuf> {
 
 /// The `rex` that says whether a native action may run for a project. Prefer the executable
 /// the kernel reports for a direct Rex parent. Otherwise use an absolute PATH entry, never a
-/// launcher or executable in the project.
+/// launcher or executable in the project. Either may be Rex for Mac's own, in the folder of apps.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn native(root: &Path, cwd: &Path, parent: Option<&Path>, path: &OsStr) -> Option<PathBuf> {
-    trusted::find("rex", Some(root), cwd, parent, path)
+    trusted::find("rex", Some(root), cwd, parent, path).or_else(|| in_applications(root, cwd, parent, path, apps().1))
+}
+
+/// A `rex` that the direct Rex parent or a PATH entry names below the folder of apps. The
+/// system lets its administrators write to that folder, so `trusted::find` refuses everything
+/// in it, Rex for Mac included. Such a `rex` is held instead to what `trusted::file` asks of
+/// Rex for Mac for every other Rex call: the folder of apps is root's and not everyone's to
+/// write to, and everything below it is root's or this user's alone.
+#[cfg(any(target_os = "macos", test))]
+fn in_applications(
+    root: &Path,
+    cwd: &Path,
+    parent: Option<&Path>,
+    path: &OsStr,
+    applications: Option<&Path>,
+) -> Option<PathBuf> {
+    let applications = applications?;
+    let parent = parent.filter(|file| file.file_name() == Some(OsStr::new("rex"))).map(Path::to_owned);
+    parent
+        .into_iter()
+        .chain(std::env::split_paths(path).map(|folder| folder.join("rex")))
+        .filter(|file| file.is_absolute() && file.starts_with(applications))
+        .find_map(|file| trusted::file(&file, Some(root), cwd, Some(applications)))
 }
 
 /// Where Rex for Mac may be, and the folder of apps when the app is the one installed there.
@@ -396,5 +418,30 @@ mod tests {
         fs::set_permissions(helpers, fs::Permissions::from_mode(0o777)).unwrap();
         assert_eq!(lab.search(None, &[], None, &home).found, None, "a folder in the app that others can change");
         fs::set_permissions(helpers, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[test]
+    fn native_opening_takes_a_rex_in_the_folder_of_apps_only_when_root_keeps_that_folder() {
+        let lab = Lab::new();
+        let home = lab.dir.root.join("home");
+        fs::create_dir(&home).unwrap();
+        let rex = lab.rex("Applications/Rex.app/Contents/MacOS/rex");
+        let path = std::env::join_paths([rex.parent().unwrap()]).unwrap();
+        let applications = lab.dir.root.join("Applications").canonicalize().unwrap();
+        let in_applications =
+            |parent, applications| super::in_applications(&lab.project, &home, parent, &path, applications);
+        assert_eq!(in_applications(Some(rex.as_path()), None), None, "a development build has no folder of apps");
+        assert_eq!(in_applications(Some(rex.as_path()), Some(applications.as_path())), None, "not root's folder");
+        // A Mac's temporary folders lie below root's own folders, as an app does below /Applications.
+        if cfg!(target_os = "macos") {
+            assert_eq!(in_applications(Some(rex.as_path()), Some(Path::new("/"))), Some(rex.clone()), "the parent");
+            assert_eq!(in_applications(None, Some(Path::new("/"))), Some(rex.clone()), "a PATH entry");
+            assert_eq!(super::native(&lab.project, &home, Some(&rex), &path), Some(rex.clone()));
+            let in_project = lab.rex("project/src/rex");
+            assert_eq!(
+                in_applications(Some(in_project.as_path()), Some(Path::new("/"))),
+                Some(rex),
+                "never the project's"
+            );
+        }
     }
 }
