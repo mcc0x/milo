@@ -64,9 +64,6 @@ pub enum Key {
     Focus(bool),
     /// The terminal reported its default background colour.
     Background([u8; 3]),
-    /// The terminal switched between its light and dark appearance, so its
-    /// background may have changed.
-    Appearance,
     /// The terminal said whether it can show pictures.
     Pictures(bool),
     /// The terminal reported the size of one cell in pixels: width, height.
@@ -126,6 +123,8 @@ pub struct Input {
     pending: Vec<u8>,
     /// An overlong sequence is ignored through its terminator, not decoded as keys.
     discard: Option<Sequence>,
+    /// The terminal's device report arrived, so exit need not drain replies.
+    answered: bool,
     paste: Paste,
 }
 
@@ -180,18 +179,15 @@ impl Input {
         self.paste.done.pop_front().flatten()
     }
 
-    /// Reads and drops input until `until`, or sooner once the terminal has
-    /// given the `owed` device reports that end the answers to what it was
-    /// asked. An answer left unread would be the shell's to read once the
-    /// keyboard is its again.
-    pub fn drain_answers(&mut self, keyboard: &mut Keyboard, until: Instant, mut owed: usize) {
+    /// Reads and drops input until the terminal's last answer or `until`. An
+    /// answer left unread would be the shell's to read once the keyboard is its again.
+    pub fn drain_answers(&mut self, keyboard: &mut Keyboard, until: Instant) {
         let mut keys = Vec::new();
-        while owed > 0 && wait_for_sequence(keyboard, until) {
+        while !self.answered && wait_for_sequence(keyboard, until) {
             self.receive(keyboard, &mut keys);
             if keys.contains(&Key::Eof) {
                 return;
             }
-            owed = owed.saturating_sub(keys.iter().filter(|key| **key == Key::Answered).count());
             keys.clear();
         }
     }
@@ -231,6 +227,7 @@ impl Input {
     }
 
     fn feed(&mut self, bytes: &[u8], keys: &mut Vec<Key>) {
+        let decoded = keys.len();
         if self.pending.is_empty() {
             let left = decode_input(bytes, &mut self.discard, &mut self.paste, keys);
             self.pending.extend_from_slice(left);
@@ -240,6 +237,7 @@ impl Input {
             let used = self.pending.len() - left;
             self.pending.drain(..used);
         }
+        self.answered |= keys[decoded..].contains(&Key::Answered);
         if self.pending.len() >= READ_SIZE
             && let Some(sequence) = Sequence::of(&self.pending[1..])
         {
@@ -510,8 +508,6 @@ fn csi(params: &[u8], fin: u8) -> Option<Key> {
         }
         // The terminal describing itself: asked for last, so it ends the answers.
         b'c' if params.starts_with(b"?") => Key::Answered,
-        // A colour scheme report, "?997;1n" for dark or "?997;2n" for light.
-        b'n' if matches!(params, b"?997;1" | b"?997;2") => Key::Appearance,
         b'~' => match params.split(|&c| c == b';').next()? {
             b"1" | b"7" => Key::Home,
             b"3" => Key::Delete,
@@ -735,26 +731,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_colour_scheme_report_is_an_appearance_change_and_nothing_else_is() {
-        let mut input = Input::default();
-        let mut keys = Vec::new();
-        input.feed(b"\x1b[?997;1na\x1b[?997;2nb\x1b[?997;3nc\x1b[997;1nd\x1b[?996ne", &mut keys);
-        input.finish(&mut keys);
-        assert_eq!(
-            keys,
-            [
-                Key::Appearance,
-                Key::Char('a'),
-                Key::Appearance,
-                Key::Char('b'),
-                Key::Char('c'),
-                Key::Char('d'),
-                Key::Char('e')
-            ]
-        );
     }
 
     #[test]
