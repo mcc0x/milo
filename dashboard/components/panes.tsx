@@ -39,6 +39,9 @@ export default function Panes() {
           choices={marks} disabled={disabled} onChange={value => edit('appearance.static_marks', value)} />
         <ChoiceSetting field="appearance.text_git_marks" label="Git status marks" value={draftValue<boolean>('appearance.text_git_marks')}
           choices={gitMarks} disabled={disabled} onChange={value => edit('appearance.text_git_marks', value)} />
+        <SwitchSetting field="appearance.file_links" label="File links in Rex" detail="Name files as links that Rex opens on ⌘-click."
+          checked={draftValue<boolean>('appearance.file_links')}
+          disabled={disabled} onChange={checked => edit('appearance.file_links', checked)} />
       </SettingSection>
     </GroupCard>
   );

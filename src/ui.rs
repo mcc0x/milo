@@ -1,5 +1,7 @@
 //! Shares headings, status styles, icons and scroll thumbs across screens.
 
+use std::path::Path;
+
 use crate::git::{Kind, PendingFile};
 use crate::icons::{self, Icon};
 use crate::keys::Key;
@@ -163,6 +165,16 @@ pub fn file_name(
         }
     }
     used
+}
+
+/// Makes the `width` columns from `x` that `file_name` drew a link to the file
+/// in the worktree at `root`, unless the file is gone. Without a root, draws no link.
+pub fn link_file_name(s: &mut Screen, x: usize, y: usize, width: usize, f: &PendingFile, root: Option<&Path>) {
+    if let Some(root) = root
+        && f.kind != Kind::Deleted
+    {
+        s.link_file(x, y, width, &root.join(&f.path));
+    }
 }
 
 /// Keeps the selected row visible without scrolling past the last full page.

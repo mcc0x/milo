@@ -191,6 +191,8 @@ pub struct History {
     follow_new: bool,
     icons: IconMode,
     text_git_marks: bool,
+    /// Whether file rows are links that Rex can open.
+    file_links: bool,
     promotion: Option<(ProjectMode, Option<&'static str>)>,
     opener: OpenReader,
     reading: Option<Reader>,
@@ -229,6 +231,7 @@ impl History {
             follow_new: false,
             icons: if cfg!(test) { IconMode::Plain } else { IconMode::Nerd },
             text_git_marks: false,
+            file_links: true,
             promotion: None,
             opener: OpenReader::new(inside_rex),
             reading: None,
@@ -259,9 +262,10 @@ impl History {
         self
     }
 
-    pub fn with_appearance(mut self, icons: IconMode, text_git_marks: bool) -> Self {
-        self.icons = icons;
-        self.text_git_marks = text_git_marks;
+    pub fn with_appearance(mut self, prefs: &Preferences) -> Self {
+        self.icons = prefs.icons.effective();
+        self.text_git_marks = prefs.text_git_marks;
+        self.file_links = prefs.file_links;
         self
     }
 
@@ -275,6 +279,7 @@ impl History {
                 self.follow_new = prefs.history_follow_new;
                 self.icons = prefs.icons.effective();
                 self.text_git_marks = prefs.text_git_marks;
+                self.file_links = prefs.file_links;
             }
             self.repo = repo.for_history();
         } else if self.refresh_away {

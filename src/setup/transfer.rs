@@ -77,7 +77,7 @@ impl Group {
     /// The preference keys of the group. The layout is one line of its own.
     const fn keys(self) -> &'static [&'static str] {
         match self {
-            Self::Appearance => &["icons", "static_marks", "text_git_marks"],
+            Self::Appearance => &["icons", "static_marks", "text_git_marks", "file_links"],
             Self::Workflow => &["project_mode", "follow_activity", "changes_only", "history_follow_new"],
             Self::Usage => &["usage_large_figures", "usage_codex", "usage_claude", "usage_opencode"],
             Self::Layout => &[],
@@ -97,6 +97,7 @@ fn label(key: &str) -> &'static str {
         "icons" => "Icons",
         "static_marks" => "Static activity marks",
         "text_git_marks" => "Git text marks",
+        "file_links" => "File links",
         "project_mode" => "Project",
         "follow_activity" => "Follow writes",
         "changes_only" => "Changed files only",

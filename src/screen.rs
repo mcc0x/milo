@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use crate::link::{self, Links};
 use crate::picture::Picture;
 use crate::term::{Capabilities, Colors};
 use crate::width::{CellWidth, cell_width, char_width, str_width};
@@ -156,13 +157,18 @@ fn push_number(out: &mut Vec<u8>, lead: &[u8], mut number: usize) {
 struct Cell {
     glyph: Glyph,
     st: Style,
+    /// The number of the file link the cell is part of, or 0. A link takes no column.
+    link: u32,
 }
 
 impl Cell {
     const fn new(ch: char, st: Style) -> Self {
-        Self { glyph: Glyph(ch as u32), st }
+        Self { glyph: Glyph(ch as u32), st, link: 0 }
     }
 }
+
+/// A link number that no cell has, for cells whose link on the terminal is not known.
+const UNKNOWN_LINK: u32 = u32::MAX;
 
 /// A Unicode scalar or an index past that range into the frame's multi-scalar glyphs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,6 +287,8 @@ pub struct Screen {
     /// The wash colours used for the cells on the terminal.
     prev_washes: [u32; 3],
     pictures: Pictures,
+    /// The files that may be named as links, in Rex only.
+    links: Option<Links>,
 }
 
 impl Screen {
@@ -305,7 +313,13 @@ impl Screen {
             washes: [0; 3],
             prev_washes: [0; 3],
             pictures: Pictures { able: (!capabilities.graphics).then_some(false), ..Pictures::default() },
+            links: None,
         }
+    }
+
+    /// Lets `link_file` mark files as links, which only a terminal that opens them is given.
+    pub(crate) fn set_links(&mut self, links: Option<Links>) {
+        self.links = links;
     }
 
     /// Mixes the washes with the terminal's background to match its theme:
@@ -396,12 +410,30 @@ impl Screen {
 
     pub fn clear(&mut self) {
         self.cur.fill(BLANK);
+        if let Some(links) = &mut self.links
+            && links.full()
+        {
+            // The numbers on the terminal's cells stop meaning anything, so every cell is written again.
+            links.forget();
+            for cell in &mut self.prev {
+                cell.link = UNKNOWN_LINK;
+            }
+        }
         if std::mem::take(&mut self.marks_flushed) {
             std::mem::swap(&mut self.marks, &mut self.prev_marks);
         }
         self.marks.clear();
         self.pictures.wanted.clear();
         self.pictures.data.clear();
+    }
+
+    /// Makes the cells of a span a link to `file`, an absolute path, without
+    /// changing what they show. Does nothing where links are not drawn.
+    pub fn link_file(&mut self, x: usize, y: usize, w: usize, file: &std::path::Path) {
+        let Some(number) = self.links.as_mut().and_then(|links| links.number(file)) else { return };
+        for cell in self.styled_span(x, y, w) {
+            cell.link = number;
+        }
     }
 
     pub fn underline(&mut self, y: usize, span: Range<usize>) {
@@ -532,7 +564,7 @@ impl Screen {
             base = used;
             row[base] = Cell::new(ch, st);
             if cw == 2 {
-                row[base + 1] = Cell { glyph: CONT, st };
+                row[base + 1] = Cell { glyph: CONT, st, link: 0 };
             }
             used += cw;
         }
@@ -704,6 +736,8 @@ impl Screen {
         // Equal cells are equal on the terminal unless they name glyphs kept in different places.
         let comparable = !palette_changed && (same_arena || self.marks.ranges.is_empty());
         let mut active = None;
+        // Every frame ends its last link, so the next one starts outside any.
+        let mut active_link = 0;
         let mut utf8 = [0u8; 4];
         for y in 0..self.h {
             let cur = &self.cur[y * self.w..(y + 1) * self.w];
@@ -715,6 +749,7 @@ impl Screen {
             let mut next_col = usize::MAX;
             for (x, (&cell, old)) in cur.iter().zip(prev).enumerate() {
                 let same = cell.st == old.st
+                    && cell.link == old.link
                     && if cell.glyph.0 < MARKED || same_arena && cell.glyph == old.glyph {
                         cell.glyph == old.glyph
                     } else {
@@ -739,6 +774,10 @@ impl Screen {
                     cell.st.sgr(&mut self.out, washes, self.colors);
                     active = Some(cell.st);
                 }
+                if active_link != cell.link {
+                    link::sequence(self.links.as_ref().and_then(|links| links.url(cell.link)), &mut self.out);
+                    active_link = cell.link;
+                }
                 match u8::try_from(cell.glyph.0) {
                     Ok(byte) if byte.is_ascii() => self.out.push(byte),
                     _ => match self.marks.get(cell.glyph) {
@@ -749,6 +788,9 @@ impl Screen {
                 let wide = cur.get(x + 1).is_some_and(|cell| cell.glyph == CONT);
                 next_col = x + 1 + usize::from(wide);
             }
+        }
+        if active_link != 0 {
+            link::sequence(None, &mut self.out);
         }
         let data_at = self.flush_picture();
         self.prev_washes = self.washes;
@@ -785,6 +827,18 @@ impl Screen {
         let mut screen = Self::new();
         screen.resize(w, h);
         screen
+    }
+
+    /// A screen that draws file links as Rex is given them, naming the host `studio`.
+    pub fn linked(w: usize, h: usize) -> Self {
+        let mut screen = Self::sized(w, h);
+        screen.set_links(Links::for_host(b"studio"));
+        screen
+    }
+
+    /// The address the cell at (x, y) links to, if any.
+    pub fn link_at(&self, x: usize, y: usize) -> Option<&str> {
+        self.links.as_ref()?.url(self.cur[(y + self.top) * self.w + x].link)
     }
 
     /// The text of each row, without trailing blanks.
@@ -1210,5 +1264,122 @@ mod tests {
         );
         screen.set_background([0; 3]);
         screen.flush(|_| panic!("the palette did not change")).unwrap();
+    }
+
+    /// The output with every link sequence taken out.
+    fn without_links(output: &str) -> String {
+        let mut rest = output;
+        let mut kept = String::new();
+        while let Some(start) = rest.find("\x1b]8;") {
+            kept.push_str(&rest[..start]);
+            let end = rest[start..].find("\x1b\\").expect("a link sequence is ended");
+            rest = &rest[start + end + 2..];
+        }
+        kept + rest
+    }
+
+    /// Draws the same row of a pane with and without a link and returns both frames.
+    fn both_ways(draw: impl Fn(&mut Screen) -> usize, file: &std::path::Path) -> ((Vec<String>, String), String) {
+        let mut plain = Screen::sized(24, 2);
+        let used = draw(&mut plain);
+        let mut linked = Screen::linked(24, 2);
+        assert_eq!(draw(&mut linked), used);
+        linked.link_file(1, 0, used, file);
+        let text = linked.text();
+        assert_eq!(text, plain.text(), "a link changes no cell");
+        ((text, frame(&mut plain)), frame(&mut linked))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_link_takes_no_column_and_is_ended_with_the_frame() {
+        let file = std::path::Path::new("/w/src/a very long file name.rs");
+        let draw = |s: &mut Screen| s.put_middle(1, 0, 16, "a very long file name.rs", Style::PLAIN.bold());
+        let ((text, plain), linked) = both_ways(draw, file);
+        assert_eq!(text[0], " a very lon…me.rs");
+        assert_eq!(without_links(&linked), plain, "the same bytes once the link is taken out");
+        let url = "file://studio/w/src/a%20very%20long%20file%20name.rs";
+        assert!(linked.contains(&format!("\x1b]8;;{url}\x1b\\")), "{linked:?}");
+        assert!(linked.ends_with("me.rs\x1b]8;;\x1b\\\x1b[0m\x1b[?2026l"), "{linked:?}");
+        assert_eq!(linked.matches("\x1b]8;").count(), 2, "one link, opened once and ended once: {linked:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wide_name_keeps_its_width_as_a_link() {
+        let draw = |s: &mut Screen| s.put_fit(1, 0, 8, "文字の名前.md", Style::PLAIN);
+        let ((text, plain), linked) = both_ways(draw, std::path::Path::new("/w/文字の名前.md"));
+        assert_eq!(text[0], " 文字の…");
+        assert_eq!(without_links(&linked), plain);
+        assert!(linked.contains("/w/%E6%96%87%E5%AD%97"), "{linked:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_cannot_send_a_control_through_its_link() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        let name: &[u8] = b"a\x1b\\\x1b]8;;https://example.com\x07\xc2\x9c\x1b[2Jb";
+        let mut screen = Screen::linked(40, 1);
+        let used = screen.put(0, 0, 40, &String::from_utf8_lossy(name), Style::PLAIN);
+        let mut path = b"/w/".to_vec();
+        path.extend_from_slice(name);
+        screen.link_file(0, 0, used, std::path::Path::new(OsStr::from_bytes(&path)));
+        let out = screen.emitted();
+        let opened = out.windows(4).position(|w| w == b"\x1b]8;").expect("the link is drawn") + 4;
+        let url_end = opened + out[opened..].windows(2).position(|w| w == b"\x1b\\").unwrap();
+        let url = &out[opened..url_end];
+        assert!(url.starts_with(b";file://studio/w/a%1B%5C%1B%5D8%3B%3Bhttps"), "{:?}", String::from_utf8_lossy(url));
+        assert!(url.iter().all(|byte| byte.is_ascii_graphic()), "{:?}", String::from_utf8_lossy(url));
+        let links = out.windows(4).filter(|w| *w == b"\x1b]8;").count();
+        assert_eq!(links, 2, "{:?}", String::from_utf8_lossy(&out));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_redrawn_only_when_its_file_changes() {
+        let mut screen = Screen::linked(12, 1);
+        let draw = |s: &mut Screen, file: &str| {
+            s.clear();
+            let used = s.put(0, 0, 12, "main.rs", Style::PLAIN);
+            s.link_file(0, 0, used, std::path::Path::new(file));
+        };
+        draw(&mut screen, "/a/main.rs");
+        assert!(frame(&mut screen).contains("file://studio/a/main.rs"));
+        draw(&mut screen, "/a/main.rs");
+        assert_eq!(frame(&mut screen), "", "the same link on the same cells");
+        draw(&mut screen, "/b/main.rs");
+        let moved = frame(&mut screen);
+        assert!(moved.contains("\x1b]8;;file://studio/b/main.rs\x1b\\main.rs\x1b]8;;\x1b\\"), "{moved:?}");
+        screen.clear();
+        screen.put(0, 0, 12, "main.rs", Style::PLAIN);
+        // The terminal is outside any link between frames, so the cells written again lose theirs.
+        let unlinked = frame(&mut screen);
+        assert_eq!(unlinked, "\x1b[?2026h\x1b[1;1H\x1b[0mmain.rs\x1b[0m\x1b[?2026l");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_table_of_links_is_begun_again_and_every_cell_redrawn() {
+        let mut screen = Screen::linked(12, 1);
+        screen.put(0, 0, 12, "main.rs", Style::PLAIN);
+        for n in 0..crate::link::tests::KEPT {
+            screen.link_file(0, 0, 7, std::path::Path::new(&format!("/a/{n}.rs")));
+        }
+        let first = frame(&mut screen);
+        assert!(first.contains(&format!("/a/{}.rs", crate::link::tests::KEPT - 1)), "{first:?}");
+        screen.clear();
+        screen.put(0, 0, 12, "main.rs", Style::PLAIN);
+        screen.link_file(0, 0, 7, std::path::Path::new("/a/main.rs"));
+        let again = frame(&mut screen);
+        assert!(again.contains("\x1b]8;;file://studio/a/main.rs\x1b\\main.rs"), "{again:?}");
+    }
+
+    #[test]
+    fn no_link_is_drawn_outside_rex() {
+        let mut screen = Screen::sized(12, 1);
+        let used = screen.put(0, 0, 12, "main.rs", Style::PLAIN);
+        screen.link_file(0, 0, used, &std::env::temp_dir().join("main.rs"));
+        assert!(!frame(&mut screen).contains("\x1b]8;"));
     }
 }

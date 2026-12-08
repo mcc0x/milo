@@ -610,6 +610,7 @@ fn run_entered(start: Start<'_>, open: &Open<'_>, terminal: &mut Session) -> Res
         _ => None,
     };
     let mut screen = Screen::for_terminal(terminal.capabilities());
+    screen.set_links(crate::link::Links::for_terminal());
     let exit = pane_loop(start, open, terminal, &mut screen);
     screen.release_pictures(|bytes| terminal.finish(bytes));
     match exit? {

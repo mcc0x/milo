@@ -570,6 +570,50 @@ fn a_removed_file_and_moves_read_from_the_right_paths() {
     assert!(!rows.iter().any(|row| row.contains("edited after the move")));
 }
 
+/// The address each cell of the row showing `name` links to, from its first column on.
+fn links_on(screen: &Screen, name: &str) -> Vec<Option<String>> {
+    let y = screen.text().iter().position(|row| row.contains(name)).expect(name);
+    (0..screen.w).map(|x| screen.link_at(x, y).map(str::to_owned)).collect()
+}
+
+fn link_to(path: &std::path::Path) -> String {
+    let mut screen = Screen::linked(1, 1);
+    screen.link_file(0, 0, 1, path);
+    screen.link_at(0, 0).unwrap().to_owned()
+}
+
+#[test]
+fn a_commit_names_its_files_as_links_to_the_worktree_but_not_a_removed_one() {
+    let f = Fixture::new();
+    f.write("gone.txt", "a lost line\n");
+    f.write("old name.txt", "kept\n");
+    f.commit("original");
+    std::fs::remove_file(f.root.join("gone.txt")).unwrap();
+    std::fs::rename(f.root.join("old name.txt"), f.root.join("new name.txt")).unwrap();
+    f.commit("a move and a removal");
+    let mut history = open(&f).with_appearance(&Preferences { icons: IconMode::Plain, ..Preferences::default() });
+    history.key(Key::Enter);
+    let mut screen = Screen::linked(40, 8);
+    history.draw(&mut screen);
+    let root = Repo::open(&f.root).unwrap().root;
+    let moved = links_on(&screen, "new name.txt");
+    let start = moved.iter().position(Option::is_some).expect("the moved file is a link");
+    let url = link_to(&root.join("new name.txt"));
+    assert!(url.starts_with("file://studio/") && url.ends_with("/new%20name.txt"), "{url}");
+    assert_eq!(moved[start].as_deref(), Some(url.as_str()));
+    assert_eq!(start, 5, "the bar and the guide before the name are no part of it");
+    assert!(links_on(&screen, "gone.txt").iter().all(Option::is_none), "a removed file has nothing to open");
+    assert!(links_on(&screen, "a move and").iter().all(Option::is_none), "a commit is no file");
+
+    let plain = draw(&mut history, 40, 8);
+    assert_eq!(screen.text(), plain.text(), "the links change nothing drawn");
+    let mut off = open(&f).with_appearance(&Preferences { file_links: false, ..Preferences::default() });
+    off.key(Key::Enter);
+    let mut screen = Screen::linked(40, 8);
+    off.draw(&mut screen);
+    assert!(links_on(&screen, "new name.txt").iter().all(Option::is_none), "turned off");
+}
+
 #[test]
 fn a_file_in_the_first_commit_has_only_additions() {
     let f = Fixture::new();
@@ -1111,7 +1155,8 @@ fn history_uses_text_git_marks_and_respects_the_file_icon_preference() {
     f.write("page.txt", "committed text\n");
     f.commit("local commit");
     f.write("pending.txt", "work in progress\n");
-    let mut history = open(&f).with_appearance(IconMode::Off, true);
+    let mut history =
+        open(&f).with_appearance(&Preferences { icons: IconMode::Off, text_git_marks: true, ..Preferences::default() });
     draw(&mut history, 40, 8);
     history.key(Key::Enter);
     let rows = draw(&mut history, 40, 8).text();
@@ -1153,7 +1198,7 @@ fn history_shows_distinct_file_names_before_optional_details() {
         f.write(path, "after\n");
     }
     f.commit("after");
-    let mut history = open(&f).with_appearance(IconMode::Plain, false);
+    let mut history = open(&f).with_appearance(&Preferences { icons: IconMode::Plain, ..Preferences::default() });
     draw(&mut history, 28, 14);
     history.key(Key::Enter);
 

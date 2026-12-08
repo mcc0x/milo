@@ -118,6 +118,8 @@ pub struct Reader {
     /// The name git uses, relative to the repository root.
     path: String,
     icons: IconMode,
+    /// Whether the heading names the file as a link that Rex can open.
+    file_links: bool,
     preference_note: Option<&'static str>,
     /// What happened to the working file.
     kind: Kind,
@@ -186,6 +188,19 @@ enum JumpNotice {
     },
     /// The place the reader was asked to show.
     Spot(Spot),
+}
+
+/// What a reader takes from the preferences.
+#[derive(Clone, Copy)]
+struct Look {
+    icons: IconMode,
+    file_links: bool,
+}
+
+impl From<&Preferences> for Look {
+    fn from(prefs: &Preferences) -> Self {
+        Self { icons: prefs.icons, file_links: prefs.file_links }
+    }
 }
 
 /// A working file can change; a commit needs only its name and date.
@@ -597,11 +612,12 @@ impl Reader {
         }
     }
 
-    fn new(path: String, source: Source, icons: IconMode, preference_note: Option<&'static str>) -> Self {
+    fn new(path: String, source: Source, look: Look, preference_note: Option<&'static str>) -> Self {
         Self {
             source,
             path,
-            icons,
+            icons: look.icons,
+            file_links: look.file_links,
             preference_note,
             kind: Kind::None,
             body: Body::Note("Git did not answer."),
@@ -635,12 +651,12 @@ impl Reader {
         }
     }
 
-    fn appearance_for(repo: &Repo) -> (IconMode, Option<&'static str>) {
+    fn appearance_for(repo: &Repo) -> (Look, Option<&'static str>) {
         if cfg!(test) {
-            return (Preferences::default().icons, None);
+            return (Look::from(&Preferences::default()), None);
         }
         let (prefs, note) = Preferences::for_pane(repo.git.then_some(repo.root.as_path()));
-        (prefs.icons.effective(), note)
+        (Look { icons: prefs.icons.effective(), ..Look::from(&prefs) }, note)
     }
 
     fn reveal_first_change(&mut self) {

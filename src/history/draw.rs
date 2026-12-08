@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::git::{Commit, GIT_UNAVAILABLE, PendingFile};
 use crate::help::{self, Page};
 use crate::pane::Pane;
@@ -302,7 +304,10 @@ impl History {
                     };
                     self.draw_commit(s, y, end, index);
                 }
-                TimelineRow::File(index) => draw_file(s, y, &files[index], self.icons),
+                TimelineRow::File(index) => {
+                    let root = self.file_links.then_some(self.repo.root.as_path());
+                    draw_file(s, y, &files[index], self.icons, root);
+                }
                 TimelineRow::More => {
                     draw_more(s, y, files.len() - FILE_PREVIEW);
                 }
@@ -455,7 +460,7 @@ fn file_count(s: &mut Screen, y: usize, files: usize) -> usize {
     right - count_right(s, y, count.into(), suffix, FAINT) - 1
 }
 
-fn draw_file(s: &mut Screen, y: usize, file: &PendingFile, icons: IconMode) {
+fn draw_file(s: &mut Screen, y: usize, file: &PendingFile, icons: IconMode, root: Option<&Path>) {
     let right = s.w - 1;
     let left = 5;
     let name = file.path.rsplit('/').next().unwrap_or(&file.path);
@@ -476,7 +481,8 @@ fn draw_file(s: &mut Screen, y: usize, file: &PendingFile, icons: IconMode) {
         name_end -= status;
     }
     s.put(3, y, 1, "│", FAINT);
-    ui::file_name(s, left, y, name_end - left, file, icons, false);
+    let used = ui::file_name(s, left, y, name_end - left, file, icons, false);
+    ui::link_file_name(s, left, y, used, file, root);
 }
 
 /// A leading `scope: ` is dimmed so the rest of the subject stands out.

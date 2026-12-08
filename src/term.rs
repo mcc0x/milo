@@ -48,11 +48,12 @@ const ASK_BACKGROUND: &[u8] = b"\x1b]11;?\x1b\\";
 const ASK_GRAPHICS: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 // Ask for cell size, then a device report to mark the end of the answers.
 const ASK_END: &[u8] = b"\x1b[16t\x1b[c";
-// Return to ground state before the next frame after a cancelled loading write.
-const CANCEL_FRAME: &[u8] = b"\x18\x1b[?2026l";
-// End a partial control string or synchronized update before changing modes.
+// Return to ground state before the next frame after a cancelled loading write,
+// outside any file link the cancelled frame had begun.
+const CANCEL_FRAME: &[u8] = b"\x18\x1b[?2026l\x1b]8;;\x1b\\";
+// End a partial control string, synchronized update or link before changing modes.
 const LEAVE: &[u8] =
-    b"\x18\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[?1003l\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l";
+    b"\x18\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[?1003l\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l";
 /// How long after asking a terminal may take to answer and still be waited for on the way out.
 const ANSWER_WAIT: Duration = Duration::from_millis(250);
 /// How often a program the terminal is lent to is asked after.

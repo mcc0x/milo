@@ -195,6 +195,14 @@ These actions use the file on disk, not the text on screen. They do not export a
 
 Outside Rex, use a direct Terminal.app or Ghostty session in its standard location. A direct iTerm2 session can also qualify, but a separate session server, an unrecognized shell or wrapper, or a multiplexer prevents Milo from confirming the viewer. Inside Rex, exactly one app must be attached to this session over a local connection as the same user. SSH, remote or mixed viewers, and an uncertain result leave the file unopened. Milo checks when you ask for actions and again when opening or revealing; it never copies the file to a client.
 
+### File names as links in Rex
+
+In a Rex pane, the files Milo names are links: the files of an expanded commit in History, the files in Outline's tree and its changed-files strip, and the Reader's heading for a working file. In Rex for Mac, ⌘-click one to open the file in its default app, or point at it and press ⌘Y to preview it in Quick Look. When the pane runs on another computer, Rex downloads the file first. Each link names the computer the pane runs on, so Rex never takes a remote file for one on your Mac.
+
+A link opens the file in the worktree as it is now, even from a past commit in History. A file the commit removed, a folder, a committed version in the Reader and a [handed-over patch](#reviewing-an-agents-edits) are not links. A plain click, a double-click and every key still do what they did in Milo; the links take no room and change nothing that is drawn. Outside Rex, Milo writes no links.
+
+To turn them off, set **File links in Rex** to off in the appearance settings, for every project or just this one. In a preferences file, the line is `file_links = false`.
+
 ### Tabs in the floating reader
 
 A reader with one file looks as it always has. With a second file, a row of names appears above it: the shown tab is bold and has a `×`, and a yellow `*` before a name marks unsaved edits. Opening a file that already has a tab shows that tab; the file as of a commit is a tab of its own, named with the commit. Two files of the same name are shown with their folders.

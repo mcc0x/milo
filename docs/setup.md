@@ -117,7 +117,7 @@ Usage starts as a two-row strip in the shared sidebar. Drag a divider in an inst
 
 Turn on **Arrange new shell tabs** to apply the layout to new shell tabs, including the first tab of a new session. Save this switch globally; changing it alone does not replace either the global or worktree layout. If Usage is sized in rows, Milo waits for a Rex client to measure the tab, so a background tab may arrange when you first show it. Tabs opened to run a command and tabs with their own layout are left alone. Turn it off and save globally to stop arranging new tabs. The panes also work on their own outside Rex.
 
-Use the appearance choices to preview icons, choose text change marks, and turn animated activity marks off. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
+Use the appearance choices to preview icons, choose text change marks, turn animated activity marks off, and turn off [file names as links](panes.md#file-names-as-links-in-rex) in Rex. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
 
 **After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but without the resume rule below the running programs do not. That was so on Rex preview.23 (server API 19) and is still so on Rex 1.0.2-preview.1 (server API 37). To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
 
@@ -327,7 +327,7 @@ The same steps are under **Hosts** in the browser editor: tick the groups, **Cre
 
 | Group | What it carries |
 | --- | --- |
-| `appearance` | Icons, Git text marks, static or animated activity marks |
+| `appearance` | Icons, Git text marks, static or animated activity marks, file links |
 | `workflow` | Project following, changed files only, follow writes, follow new commits |
 | `usage` | Whether Codex, Claude Code and OpenCode show, and large figures |
 | `layout` | Panes, side, order and proportions of the saved rail |
