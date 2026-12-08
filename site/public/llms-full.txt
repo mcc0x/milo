@@ -292,6 +292,21 @@ This was checked with Rex Server 1.0.1 on Linux, in a disposable server; Rex for
 
 Inside Rex, run `milo` for Home or `milo setup` to go directly to Settings. Both share the same first-run guide. To skip it in an install script, run `milo setup --skip-onboarding`; it records the skip and exits without requiring a terminal or installing integrations. `milo outline` and the other direct pane commands never show the guide. Terminal panes work without Rex; split geometry and shell-following require Rex.
 
+### Rex shared and login servers on Linux
+
+Run `milo setup` and `milo doctor` in the Rex terminal where you will use Milo. On a [shared server](https://www.superlogical.com/rex/docs/linux/shared-server.md), all those terminals run as the server’s `rex` account. Milo’s settings, saved layouts, Reader state and SSH connection state belong to that account. Anyone with access to the shared server can use or change them. Doctor warns when it recognizes the packaged shared socket. A server with a custom address can still share one account.
+
+Use a [login server](https://www.superlogical.com/rex/docs/linux/login-server.md) when people need their own settings and files. Each session runs under the selected Unix account, and Milo uses that account’s configuration and state directories. The Unix defaults are `~/.config/milo` and `~/.local/state/milo`, with absolute `XDG_CONFIG_HOME` and `XDG_STATE_HOME` overrides.
+
+| Check with Rex 1.0.1 (API 31) on Ubuntu 26.04 | Shared server | Login server |
+| --- | --- | --- |
+| `milo doctor` and `milo setup` | Two users saw the same server and global layout. Either user could replace that layout. The users’ own home directories were separate from the service account’s. | Each user saw their own server and saved a different global layout. Neither user’s save changed the other’s. |
+| **Arrange This Tab** and the floating Reader | Both users arranged a sidebar and opened, edited and saved a file in a floating Reader. | Both users did the same in their own sessions. |
+| `milo ssh` | Outline and History followed a disposable SSH account and returned on logout for both users. | Both users followed the same SSH fixture and returned to their own worktrees. |
+
+The check used two Linux users per mode, direct service commands in disposable containers, Rex’s CLI, and a fixture client that measured the panes. The login test used the broker with PAM disabled and local peer IDs. Systemd-logind, network access to the broker, and desktop Rex clients were outside this check. See the [server-mode and FreeBSD test record](https://github.com/mcc0x/milo/blob/main/docs/evidence/rex-server-modes.md).
+
+
 ## Tab titles and session names
 
 Milo leaves tab and session names alone unless you ask. It builds a name from folder names and the name of an agent's process. It never reads what a terminal shows, a terminal's title or a program's status text, so nothing you type to an agent ends up in a name.
