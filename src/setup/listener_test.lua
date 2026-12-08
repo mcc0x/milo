@@ -315,6 +315,21 @@ emit("terminal.process_changed", "slow")
 assert(#splits == 1 and splits[1].anchor_id == "slow")
 splits = {}
 
+-- After that gap, an exit or a command still cancels, including a command
+-- whose arguments Rex cannot read.
+for _, later in ipairs({
+  { child = login, last_exit = { code = 0 } },
+  { child = login, foreground = { pid = 9, argv0 = "vim", path = "/usr/bin/vim" }, ancestors = { own, login } },
+  { child = login, foreground = { pid = 9, name = "sudo", path = "/usr/bin/sudo" }, ancestors = { own, login } },
+}) do
+  splits, processes.slow = {}, { child = login, foreground = copy, ancestors = { own, login } }
+  on_profile = function() on_profile, processes.slow = nil, later end
+  created("slow")
+  processes.slow = at_prompt
+  emit("terminal.process_changed", "slow")
+  assert(#splits == 0)
+end
+
 -- Close and exit events remove outstanding work, including keep-open terminals.
 for _, event in ipairs({ "block_closed", "terminal.child_exited", "window_closed", "session_destroyed" }) do
   processes.slow = nil

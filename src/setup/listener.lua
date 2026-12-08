@@ -270,7 +270,13 @@ local function shell(tab)
   if not process then return end
   if type(process.last_exit) == "table" then return nil, true end
   local foreground = process.foreground
-  if not (foreground and foreground.argv0) then return end
+  if not foreground then return end
+  if not foreground.argv0 then
+    -- Rex cannot read the arguments of some programs, such as sudo. Once the
+    -- shell has been seen, anything but the terminal's own child is a command.
+    local child = process.child
+    return nil, tab.shell ~= nil and not (child and child.pid == foreground.pid)
+  end
   local own = own_shell(process)
   if own then
     tab.shell = own
