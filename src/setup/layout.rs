@@ -34,7 +34,7 @@ const LISTENER: &str = include_str!("listener.lua");
 const TEN_ROW_ACTIONS: [u64; 4] =
     [0x97cf_a17d_8775_e350, 0x560c_5b9a_caa8_625d, 0x2438_eceb_d658_d06f, 0x1d1f_8dd4_6b14_c588];
 <<<<<<< HEAD
-const TWO_ROW_ACTIONS: [u64; 21] = [
+const TWO_ROW_ACTIONS: [u64; 24] = [
 =======
 const TWO_ROW_ACTIONS: [u64; 22] = [
 >>>>>>> origin/main
@@ -47,6 +47,7 @@ const TWO_ROW_ACTIONS: [u64; 22] = [
 =======
     0x115b_8ef3_eb6d_1702, 0xe018_0b90_70fc_2e2c,
 >>>>>>> origin/main
+    0x1291_3033_11a6_7916,
 ];
 
 pub(super) fn probe_lua(layout: &Layout, executable: &Path) -> String {
