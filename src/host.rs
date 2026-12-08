@@ -60,7 +60,8 @@ pub(crate) struct Rex {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Compatibility {
     Checked(u64),
-    Newer,
+    /// Newer than the checked revision it names, and still covering it.
+    Newer(u64),
     Older,
     MinimumNewer,
     Unknown,
@@ -70,7 +71,7 @@ impl Compatibility {
     fn name(self) -> &'static str {
         match self {
             Self::Checked(_) => "checked",
-            Self::Newer => "newer",
+            Self::Newer(_) => "newer",
             Self::Older => "older",
             Self::MinimumNewer => "minimum_newer",
             Self::Unknown => "unknown",
@@ -80,7 +81,7 @@ impl Compatibility {
     /// What Health and Doctor warn about, if anything.
     fn warning(self) -> Option<&'static str> {
         match self {
-            Self::Checked(_) | Self::Newer | Self::Unknown => None,
+            Self::Checked(_) | Self::Newer(_) | Self::Unknown => None,
             Self::Older => Some(OLDER),
             Self::MinimumNewer => Some(MINIMUM_NEWER),
         }
@@ -88,7 +89,7 @@ impl Compatibility {
 
     fn checked_api(self) -> u64 {
         match self {
-            Self::Checked(revision) => revision,
+            Self::Checked(revision) | Self::Newer(revision) => revision,
             _ => CHECKED_API,
         }
     }
@@ -96,7 +97,7 @@ impl Compatibility {
     fn note(self) -> &'static str {
         match self {
             Self::Checked(_) => "Milo’s checked revision is inside the reported API range.",
-            Self::Newer => NEWER,
+            Self::Newer(_) => NEWER,
             Self::Older => OLDER,
             Self::MinimumNewer => MINIMUM_NEWER,
             Self::Unknown => "Cannot tell whether the reported API range includes Milo’s checked revision.",
@@ -114,14 +115,17 @@ impl ApiRange {
             (Some(min), Some(max)) if min > max => Compatibility::Unknown,
             (_, Some(max)) if max < STABLE_API => Compatibility::Older,
             (Some(min), Some(max)) if max < CHECKED_API => {
-                if min <= STABLE_API {
+                if min > STABLE_API {
+                    Compatibility::Older
+                } else if max == STABLE_API {
                     Compatibility::Checked(STABLE_API)
                 } else {
-                    Compatibility::Older
+                    // Between stable Rex and the preview Milo was checked with.
+                    Compatibility::Newer(STABLE_API)
                 }
             }
             (Some(min), _) if min > CHECKED_API => Compatibility::MinimumNewer,
-            (Some(_), Some(max)) if max > CHECKED_API => Compatibility::Newer,
+            (Some(_), Some(max)) if max > CHECKED_API => Compatibility::Newer(CHECKED_API),
             (Some(_), Some(_)) => Compatibility::Checked(CHECKED_API),
             _ => Compatibility::Unknown,
         }
@@ -432,10 +436,13 @@ mod tests {
     fn compatibility_uses_only_reported_api_bounds() {
         for (min, max, expected) in [
             (Some(0), Some(31), Compatibility::Checked(31)),
-            (Some(31), Some(36), Compatibility::Checked(31)),
+            (Some(31), Some(31), Compatibility::Checked(31)),
+            // Between stable Rex and the preview: newer than the stable revision it covers.
+            (Some(0), Some(34), Compatibility::Newer(31)),
+            (Some(31), Some(36), Compatibility::Newer(31)),
             (Some(32), Some(36), Compatibility::Older),
             (Some(32), Some(37), Compatibility::Checked(37)),
-            (Some(37), Some(40), Compatibility::Newer),
+            (Some(37), Some(40), Compatibility::Newer(37)),
             (Some(38), Some(40), Compatibility::MinimumNewer),
             (Some(38), None, Compatibility::MinimumNewer),
             (None, Some(30), Compatibility::Older),
