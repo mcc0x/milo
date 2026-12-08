@@ -10,7 +10,9 @@ mux() {
         MILO="$binary" "$server" -f /dev/null -S "$socket" "$@"
 }
 cleanup() {
-    mux kill-server 2>/dev/null || :
+    for socket in "$root"/*.sock; do
+        [ -S "$socket" ] && mux kill-server 2>/dev/null || :
+    done
     rm -rf "$root"
 }
 trap cleanup EXIT
@@ -72,6 +74,9 @@ printf 'Standalone outline → reader → save → outline passed (%s)\n' "$("$s
 } > "$root/project/rollout.md"
 sed -e 's/old checks/new checks/' -e '/^Retire the alarm\.$/d' \
     "$root/project/rollout.md" > "$root/updated"
+# The first server exits with its only pane. A new server on that socket could
+# reach it while it shuts down ("server exited unexpectedly"), so use another.
+socket=$root/plan.sock
 mux new-session -d -s lab -x 80 -y 24 -c "$root/project" \
     '"$MILO" plan-review rollout.md && : > "$HOME/plan-exited"'
 see 'Source · Line 1'
