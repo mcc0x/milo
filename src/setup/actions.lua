@@ -681,26 +681,43 @@ local function choose_panes(ctx, args)
     if picked == nil then
       return unanswered(reason, detail, "Choose panes in a connected Rex app, or pass panes.")
     end
-    -- A Rex that ignores `multiple` answers with one id. Add that pane, as Milo: Add the … does.
-    if type(picked) == "string" then
-      if not labels[picked] then raise("That pane was not offered.") end
-      return arrange(ctx, picked)
-    end
+    -- Every Rex with prompts answers `multiple` with a list. A single id would leave
+    -- unknown which panes the person meant to keep, so nothing is changed.
+    if type(picked) ~= "table" then raise("That pane was not offered.") end
     for _, role in ipairs(picked) do
       if not labels[role] then raise("That pane was not offered.") end
       wanted[role] = true
     end
   end
-  -- The question can stay open a while. Change only the rail that was asked about.
-  window = tab(ctx)
-  if not window or window.window_id ~= window_id then raise("no_tab") end
-  live, why = inspect_rail(tiled(window))
-  if why then raise(why) end
-  if (live and rail_code(live)) ~= before then raise("The Milo rail changed; try again.") end
+  -- The question can stay open a while. Change only the rail that was asked about:
+  -- the same panes, each still running Milo, looked at again before every close.
+  local asked = live
+  local function unchanged_rail(first)
+    local now = tab(ctx)
+    if not now or now.window_id ~= window_id then raise("no_tab") end
+    local rail, err = inspect_rail(tiled(now))
+    if err then raise(err) end
+    -- Its shape is compared once: each close below changes it.
+    if first and (rail and rail_code(rail)) ~= before then raise("The Milo rail changed; try again.") end
+    if rail then
+      for _, role in ipairs(roles) do
+        if rail.present[role] ~= asked.present[role] then raise("The Milo rail changed; try again.") end
+      end
+      local verdict = rail_processes(ctx, rail)
+      if verdict == "restored" then raise(restored_rail) end
+      if verdict ~= "running" then raise(unverified_rail) end
+    end
+    return rail
+  end
+  live = unchanged_rail(true)
   if live then
     for _, role in ipairs(roles) do
       local block = live.present[role]
-      if block and not wanted[role] and not close_block(ctx, block) then raise("Rex could not close the " .. role .. " pane.") end
+      if block and not wanted[role] then
+        unchanged_rail()
+        if not close_block(ctx, block) then raise("Rex could not close the " .. role .. " pane.") end
+        asked.present[role] = nil
+      end
     end
   end
   if next(wanted) then arrange(ctx, wanted) end

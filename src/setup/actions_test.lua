@@ -22,6 +22,17 @@ end
 local function tree(direction, ratio, before, after)
   return { split = { split_id = "split:root", direction = direction, ratio = ratio, before = before, after = after } }
 end
+local function remove(node, id)
+  if not node.split then
+    if node.block_id ~= id then return node end
+    return
+  end
+  local split = node.split
+  local before, after = remove(split.before, id), remove(split.after, id)
+  if not before then return after end
+  if not after then return before end
+  return tree(split.direction, split.ratio, before, after)
+end
 local rail = tree("vertical", 0.27, leaf(usage), tree("vertical", 0.4, leaf(history), leaf(outline)))
 local work = tree("vertical", 0.6, leaf(shell), leaf(editor))
 local tiled = { kind = "tiled", layout = tree("horizontal", 0.68, work, rail), blocks = { shell, editor, usage, history, outline } }
@@ -392,6 +403,13 @@ local function ticked()
   return table.concat(on, ",")
 end
 local close_before, split_before = #closed, #splits
+-- Closing a pane takes it out of the tab, as Rex does.
+on_close = function(id)
+  tiled.layout = remove(tiled.layout, id)
+  for i, block in ipairs(tiled.blocks) do
+    if block.block_id == id then table.remove(tiled.blocks, i); break end
+  end
+end
 profile_reply.stdout = "v1 l 0.20 0.70 2 ohu 101"
 answer_panes(function() return nil, "cancelled" end)
 actions.milo_choose_panes(ctx)
@@ -431,12 +449,26 @@ actions.milo_choose_panes(ctx)
 assert(#closed == close_before + 2 and closed[close_before + 1] == outline.block_id and #splits == split_before + 2)
 close_before = #closed
 
--- A Rex that ignores `multiple` answers with one id: that pane is added,
--- as Milo: Add the … adds it, and nothing closes.
+-- A single id instead of a list leaves unknown which panes to keep, so
+-- nothing closes and nothing is added.
 answer_panes("history")
-actions.milo_choose_panes(ctx)
-assert(#closed == close_before and #splits == split_before + 3 and splits[#splits].layout.label == history.label)
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why == "That pane was not offered." and #closed == close_before and #splits == split_before + 2)
 split_before = #splits
+
+-- A pane that stops running Milo while the question is open, for example
+-- after the person quits it and types into the shell, is not closed.
+tiled.layout = tree("horizontal", 0.8, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
+tiled.blocks = { shell, outline, usage }
+local kept_usage = processes[usage.block_id]
+answer_panes(function()
+  processes[usage.block_id] = nil
+  return { "outline" }
+end)
+ok, why = pcall(actions.milo_choose_panes, ctx)
+assert(not ok and why:find("could not verify what is running", 1, true), tostring(why))
+assert(#closed == close_before and #splits == split_before)
+processes[usage.block_id] = kept_usage
 
 -- An answer it did not offer, or a rail that changed while the question was
 -- open, closes and adds nothing.
@@ -466,7 +498,7 @@ actions.milo_choose_panes(ctx, { panes = "usage" })
 assert(#closed == close_before + 1 and closed[#closed] == outline.block_id and #splits == split_before)
 ok, why = pcall(actions.milo_choose_panes, ctx, { panes = "outline,files" })
 assert(not ok and why == "Choose panes from outline, history and usage." and #closed == close_before + 1)
-rex.ui.pick, pick_answer = picker, nil
+rex.ui.pick, pick_answer, on_close = picker, nil, nil
 tiled.layout, tiled.blocks = leaf(shell), { shell }
 
 -- Automatic sizing requires the owner's measurement and rechecks the shell
@@ -980,17 +1012,6 @@ pick_answer = function() ps_reply.stdout = quiet_ps .. "22 21 ttys001\n"; return
 aborted("could not verify that the restored shells are idle")
 ps_reply.stdout = quiet_ps
 
-local function remove(node, id)
-  if not node.split then
-    if node.block_id ~= id then return node end
-    return
-  end
-  local split = node.split
-  local before, after = remove(split.before, id), remove(split.after, id)
-  if not before then return after end
-  if not after then return before end
-  return tree(split.direction, split.ratio, before, after)
-end
 local app_answers
 on_close = function(id)
   tiled.layout = remove(tiled.layout, id)
