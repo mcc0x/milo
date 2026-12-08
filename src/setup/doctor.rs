@@ -583,10 +583,57 @@ enum LiveUsage {
     Rows(u32),
 }
 
+/// What Rex would do with the sidebar's panes if its server restarted now.
+#[derive(Debug, PartialEq)]
+enum Resume {
+    /// This Rex keeps no resume records.
+    Unknown,
+    /// A pane has not told Rex how to start it again.
+    NotReported,
+    /// A resume rule trusts every pane.
+    Trusted,
+    /// Rex's reason for not trusting a pane, such as `no_rule`.
+    Untrusted(String),
+}
+
+impl Resume {
+    fn parse(field: &str) -> Option<Self> {
+        Some(match field {
+            "-" => Self::Unknown,
+            "none" => Self::NotReported,
+            "trusted" => Self::Trusted,
+            reason if !reason.is_empty() && reason.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') => {
+                Self::Untrusted(reason.to_owned())
+            }
+            _ => return None,
+        })
+    }
+
+    fn report(&self, out: &mut String) {
+        let line = match self {
+            Self::Unknown => return,
+            Self::Trusted => "Rex starts these panes again".into(),
+            Self::NotReported => "shells; these panes have not told Rex how to start them again".into(),
+            Self::Untrusted(reason) if reason == "no_rule" => {
+                "shells; no Rex resume rule trusts these panes (see Milo's setup guide)".into()
+            }
+            Self::Untrusted(reason) => format!("shells; Rex does not trust these panes ({reason})"),
+        };
+        writeln!(out, "After a Rex restart: {line}").unwrap();
+    }
+}
+
 enum LiveSidebar {
     NotObserved(&'static str),
     Restored,
-    Observed { side: Side, width: f64, usage: LiveUsage, expected_rows: Option<u32>, usage_differs: bool },
+    Observed {
+        side: Side,
+        width: f64,
+        usage: LiveUsage,
+        expected_rows: Option<u32>,
+        usage_differs: bool,
+        resume: Resume,
+    },
 }
 
 impl LiveSidebar {
@@ -642,12 +689,14 @@ impl LiveSidebar {
                     "ok" => false,
                     _ => return None,
                 };
+                let resume = Resume::parse(fields.next()?)?;
                 return fields.next().is_none().then_some(Self::Observed {
                     side,
                     width,
                     usage,
                     expected_rows,
                     usage_differs,
+                    resume,
                 });
             }
         };
@@ -720,7 +769,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
             );
             return false;
         }
-        LiveSidebar::Observed { side, width, usage, usage_differs, .. } => {
+        LiveSidebar::Observed { side, width, usage, usage_differs, resume, .. } => {
             let side = side_name(side);
             writeln!(out, "Live sidebar: {:.1}% wide, {side}", width * 100.0).unwrap();
             match usage {
@@ -730,6 +779,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
                     writeln!(out, "Live Usage: {rows} {}", row_unit(rows)).unwrap();
                 }
             }
+            resume.report(out);
             (width, usage_differs)
         }
     };
@@ -1188,14 +1238,14 @@ mod tests {
     #[test]
     fn doctor_compares_width_and_usage_against_the_effective_layout() {
         let saved = Layout::default();
-        let matching = sidebar(&saved, Scope::Worktree, "ok l 0.20001 2 2 ok");
+        let matching = sidebar(&saved, Scope::Worktree, "ok l 0.20001 2 2 ok -");
         assert!(matching.contains("Saved sidebar: 20.0% wide, left (worktree override)"));
         assert!(matching.contains("Live sidebar: 20.0% wide, left"));
         assert!(matching.contains("Saved Usage: 2 rows"));
         assert!(matching.contains("Live Usage: 2 rows"));
         assert!(!matching.contains("Autobalance"));
 
-        for reply in ["ok r 0.33 2 2 ok", "ok l 0.2 10 2 different"] {
+        for reply in ["ok r 0.33 2 2 ok -", "ok l 0.2 10 2 different -"] {
             let different = sidebar(&saved, Scope::Global, reply);
             assert!(different.contains("global default"));
             assert!(different.contains("Autobalance splits can resize panes"));
@@ -1212,9 +1262,9 @@ mod tests {
             assert!(!report.contains("Autobalance"));
         }
 
-        let no_usage = sidebar(&saved, Scope::Global, "ok l 0.2 absent - ok");
+        let no_usage = sidebar(&saved, Scope::Global, "ok l 0.2 absent - ok -");
         assert!(no_usage.contains("Live Usage: not in this sidebar"));
-        let no_size = sidebar(&saved, Scope::Global, "ok l 0.2 - - ok");
+        let no_size = sidebar(&saved, Scope::Global, "ok l 0.2 - - ok -");
         assert!(no_size.contains("Live Usage: row count unavailable"));
         assert!(!no_usage.contains("Autobalance"));
         assert!(!no_size.contains("Autobalance"));
@@ -1233,15 +1283,32 @@ mod tests {
     }
 
     #[test]
+    fn doctor_says_what_a_rex_restart_would_do_to_the_sidebar() {
+        let saved = Layout::default();
+        let line = |resume: &str| {
+            let report = sidebar(&saved, Scope::Global, &format!("ok l 0.2 2 2 ok {resume}"));
+            report.lines().find_map(|line| line.strip_prefix("After a Rex restart: ")).map(str::to_owned)
+        };
+        assert_eq!(line("-"), None, "a Rex without resume records gets no line");
+        assert_eq!(line("trusted").as_deref(), Some("Rex starts these panes again"));
+        assert!(line("none").unwrap().contains("have not told Rex"));
+        assert!(line("no_rule").unwrap().contains("no Rex resume rule trusts these panes"));
+        assert!(line("program_differs").unwrap().contains("(program_differs)"));
+        for reply in ["ok l 0.2 2 2 ok", "ok l 0.2 2 2 ok Trusted", "ok l 0.2 2 2 ok no-rule", "ok l 0.2 2 2 ok - x"] {
+            assert!(LiveSidebar::parse(reply).is_none(), "{reply}");
+        }
+    }
+
+    #[test]
     fn doctor_describes_proportional_usage_without_showing_a_stale_row_setting() {
         let mut saved = Layout::default();
         saved.geometry.shares = Some([500_000, 250_000, 250_000]);
-        let report = sidebar(&saved, Scope::Global, "ok l 0.2 10 10 ok");
+        let report = sidebar(&saved, Scope::Global, "ok l 0.2 10 10 ok -");
         assert!(report.contains("Saved Usage: captured height (about 10 rows here)"));
         assert!(!report.contains("Saved Usage: 2 rows"));
 
         saved.panes = [false, false, true];
-        let report = sidebar(&saved, Scope::Global, "ok l 0.2 40 - ok");
+        let report = sidebar(&saved, Scope::Global, "ok l 0.2 40 - ok -");
         assert!(report.contains("Saved Usage: fills the sidebar"));
         assert!(!report.contains("Autobalance"));
     }

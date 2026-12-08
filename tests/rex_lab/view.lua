@@ -12,8 +12,14 @@ local function pane(session_id, block)
   if block.creator_name == terminal then
     local process = rex.call(terminal .. ".process", { session_id = session_id, block_id = block.block_id })
     local child, foreground = process and process.child, process and process.foreground
-    if child and (child.path == milo or child.invoked_path == milo or child.argv0 == milo) then
+    local function is_milo(process)
+      return process and (process.path == milo or process.invoked_path == milo or process.argv0 == milo)
+    end
+    if is_milo(child) then
       kind, cwd = "milo", child.cwd
+    -- Rex resumes a program as a job of a new login shell, so it is in the foreground.
+    elseif is_milo(foreground) and child and child.argv0 and child.argv0:sub(1, 1) == "-" then
+      kind, cwd = "milo", foreground.cwd
     elseif foreground and foreground.argv0 and foreground.argv0:sub(1, 1) == "-" then
       kind, cwd = "shell", foreground.cwd
     end

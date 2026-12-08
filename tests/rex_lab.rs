@@ -934,6 +934,49 @@ fn rails_follow_their_worktree_through_new_tabs_resizes_renames_and_a_restart() 
     scene.a_restored_rail_needs_confirmation_to_rebuild(&two);
 }
 
+/// Milo's sidebar panes tell Rex how to start them again, and Rex keeps the
+/// report without acting on it until a resume rule trusts it. With a rule
+/// for the lab's Milo, a restarted server brings back running panes and
+/// Doctor says what will happen before the restart and after it.
+#[test]
+#[ignore = "needs an installed Rex; starts a disposable server"]
+fn a_trusted_sidebar_comes_back_running_milo_after_a_restart() {
+    let mut lab = Lab::start();
+    lab.start_app();
+    let [first, _] = lab.worktrees();
+    let [session, _] = lab.new_session("lab", "first", &first);
+    lab.install(&session, &first);
+    let doctor = |lab: &Lab, tab: &str| {
+        let shell = lab.view().tab(tab).panes.last().unwrap().block.clone();
+        let report = lab.in_pane(&lab.milo, &session, &shell).current_dir(&first).arg("doctor").output().unwrap();
+        String::from_utf8(report.stdout).unwrap()
+    };
+
+    let untrusted = lab.rail_tab(&session, &first);
+    let report = doctor(&lab, &untrusted);
+    assert!(report.contains("After a Rex restart: shells; no Rex resume rule trusts these panes"), "{report}");
+
+    // The rule a person adds to their own Rex file, naming the launcher Milo saved.
+    let config = lab.root.join("home/.config/rex/init.lua");
+    let mut rules = fs::read_to_string(&config).unwrap();
+    rules.push_str(&format!(
+        "rex.set(\"resume.trust.milo\", {{\n  command = {{ \"{}\", {{ \"outline\", \"history\", \"usage\" }}, \"--shell\", rex.match.name }},\n}})\n",
+        lab.milo.display()
+    ));
+    fs::write(&config, rules).unwrap();
+    lab.rex(&["config", "reload"]);
+    assert!(soon(|| doctor(&lab, &untrusted).contains("After a Rex restart: Rex starts these panes again")));
+
+    lab.stop_server();
+    lab.start_server();
+    lab.start_app();
+    let back = soon(|| lab.view().tab(&untrusted).rail_runs("milo"));
+    assert!(back, "the trusted rail came back as {:?}", lab.view().tab(&untrusted));
+    let report = doctor(&lab, &untrusted);
+    assert!(!report.contains("restored shells"), "{report}");
+    assert!(report.contains("After a Rex restart: Rex starts these panes again"), "{report}");
+}
+
 /// The lab has scripts attached to its sessions, as the listener and the
 /// presence helper's own watch are, but no Rex app. Discord presence is for a
 /// person with Rex open, so here nothing may be shown. The stand-in for
