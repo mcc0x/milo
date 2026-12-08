@@ -10,9 +10,11 @@
 //! test reads each host's Doctor, opens B's settings on A through a Rex
 //! forward and saves through it, carries a bundle of settings from A to B and
 //! takes it back, and checks after each step that A's own files are as they
-//! were. Every `rex` it runs is told never to start a server, and reaches only
-//! the two sockets below the throwaway folder. Set `MILO_TEST_REX` if `rex`
-//! is not on your path, and `MILO_TEST_BINARY` to check another build of Milo.
+//! were. It also runs Milo's Rex actions from A's Rex file in a session on B,
+//! relaying the action's calls to B as Rex for Mac does. Every `rex` it runs
+//! is told never to start a server, and reaches only the two sockets below the
+//! throwaway folder. Set `MILO_TEST_REX` if `rex` is not on your path, and
+//! `MILO_TEST_BINARY` to check another build of Milo.
 
 #![cfg(unix)]
 
