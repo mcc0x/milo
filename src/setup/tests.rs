@@ -635,11 +635,11 @@ fn narrow_settings_shows_short_choices_and_wraps_only_the_selected_detail() {
     assert!(rows[2].contains("Icons") && rows[2].contains("Plain"));
     assert!(rows[3].contains("Motion") && rows[3].contains("Pulse"));
     assert!(rows[4].contains("Git marks") && rows[4].contains("Style"));
-    assert!(rows[5].contains("Usage") && rows[5].contains("Auto"));
+    assert!(rows[5].contains("File links") && rows[5].contains("On"));
     assert_eq!(rows[6].trim(), "Icons: Plain");
     assert_eq!(rows[7].trim(), "save ? quit");
 
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert_eq!(pane.key(Key::Down), After::Stay);
     }
     let rows = frame(&mut pane, 18, 8);
@@ -1061,7 +1061,7 @@ fn settings_show_all_controls_and_selected_help_before_the_sample() {
     let f = Fixture::folder();
     let mut pane = Setup::new(Some(store(&f)), false, None, None, |_| panic!("drawing does not call Rex"));
     for (tab, moves, label, detail, summary, sample) in [
-        ('2', 3, "Usage", "Auto uses text in narrow panes", "Auto compact", "Sample"),
+        ('2', 4, "Usage", "Auto uses text in narrow panes", "Auto compact", "Sample"),
         ('3', 2, "Outline", "Set the initial Outline view.", "with: All files", "What panes"),
     ] {
         pane.key(Key::Char(tab));

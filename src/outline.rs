@@ -20,6 +20,7 @@ use crate::actions::Menu;
 use crate::git::{Kind, PendingFile, Repo};
 use crate::help::{self, Page};
 use crate::keys::Key;
+use crate::link::Openable;
 use crate::native;
 use crate::pane::{After, Pane};
 use crate::preferences::{FoldStore, IconMode, Preferences, ProjectMode};
@@ -91,6 +92,10 @@ pub struct Outline {
     icons: IconMode,
     static_marks: bool,
     text_git_marks: bool,
+    /// Whether file names are links that Rex can open.
+    file_links: bool,
+    /// Which of the files drawn Open would open, as last checked.
+    openable: Openable,
     follow_activity: bool,
     remember: bool,
     peek: bool,
@@ -170,6 +175,8 @@ impl Outline {
             icons,
             static_marks: prefs.static_marks,
             text_git_marks: prefs.text_git_marks,
+            file_links: prefs.file_links,
+            openable: Openable::default(),
             follow_activity: prefs.follow_activity,
             remember,
             peek: false,
@@ -262,6 +269,7 @@ impl Outline {
             self.icons = prefs.icons.effective();
             self.static_marks = prefs.static_marks;
             self.text_git_marks = prefs.text_git_marks;
+            self.file_links = prefs.file_links;
             self.follow_activity = prefs.follow_activity;
             self.pending_only = prefs.changes_only;
             self.fold_store = FoldStore::for_worktree(&repo.root);
@@ -296,6 +304,7 @@ impl Outline {
 
     /// Shows the pending files and tracked paths just read, returning the old files.
     fn take_in(&mut self, mut files: Vec<PendingFile>) -> Vec<PendingFile> {
+        self.openable.forget();
         self.untracked.retain_details(&self.pending, &mut files);
         let old = std::mem::replace(&mut self.pending, files);
         let listed = self.repo.listed_paths();
@@ -570,12 +579,14 @@ impl Pane for Outline {
 
     /// Checks both the outline and the reader when they share a pane.
     fn check(&mut self) -> bool {
+        self.openable.forget();
         let reader_settled = self.reading.as_mut().is_none_or(Pane::check);
         self.check_outline(reader_settled);
         reader_settled
     }
 
     fn check_with_watcher(&mut self, watching: bool, started: Instant) -> bool {
+        self.openable.forget();
         let reader_settled = self.reading.as_mut().is_none_or(|reader| reader.check_with_watcher(watching, started));
         if self.reading.as_ref().and_then(Pane::unfinished_check).is_none() {
             self.check_outline(reader_settled);
@@ -604,6 +615,7 @@ impl Pane for Outline {
     }
 
     fn filesystem_changed(&mut self) {
+        self.openable.forget();
         if self.repo.git {
             self.untracked.request_sweep();
         }
@@ -761,6 +773,61 @@ mod tests {
         let mut screen = Screen::sized(w, h);
         o.draw(&mut screen);
         screen
+    }
+
+    /// Open opens nothing on Windows, so no file there is a link.
+    #[cfg(unix)]
+    #[test]
+    fn file_rows_are_links_into_the_worktree_and_folders_are_not() {
+        let f = project();
+        let mut o = open(&f);
+        let mut screen = Screen::linked(40, 10);
+        o.draw(&mut screen);
+        let rows = screen.text();
+        let root = Repo::open(&f.root).unwrap().root;
+        let links = |name: &str| {
+            let y = rows.iter().position(|row| row.trim_end().ends_with(name)).expect(name);
+            let x = crate::width::str_width(rows[y].split_once(name).unwrap().0);
+            ((0..screen.w).filter(|&x| screen.link_at(x, y).is_some()).count(), screen.link_at(x, y).map(str::to_owned))
+        };
+        let mut expected = Screen::linked(1, 1);
+        expected.link_file(0, 0, 1, &root.join("notes.txt"));
+        // The icon and its gap belong to the name.
+        assert_eq!(links("notes.txt"), (2 + "notes.txt".len(), expected.link_at(0, 0).map(str::to_owned)), "{rows:?}");
+        assert_eq!(links("src").1, None, "a folder is no file: {rows:?}");
+        assert_eq!(screen.text(), draw(&mut open(&f), 40, 10).text(), "the links change nothing drawn");
+    }
+
+    /// Every address linked to anywhere on the screen, each once, as paths in `root`.
+    fn linked_files(screen: &Screen, root: &std::path::Path) -> std::collections::BTreeSet<String> {
+        let prefix = {
+            let mut probe = Screen::linked(1, 1);
+            probe.link_file(0, 0, 1, &root.join("x"));
+            probe.link_at(0, 0).unwrap().strip_suffix('x').unwrap().to_owned()
+        };
+        (0..screen.h)
+            .flat_map(|y| (0..screen.w).filter_map(move |x| screen.link_at(x, y)))
+            .map(|url| url.strip_prefix(&prefix).expect(url).to_owned())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scripts_links_and_files_outside_the_project_are_not_links() {
+        let f = Fixture::new();
+        crate::link::tests::write_refused_and_notes(&f);
+        f.commit("first");
+        f.write("notes.md", "# Notes\nmore\n");
+        f.write("run.command", "#!/bin/sh\necho changed\n");
+        let mut o = open(&f);
+        let mut screen = Screen::linked(40, 16);
+        o.draw(&mut screen);
+        let rows = screen.text();
+        for name in ["run.command", "link.md", "passwd.md", "linked", "notes.md"] {
+            assert!(rows.iter().any(|row| row.ends_with(name)), "{name} is shown: {rows:?}");
+        }
+        let root = Repo::open(&f.root).unwrap().root;
+        assert_eq!(linked_files(&screen, &root), ["notes.md".to_owned()].into(), "{rows:?}");
     }
 
     fn label_col(row: &str, label: &str) -> usize {

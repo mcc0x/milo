@@ -768,6 +768,12 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
                 if prefs.text_git_marks { "Text" } else { "Style" },
                 "Text adds letters and signs beside changed files and commits.",
             ),
+            Row::FileLinks => Cell::toggle(
+                "File links in Rex",
+                "File links",
+                prefs.file_links,
+                "Name files as links that Rex opens on ⌘-click.",
+            ),
             Row::UsageStyle => Cell::choice(
                 "Usage display",
                 "Usage",

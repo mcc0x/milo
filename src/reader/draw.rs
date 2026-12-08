@@ -1,6 +1,7 @@
 //! Draws the file, its patch marks and its headings.
 
 use std::ops::Range;
+use std::path::Path;
 use std::time::Instant;
 
 use super::changes::{Fold, Row};
@@ -639,12 +640,27 @@ impl Reader {
     fn draw_heading(&self, s: &mut Screen, right: usize) {
         let (dir, name) = self.path.rsplit_once('/').unwrap_or(("", &self.path));
         let room = if right == s.w - 1 { right } else { right.saturating_sub(2) };
-        let mut x = 1;
+        let start = 1;
+        let mut x = start;
         if room > 10 {
             x += ui::icon(s, x, 0, room - x, icons::file(self.icons, name));
         }
         x += s.put_middle(x, 0, room.saturating_sub(x), name, Style::PLAIN.bold());
-        s.put_fit(x + 2, 0, room.saturating_sub(x + 2), dir, FAINT);
+        let dir_width = s.put_fit(x + 2, 0, room.saturating_sub(x + 2), dir, FAINT);
+        if let Some((root, relative)) = self.linked_file() {
+            let end = if dir_width > 0 { x + 2 + dir_width } else { x };
+            self.openable.link(s, start, 0, end - start, root, relative);
+        }
+    }
+
+    /// The file on disk the heading names, as a link, in its project: a
+    /// working file that is still there and that Open would open, never a
+    /// commit's version or a name a patch gave. While the editor is open the
+    /// pane does not look at the disk, so the heading is then not a link.
+    fn linked_file(&self) -> Option<(&Path, &Path)> {
+        let Source::Working(work) = &self.source else { return None };
+        (self.file_links && self.kind != Kind::Deleted && self.editor.is_none())
+            .then_some((work.repo.root.as_path(), work.relative.as_path()))
     }
 
     fn draw_details(&self, s: &mut Screen) -> usize {
