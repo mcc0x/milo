@@ -783,6 +783,9 @@ mod tests {
     use super::*;
     use std::io::Read as _;
 
+    // A concurrent fork can keep a pipe writer open until the child calls exec.
+    const PIPE_CLOSE_TIMEOUT_MS: i32 = 5_000;
+
     #[test]
     fn explicit_terminal_identity_beats_stale_rex_branding() {
         let host = |term, program, in_mux| identify(OsStr::new(term), OsStr::new(program), in_mux);
@@ -880,25 +883,26 @@ mod tests {
         let (watch, changed) = io::pipe().unwrap();
         let (observer, update) = io::pipe().unwrap();
         let (signal, _signal_writer) = io::pipe().unwrap();
-        let wait = || {
+        let wait = |timeout_ms| {
             wait_for(
                 keyboard.as_raw_fd(),
                 &signal,
-                0,
+                timeout_ms,
                 [Some(watch.as_raw_fd()), Some(observer.as_raw_fd()), None],
                 false,
                 false,
             )
         };
         wake(changed.as_raw_fd());
-        assert!(matches!(wait(), Wait::Woken));
+        assert!(matches!(wait(0), Wait::Woken));
         wake(update.as_raw_fd());
-        assert!(matches!(wait(), Wait::External));
+        assert!(matches!(wait(0), Wait::External));
         (&observer).read_exact(&mut [0]).unwrap();
+        (&watch).read_exact(&mut [0]).unwrap();
         drop(update);
-        assert!(matches!(wait(), Wait::External));
+        assert!(matches!(wait(PIPE_CLOSE_TIMEOUT_MS), Wait::External));
         wake(input.as_raw_fd());
-        assert!(matches!(wait(), Wait::Input));
+        assert!(matches!(wait(0), Wait::Input));
     }
 
     #[test]
@@ -906,13 +910,15 @@ mod tests {
         let (keyboard, input) = io::pipe().unwrap();
         let (check, done) = io::pipe().unwrap();
         let (signal, _signal_writer) = io::pipe().unwrap();
-        let wait = || wait_for(keyboard.as_raw_fd(), &signal, 0, [None, None, Some(check.as_raw_fd())], false, false);
-        assert!(matches!(wait(), Wait::Timeout));
+        let wait = |timeout_ms| {
+            wait_for(keyboard.as_raw_fd(), &signal, timeout_ms, [None, None, Some(check.as_raw_fd())], false, false)
+        };
+        assert!(matches!(wait(0), Wait::Timeout));
         // The check's thread closes its end when the answer is ready.
         drop(done);
-        assert!(matches!(wait(), Wait::Checked));
+        assert!(matches!(wait(PIPE_CLOSE_TIMEOUT_MS), Wait::Checked));
         wake(input.as_raw_fd());
-        assert!(matches!(wait(), Wait::Input));
+        assert!(matches!(wait(0), Wait::Input));
     }
 
     #[cfg(unix)]
