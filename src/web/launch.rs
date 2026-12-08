@@ -45,6 +45,7 @@ enum Handoff {
 
 /// How the default browser is sandboxed, when it cannot read a page Milo writes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) enum Confinement {
     Snap,
     Flatpak,
