@@ -22,6 +22,8 @@ const STRIP_ROWS: usize = 7;
 const HINT_ROWS: usize = 12;
 /// From this outline width each file also says what happened to it.
 const WIDE_COLS: usize = 52;
+/// Up to a phone's width, the row above the keys names the selected entry.
+const SELECTION_COLS: usize = 60;
 const GIT_ERROR: &str = "git did not answer";
 const FIND: &str = "/ find";
 const HELP: &str = "? help";
@@ -164,6 +166,18 @@ impl Outline {
         if (self.note_text(layout.strip).is_some() || git_unavailable) && !layout.hint {
             layout.body_rows = layout.body_rows.saturating_sub(1);
         }
+        // A narrow tree cuts long names, and below `WIDE_COLS` has no room to
+        // say what changed, so the row above the keys says both for the
+        // selected entry. There is no wider pane to read them in on a phone.
+        let selection = !layout.strip
+            && layout.width <= SELECTION_COLS
+            && layout.hint
+            && layout.body_rows > 1
+            && self.attention.show_controls()
+            && self.sel < self.tree.rows.len();
+        if selection {
+            layout.body_rows -= 1;
+        }
         if layout.strip {
             self.discover_untracked();
             if layout.body_rows > 0 {
@@ -172,6 +186,9 @@ impl Outline {
         } else {
             self.draw_tree(s, &mut layout, now);
             self.discover_untracked();
+        }
+        if selection {
+            self.draw_selection(s, layout.body_top + layout.body_rows, layout.width);
         }
         if let Some(note) = self.note_text(layout.strip) {
             s.put_fit(1, s.h - 1, layout.width.saturating_sub(2), note, Style::fg(screen::YELLOW));
@@ -400,6 +417,37 @@ impl Outline {
         } else {
             s.put_middle(x, y, room, name, style);
         }
+    }
+
+    /// Names the selected entry in full where its row may have cut it, with
+    /// what happened to it when that fits beside the name.
+    fn draw_selection(&self, s: &mut Screen, y: usize, width: usize) {
+        let node = self.tree.node(self.tree.rows[self.sel].node);
+        let (left, right) = (3, width.saturating_sub(1));
+        if right <= left {
+            return;
+        }
+        s.put(1, y, 1, "↳", FAINT);
+        let name = node.name();
+        let room = right - left;
+        let add = if node.uncounted == 0 { node.add } else { 0 };
+        let word = if node.dir { "" } else { ui::kind_word(node.kind) };
+        let size = ui::size_width(add, node.del) + if node.uncounted > 0 { 1 + usize::from(node.del > 0) } else { 0 };
+        let details = word.len() + usize::from(!word.is_empty() && size > 0) + size;
+        let mut end = right;
+        if node.kind != Kind::None && details > 0 && str_width(name) + 1 + details <= room {
+            let used = ui::size_right(s, end, y, add, node.del);
+            if node.uncounted > 0 {
+                s.put(end - used - 1 - usize::from(used > 0), y, 1, "?", FAINT);
+            }
+            end -= size;
+            if !word.is_empty() {
+                end -= usize::from(size > 0) + word.len();
+                s.put(end, y, word.len(), word, ui::kind_colour(node.kind));
+            }
+            end -= 1;
+        }
+        s.put_middle(left, y, end - left, name, ui::kind_style(node.kind));
     }
 
     fn draw_mark(&self, s: &mut Screen, y: usize, node: &Node, open: bool, now: Instant) {

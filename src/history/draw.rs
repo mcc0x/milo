@@ -15,6 +15,11 @@ const DOT_COLS: usize = 52;
 const HINT_ROWS: usize = 12;
 const DETAIL_COLS: usize = 28;
 const DETAIL_ROWS: usize = 6;
+/// Up to a phone's width, the focused commit's subject wraps below the list
+/// when its row cuts it off: there is no wider pane to read it in.
+const WRAP_COLS: usize = 60;
+/// What a commit's age takes from its row wider than `DETAIL_COLS`, at most.
+const AGE_COLS: usize = 5;
 
 impl History {
     pub(super) fn help_page() -> Page {
@@ -108,7 +113,7 @@ impl History {
         let mut detail = [""; DETAIL_ROWS];
         let mut remaining = "";
         let mut detail_rows = 0;
-        if self.focused && s.w <= DETAIL_COLS && room > 0 {
+        if self.focused && s.w <= WRAP_COLS && room > 0 {
             let commit = match selected {
                 Some(TimelineRow::Commit(i)) => Some(i),
                 Some(TimelineRow::File(_) | TimelineRow::More) => self.open_index(),
@@ -118,7 +123,8 @@ impl History {
                 let subject = &self.entries[i].commit.subject;
                 let start = previous_detail.filter(|detail| detail.commit == i).map_or(0, |detail| detail.start);
                 let (first, rest) = wrap_line(&subject[start..], s.w - 4);
-                if start != 0 || !rest.is_empty() {
+                let row_cols = if s.w <= DETAIL_COLS { s.w - 4 } else { s.w - 4 - AGE_COLS };
+                if start != 0 || str_width(subject) > row_cols {
                     detail[0] = first;
                     detail_rows = 1;
                     remaining = rest;

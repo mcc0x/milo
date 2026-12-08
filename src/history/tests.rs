@@ -1045,6 +1045,31 @@ fn a_narrow_focus_peek_wraps_the_subject_and_restores_the_same_list_on_blur() {
 }
 
 #[test]
+fn a_phone_width_focus_peek_wraps_a_subject_its_row_cuts_off() {
+    let f = Fixture::new();
+    let subject = "Explain how to reset a forgotten password from the sign-in screen";
+    commit(&f, subject);
+    commit(&f, "Fix crash");
+    let mut history = open(&f);
+    history.key(Key::Focus(true));
+    history.key(Key::End);
+    for width in [45, 60] {
+        let rows = draw(&mut history, width, 14).text();
+        let start = rows.iter().position(|row| row.contains('↳')).unwrap_or_else(|| panic!("{rows:?}"));
+        let detail = rows[start..]
+            .iter()
+            .map(|row| row.trim().trim_start_matches('↳').trim())
+            .take_while(|row| !row.contains("help"));
+        assert_eq!(detail.collect::<Vec<_>>().join(" "), subject, "{rows:?}");
+    }
+    // A subject that fits its row, or a wider pane, keeps the whole list.
+    assert!(!draw(&mut history, 80, 14).text().iter().any(|row| row.contains('↳')));
+    history.key(Key::Home);
+    let rows = draw(&mut history, 45, 14).text();
+    assert!(rows.iter().any(|row| row.contains("Fix crash")) && !rows.iter().any(|row| row.contains('↳')), "{rows:?}");
+}
+
+#[test]
 fn a_narrow_subject_peek_keeps_clicked_files_under_the_pointer() {
     let f = Fixture::new();
     for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
