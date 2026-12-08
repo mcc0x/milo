@@ -21,14 +21,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const TOKEN: &str = "OSC7577_TOKEN";
 
 /// Reports a sidebar pane started as `milo ROLE --shell SHELL` to the Rex
-/// terminal it runs in. Does nothing outside Rex, without a token, or when the
-/// command cannot be reported faithfully.
+/// terminal it runs in. Does nothing outside Rex, without a token, in the
+/// shell block itself, or when the command cannot be reported faithfully.
+/// Call it from `main`'s thread before the pane starts: it removes the token
+/// from the environment.
 pub(crate) fn report(role: &str, shell: &OsStr) {
     // Unit tests open these panes too, from a test binary nobody should resume.
     if cfg!(test) {
         return;
     }
-    let Some(token) = std::env::var_os(TOKEN).and_then(|token| token.into_string().ok()) else { return };
+    let Some(token) = std::env::var_os(TOKEN) else { return };
+    // Git, curl and anything else this pane starts must not be able to sign a
+    // report for it, so the token stays only in memory from here on.
+    // SAFETY: `main` calls this before the pane starts any other thread.
+    unsafe { std::env::remove_var(TOKEN) };
+    let Ok(token) = token.into_string() else { return };
+    // A command typed in a shell names that shell; a sidebar pane is a block of its own.
+    if std::env::var_os("REX_BLOCK").is_some_and(|block| block == shell) {
+        return;
+    }
     let Some(program) = std::env::args_os().next() else { return };
     let cwd = std::env::current_dir().ok();
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());

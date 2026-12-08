@@ -952,9 +952,10 @@ fn a_trusted_sidebar_comes_back_running_milo_after_a_restart() {
         String::from_utf8(report.stdout).unwrap()
     };
 
+    // The panes report just after they start, so Doctor may see them a moment before their reports.
     let untrusted = lab.rail_tab(&session, &first);
-    let report = doctor(&lab, &untrusted);
-    assert!(report.contains("After a Rex restart: shells; no Rex resume rule trusts these panes"), "{report}");
+    let no_rule = "After a Rex restart: shells; no Rex resume rule trusts these panes";
+    assert!(soon(|| doctor(&lab, &untrusted).contains(no_rule)), "{}", doctor(&lab, &untrusted));
 
     // The rule a person adds to their own Rex file, naming the launcher Milo saved.
     let config = lab.root.join("home/.config/rex/init.lua");
