@@ -11,7 +11,7 @@ local function terminal(method, args)
   return processes[args.block_id]
 end
 local remembered, on_profile, on_split, on_resize, executable, attached
-local resizes = {}
+local resizes, failing_resizes = {}, 0
 -- A stand-in for `milo tab-title`, which names a project from its directory.
 local titling = { on = false, claims = {}, asks = 0, forgotten = {}, relabels = {},
   names = { ["/my project"] = "project", ["/other"] = "other/feature" } }
@@ -89,6 +89,10 @@ rex = {
       -- Like Rex, move the split between the two blocks. Milo names the first block on each side.
       assert(args.session_id == "project")
       resizes[#resizes + 1] = args
+      if failing_resizes > 0 then
+        failing_resizes = failing_resizes - 1
+        return nil, "timeout"
+      end
       local function first(node)
         while node.split do node = node.split.before end
         return node.block_id
@@ -452,15 +456,17 @@ assert(#splits == 1 and math.abs(splits[1].layout.ratio - .6) < .000001 and #sav
 -- as the person's resize. A drag is the person's: it is remembered at once,
 -- and so is every change after two seconds.
 local kept_saves, kept_profile, kept_windows = saves, remembered, windows
-local function arrange_auto()
-  splits, timers, saves, remembered, resizes = {}, {}, {}, nil, {}
+local function arrange_auto(profile)
+  splits, timers, saves, remembered, resizes = {}, {}, {}, profile, {}
   windows = { tab("auto", "auto") }
   processes = { auto = project }
   on_split = function(args)
     -- Rex lays out the rail as asked; the stand-in's layout is { before, after, ratio = share }.
     local layer = windows[1].layers[1]
+    local split_ids = { "auto-width" }
     local function grow(node)
       if node.ratio then
+        split_ids[#split_ids + 1] = "auto-" .. node.ratio
         return { split = { split_id = "auto-" .. node.ratio, direction = "vertical", ratio = node.ratio,
           before = grow(node[1]), after = grow(node[2]) } }
       end
@@ -475,7 +481,7 @@ local function arrange_auto()
       before = args.side == "before" and rail or shell, after = args.side == "before" and shell or rail } }
     local ids = {}
     for i = 2, #layer.blocks do ids[#ids + 1] = layer.blocks[i].block_id end
-    return { block_ids = ids }
+    return { block_ids = ids, split_ids = split_ids }
   end
   created("auto")
   on_split = nil
@@ -602,6 +608,67 @@ share, inner = rows(width)
 assert(#resizes == 3 and math.abs(share - column) < 0.000001 and math.abs(inner - outline_rows) < 0.000001)
 close_auto()
 assert(#saves == 0)
+-- The watch ends after Milo puts the sizes back but before it sees them in a
+-- view. Seeing them then is not a drag: Autobalance alone saves nothing.
+width = arrange_auto()
+changed()
+evened(width)
+changed()
+assert(#resizes == 3 and width.ratio == 0.20)
+flush_saves()
+changed()
+close_auto()
+assert(#saves == 0, "seeing Milo's own resizes after the watch is not a drag")
+
+-- Another client replaces the rail with one of the same shape. Its panes and
+-- splits are not the ones Milo made, so nothing is put back.
+width = arrange_auto()
+changed()
+local function replaced(node)
+  local split = node.split
+  if split then
+    split.split_id = split.split_id .. "-new"
+    replaced(split.before)
+    replaced(split.after)
+  elseif node.block_id ~= "auto" then
+    node.block_id = node.block_id .. "-new"
+  end
+end
+replaced(windows[1].layers[1].layout)
+for _, block in ipairs(windows[1].layers[1].blocks) do
+  if block.block_id ~= "auto" then
+    processes[block.block_id .. "-new"] = processes[block.block_id]
+    block.block_id = block.block_id .. "-new"
+  end
+end
+evened(width)
+changed()
+assert(#resizes == 0, "a replacement rail is not Milo's to resize")
+close_auto()
+
+-- A resize Rex does not carry out is tried again on a later view.
+width = arrange_auto()
+changed()
+evened(width)
+failing_resizes = 1
+changed()
+share, inner = rows(width)
+assert(#resizes == 3 and width.ratio == .5 and math.abs(share - column) < 0.000001)
+changed()
+assert(#resizes == 4 and width.ratio == 0.20)
+close_auto()
+assert(#saves == 0)
+
+-- A move too small to show in the ratio's six decimals can still change the
+-- saved shares, so it is the person's.
+width = arrange_auto("v1 l 0.200000 0.70 2 ohu 111 600000 300000 100000")
+changed()
+assert(math.abs(width.before.split.ratio - 0.9) < 0.000001)
+width.before.split.before.split.ratio = 0.6666674
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 1 and saves[1][5]:find(" 600001 299999 100000$"), saves[1] and saves[1][5])
+
 saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 
 -- With auto-arrange off, the listener keeps tracking manually arranged rails.

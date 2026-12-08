@@ -874,13 +874,13 @@ if ... == "listener" then
   -- Rex for Mac's Autobalance splits evens out a tab's panes just after they
   -- open, so a rail Milo has just made lands at half the tab, its panes in
   -- equal rows. The app keeps a divider moved after that, as it keeps one that
-  -- was dragged. Given the sizes Milo asked for, list the dividers whose saved
-  -- size (to six decimals) has changed since. Each has its place in the tree
-  -- (`path`: "" beside the shell, then "b" or "a" per side), the ratio asked
-  -- for and the ratio now, whether it sits exactly where an even split puts it,
-  -- and the blocks on each side for a session.resize_pane request. Nil if the
-  -- tab no longer holds the splits Milo made.
-  local function micro(ratio) return math.floor(ratio * 1000000 + 0.5) end
+  -- was dragged. Given the sizes Milo asked for, list the dividers that have
+  -- moved since. Each has its place in the tree (`path`: "" beside the shell,
+  -- then "b" or "a" per side), the ratio asked for and the ratio now, whether
+  -- it sits where an even split puts it (within 1e-9: Rex reports 0.5 and 2/3
+  -- as exact doubles), and the blocks on each side for a session.resize_pane
+  -- request. Nil if the tab no longer holds the panes and splits Milo made,
+  -- named by `asked.blocks` and `asked.splits` when Rex reported them.
   local function drifted(window, asked)
     if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
     local layer = tiled(window)
@@ -900,10 +900,13 @@ if ... == "listener" then
     end
     local function walk(node, want, path)
       if not node then return false end
-      if not want.direction then return node.block_id ~= nil end
+      if not want.direction then
+        return node.block_id ~= nil and (not asked.blocks or asked.blocks[node.block_id] == true)
+      end
       local split = node.split
       if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
-      if micro(split.ratio) ~= micro(want.ratio) then
+      if asked.splits and not asked.splits[split.split_id] then return false end
+      if split.ratio ~= want.ratio then
         local before = across(split.before, want.direction)
         local share = before / (before + across(split.after, want.direction))
         dividers[#dividers + 1] = { path = path, direction = want.direction, ratio = want.ratio, now = split.ratio,
@@ -1089,7 +1092,16 @@ if ... == "listener" then
         local asked
         if current then
           local made, _, _, sizes = make_rail(ctx, selected, cwd, ctx.block_id, ctx.block_id, rows)
-          if made and made.block_ids and made.block_ids[1] then asked = sizes end
+          if made and made.block_ids and made.block_ids[1] then
+            -- Only these panes and splits are Milo's to put back.
+            asked = sizes
+            asked.blocks = { [ctx.block_id] = true }
+            for _, id in ipairs(made.block_ids) do asked.blocks[id] = true end
+            if type(made.split_ids) == "table" then
+              asked.splits = {}
+              for _, id in ipairs(made.split_ids) do asked.splits[id] = true end
+            end
+          end
         end
         return true, asked
       end

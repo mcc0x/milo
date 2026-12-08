@@ -722,6 +722,7 @@ pub(super) fn listener_template_current(text: &str, rex_file: &Path) -> Option<b
         0x1ed2_af59_4c5b_4bf4, 0x7b13_2b45_6752_1e02, 0x3f33_9081_87e5_4505, 0x9a88_3230_71bd_27e5,
         0x3160_d88f_3615_347e, 0x9f96_0222_5e5f_6597, 0xf4de_b493_7bc8_8ba9, 0x6ec5_21ea_7c2f_0e7f,
         0x83bb_117c_b38f_8af0, 0x61e1_c0f4_b303_450a, 0x07d5_7633_1f97_12a3, 0xabca_9cf2_78dc_e695,
+        0xcf50_112e_ad6e_2bb2,
     ]
     .contains(&fingerprint(body))
     .then_some(false)
