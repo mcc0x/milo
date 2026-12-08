@@ -28,6 +28,15 @@ const REX_UNSUPPORTED: &str = "Rex integration is not supported on Windows yet. 
 const DORMANT: &str = "Rex server: not running. systemd starts it at the first connection, so Milo did not ask it; any rex command starts it\n";
 const COMMAND_DIFFERS: &str =
     "The rex command and the Rex server are different versions. Restart or update Rex before saving a layout.";
+/// How to restart a server on this computer, after an update left it on the old version.
+const RESTART: &str = if cfg!(target_os = "macos") {
+    "use Restart Server… in Rex's command palette, or Settings > Server > Rex Server. Milo restarts nothing"
+} else {
+    "systemctl --user restart rex where systemd runs it, otherwise rex server stop, then rex server start. \
+     Milo restarts nothing"
+};
+const RESTART_SIDEBAR: &str =
+    "Sidebar panes that Rex does not start again come back as shells; Arrange This Tab rebuilds them";
 
 pub(crate) struct Host {
     /// This computer's own short name. It stays on this computer and in pages it serves.
@@ -40,6 +49,8 @@ pub(crate) struct Host {
     pub(crate) program: Search,
     /// Whether this editor was started to be opened from another computer.
     pub forwarded: bool,
+    /// Whether the server asked is on this computer, so Milo can say how to restart it.
+    pub(crate) local_server: bool,
 }
 
 /// A Rex server that answered, and what could be learned beside it.
@@ -137,7 +148,16 @@ impl Host {
     pub(crate) fn probe(forwarded: bool, viewers: impl FnOnce() -> Option<Viewers>) -> Option<Self> {
         if cfg!(windows) {
             let (command, program) = (CommandReport::Unavailable, Search::default());
-            return Some(Self { name: computer_name(), rex: None, dormant: false, command, program, forwarded });
+            let local_server = false;
+            return Some(Self {
+                name: computer_name(),
+                rex: None,
+                dormant: false,
+                command,
+                program,
+                forwarded,
+                local_server,
+            });
         }
         if cfg!(test) {
             return None;
@@ -145,7 +165,15 @@ impl Host {
         let rex = rex::server_report().map(|server| Rex { server, viewers: viewers() });
         let dormant = rex.is_none() && rex::dormant();
         let (command, program) = (rex::command_version(), rex::program::search());
-        Some(Self { name: computer_name(), rex, dormant, command, program, forwarded })
+        Some(Self {
+            name: computer_name(),
+            rex,
+            dormant,
+            command,
+            program,
+            forwarded,
+            local_server: rex::server_is_local(),
+        })
     }
 
     pub(crate) fn warning(&self) -> Option<&'static str> {
@@ -237,6 +265,10 @@ impl Host {
         writeln!(out, "Rex compatibility: checked with API {CHECKED_API}. {}", compatibility.note()).unwrap();
         if let Some(warning) = self.build_warning() {
             writeln!(out, "Rex builds: {warning}").unwrap();
+            // A server on another host is restarted there, which this computer cannot say how to do.
+            if self.local_server {
+                writeln!(out, "Rex restart: {RESTART}. {RESTART_SIDEBAR}.").unwrap();
+            }
         }
         out.push_str(match rex.viewers {
             Some(Viewers::Here) => "Rex apps: open on this computer\n",
@@ -365,7 +397,7 @@ fn short_name(full: &[u8]) -> String {
 mod tests {
     #[cfg(unix)]
     use super::NOT_FOUND;
-    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, OLDER, Rex, short_name};
+    use super::{CHECKED_API, COMMAND_DIFFERS, Compatibility, Host, OLDER, RESTART, RESTART_SIDEBAR, Rex, short_name};
     use crate::rex::program::Search;
     #[cfg(unix)]
     use crate::rex::program::{Found, Source};
@@ -377,7 +409,15 @@ mod tests {
         let server = ServerReport { version, api, host_id: Some("d4744373-81e8-4cdb-a5be-9a5be80c2c4a".into()) };
         let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api });
         let rex = Some(Rex { server, viewers: Some(viewers) });
-        Host { name: "studio".into(), rex, dormant: false, command, program: Search::default(), forwarded: false }
+        Host {
+            name: "studio".into(),
+            rex,
+            dormant: false,
+            command,
+            program: Search::default(),
+            forwarded: false,
+            local_server: true,
+        }
     }
 
     #[test]
@@ -406,8 +446,16 @@ mod tests {
         let command = CommandReport::Reported(CommandVersion { version: server.version.clone(), api: server.api });
         let rex = Some(Rex { server, viewers: Some(Viewers::Nobody) });
         let mut out = String::new();
-        Host { name: "studio".into(), rex, dormant: false, command, program: Search::default(), forwarded: false }
-            .report(&mut out);
+        Host {
+            name: "studio".into(),
+            rex,
+            dormant: false,
+            command,
+            program: Search::default(),
+            forwarded: false,
+            local_server: true,
+        }
+        .report(&mut out);
         out
     }
 
@@ -468,6 +516,13 @@ mod tests {
         host.report(&mut out);
         assert!(out.contains(&format!("rex command: 0.1.1, API 0–{CHECKED_API}")), "{out}");
         assert!(out.contains(&format!("Rex builds: {COMMAND_DIFFERS}")), "{out}");
+        assert!(out.contains(&format!("Rex restart: {RESTART}. {RESTART_SIDEBAR}.\n")), "{out}");
+        // A server on another host is restarted there; this computer gives no steps for it.
+        host.local_server = false;
+        out.clear();
+        host.report(&mut out);
+        assert!(out.contains("Rex builds: ") && !out.contains("Rex restart"), "{out}");
+        host.local_server = true;
         host.rex.as_mut().unwrap().server.api = ApiRange { min: Some(CHECKED_API + 1), max: Some(CHECKED_API + 9) };
         assert_eq!(host.warning(), Compatibility::MinimumNewer.warning());
         assert_eq!(host.build_warning(), Some(COMMAND_DIFFERS), "both warnings are available");

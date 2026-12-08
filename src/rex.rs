@@ -361,6 +361,20 @@ impl AlertServer {
     }
 }
 
+/// Whether a `rex` call without `-S` reaches a server on this computer: `REX_SERVER`
+/// is unset, `localhost` or a Unix socket. Any other address may be another host.
+pub(crate) fn server_is_local() -> bool {
+    endpoint_is_local(std::env::var_os("REX_SERVER").as_deref())
+}
+
+fn endpoint_is_local(endpoint: Option<&std::ffi::OsStr>) -> bool {
+    match endpoint.map(std::ffi::OsStr::to_str) {
+        None | Some(Some("" | "localhost")) => true,
+        Some(Some(endpoint)) => socket_path(endpoint).is_some(),
+        Some(None) => false,
+    }
+}
+
 /// Rex escapes its Unix URLs, but also accepts bare filesystem paths, where `%` is literal.
 fn socket_path(endpoint: &str) -> Option<Cow<'_, Path>> {
     let path = if let Some(url_path) = endpoint.strip_prefix("unix://") {
@@ -1089,6 +1103,19 @@ fn unhex(code: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_an_unset_localhost_or_socket_server_is_on_this_computer() {
+        use std::ffi::OsStr;
+        for local in
+            [None, Some(""), Some("localhost"), Some("unix:///run/user/1000/rex/server.sock"), Some("/tmp/r.sock")]
+        {
+            assert!(super::endpoint_is_local(local.map(OsStr::new)), "{local:?}");
+        }
+        for remote in ["studio", "tcp://10.0.0.2:7777", "unix://relative.sock", "user@studio"] {
+            assert!(!super::endpoint_is_local(Some(OsStr::new(remote))), "{remote}");
+        }
+    }
     use super::{
         Frame, PaneContext, ShellChange, ShellNews, Target, exact_block, finished, inside_with, json, layout_catalog,
         probe_output, reader_command, reader_label, review_command, scripted, socket_path,
