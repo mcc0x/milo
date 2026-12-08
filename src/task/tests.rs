@@ -139,12 +139,13 @@ fn another_hosts_result_is_two_whole_lines_or_its_own_reason() {
     assert_eq!(carried_result(&screen, true).unwrap(), format!("worktree /srv/app-worktrees/fix it\nsession {id}"));
     // A terminal can say anything. Only a real session ID after a success is a result.
     let forged = "worktree /srv/x\nsession session:../../etc\n";
-    assert!(carried_result(forged, true).unwrap_err().contains("did not report a result"));
-    assert!(carried_result(&screen, false).unwrap_err().contains("did not report a result"));
+    assert_eq!(carried_result(forged, true), Err(Unreported));
+    // A launcher that timed out may have started the task, so its caller must not say otherwise.
+    assert_eq!(carried_result(&screen, false), Err(Unreported));
     let refused = "milo: Codex (codex) is not installed on this computer; nothing was created\n";
     assert_eq!(
-        carried_result(refused, false).unwrap_err(),
-        "Codex (codex) is not installed on this computer; nothing was created"
+        carried_result(refused, false),
+        Err(Said("Codex (codex) is not installed on this computer; nothing was created".into()))
     );
     let coloured = format!("worktree /srv/\u{1b}[31mx\nsession {id}\n");
     assert!(!carried_result(&coloured, true).unwrap().contains('\u{1b}'));

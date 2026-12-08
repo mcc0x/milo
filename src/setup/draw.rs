@@ -852,7 +852,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             Row::Alerts => Cell::action(
                 "Mirror Rex alerts…",
                 "Rex alerts",
-                "Send chosen Rex alerts to Telegram, Discord, or both. Off until you turn it on.",
+                "Send chosen Rex alerts to Telegram, Discord or ntfy. Off until you turn it on.",
             ),
             Row::AlertsOn => Cell::toggle(
                 "Mirror Rex alerts",

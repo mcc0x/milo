@@ -12,6 +12,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
+import platform
 import runpy
 import secrets
 import shutil
@@ -102,7 +103,8 @@ def run(tmp, cleanup):
                    check=True)
     package = tmp / 'package'
     package.mkdir()
-    asset = package / 'milo-x86_64-unknown-linux-gnu'
+    # A host build under the release name: the installer checks bytes, not the C library.
+    asset = package / f'milo-{platform.machine()}-unknown-linux-musl'
     shutil.copyfile(target / 'release/milo', asset)
     digest = hashlib.file_digest(asset.open('rb'), 'sha256').hexdigest()
     (package / 'SHA256SUMS').write_text(f'{digest}  {asset.name}\n')

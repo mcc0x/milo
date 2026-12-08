@@ -137,11 +137,61 @@ pub(crate) fn report() -> Result<String, String> {
 /// alone do not run it.
 pub(super) fn full_report(store: &Store, root: Option<&Path>) -> Result<String, String> {
     let (mut report, (tools, accounts)) = inspect(store, root)?;
-    for line in usage::doctor(tools, accounts) {
+    #[cfg(unix)]
+    let programs = programs(crate::git::run::version().as_deref(), usage::programs());
+    #[cfg(windows)]
+    let programs = Vec::new();
+    for line in programs.into_iter().chain(usage::doctor(tools, accounts)) {
         report.push('\n');
         report.push_str(&line);
     }
     Ok(report)
+}
+
+/// The oldest Git whose options Milo uses everywhere. 2.30 lacks `--diff-merges=first-parent`.
+#[cfg(unix)]
+const GIT_MINIMUM: (u32, u32) = (2, 31);
+/// The oldest SQLite program that accepts `-safe`.
+#[cfg(unix)]
+const SQLITE_MINIMUM: (u32, u32) = (3, 37);
+
+/// The programs Milo runs but does not ship, and what each one missing or too old costs.
+#[cfg(unix)]
+fn programs(git: Option<&str>, usage: usage::Programs) -> Vec<String> {
+    let sqlite = usage.sqlite_at.display();
+    let curl = usage.curl_at.display();
+    vec![
+        match git {
+            None => "Git: could not be run. Outline still browses folders; History, change marks and branch review need Git 2.31 or later.".into(),
+            Some(version) if older(version, GIT_MINIMUM) => {
+                format!("Git: {version}, older than 2.31, so Outline and History can fail. Install Git 2.31 or later.")
+            }
+            Some(version) => format!("Git: {version}"),
+        },
+        match usage.sqlite {
+            None => format!("SQLite: {sqlite} not found. OpenCode and OMP usage need SQLite 3.37 or later there."),
+            Some(None) => format!("SQLite: {sqlite} reported no version. OpenCode and OMP usage need SQLite 3.37 or later."),
+            Some(Some(version)) if older(&version, SQLITE_MINIMUM) => format!(
+                "SQLite: {version} at {sqlite}, older than 3.37, so OpenCode and OMP usage cannot be read. Install SQLite 3.37 or later there."
+            ),
+            Some(Some(version)) => format!("SQLite: {version} at {sqlite}"),
+        },
+        if usage.curl {
+            format!("curl: {curl}")
+        } else {
+            format!("curl: {curl} not found. Alerts and account usage need curl there.")
+        },
+    ]
+}
+
+/// Whether a dotted version such as `2.30.6` is known to be below `minimum`.
+#[cfg(unix)]
+fn older(version: &str, minimum: (u32, u32)) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < minimum,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -583,10 +633,57 @@ enum LiveUsage {
     Rows(u32),
 }
 
+/// What Rex would do with the sidebar's panes if its server restarted now.
+#[derive(Debug, PartialEq)]
+enum Resume {
+    /// This Rex keeps no resume records.
+    Unknown,
+    /// A pane has not told Rex how to start it again.
+    NotReported,
+    /// A resume rule trusts every pane.
+    Trusted,
+    /// Rex's reason for not trusting a pane, such as `no_rule`.
+    Untrusted(String),
+}
+
+impl Resume {
+    fn parse(field: &str) -> Option<Self> {
+        Some(match field {
+            "-" => Self::Unknown,
+            "none" => Self::NotReported,
+            "trusted" => Self::Trusted,
+            reason if !reason.is_empty() && reason.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') => {
+                Self::Untrusted(reason.to_owned())
+            }
+            _ => return None,
+        })
+    }
+
+    fn report(&self, out: &mut String) {
+        let line = match self {
+            Self::Unknown => return,
+            Self::Trusted => "Rex starts these panes again".into(),
+            Self::NotReported => "shells; these panes have not told Rex how to start them again".into(),
+            Self::Untrusted(reason) if reason == "no_rule" => {
+                "shells; no Rex resume rule trusts these panes (see Milo's setup guide)".into()
+            }
+            Self::Untrusted(reason) => format!("shells; Rex does not trust these panes ({reason})"),
+        };
+        writeln!(out, "After a Rex restart: {line}").unwrap();
+    }
+}
+
 enum LiveSidebar {
     NotObserved(&'static str),
     Restored,
-    Observed { side: Side, width: f64, usage: LiveUsage, expected_rows: Option<u32>, usage_differs: bool },
+    Observed {
+        side: Side,
+        width: f64,
+        usage: LiveUsage,
+        expected_rows: Option<u32>,
+        usage_differs: bool,
+        resume: Resume,
+    },
 }
 
 impl LiveSidebar {
@@ -642,12 +739,14 @@ impl LiveSidebar {
                     "ok" => false,
                     _ => return None,
                 };
+                let resume = Resume::parse(fields.next()?)?;
                 return fields.next().is_none().then_some(Self::Observed {
                     side,
                     width,
                     usage,
                     expected_rows,
                     usage_differs,
+                    resume,
                 });
             }
         };
@@ -720,7 +819,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
             );
             return false;
         }
-        LiveSidebar::Observed { side, width, usage, usage_differs, .. } => {
+        LiveSidebar::Observed { side, width, usage, usage_differs, resume, .. } => {
             let side = side_name(side);
             writeln!(out, "Live sidebar: {:.1}% wide, {side}", width * 100.0).unwrap();
             match usage {
@@ -730,6 +829,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
                     writeln!(out, "Live Usage: {rows} {}", row_unit(rows)).unwrap();
                 }
             }
+            resume.report(out);
             (width, usage_differs)
         }
     };
@@ -1188,14 +1288,14 @@ mod tests {
     #[test]
     fn doctor_compares_width_and_usage_against_the_effective_layout() {
         let saved = Layout::default();
-        let matching = sidebar(&saved, Scope::Worktree, "ok l 0.20001 2 2 ok");
+        let matching = sidebar(&saved, Scope::Worktree, "ok l 0.20001 2 2 ok -");
         assert!(matching.contains("Saved sidebar: 20.0% wide, left (worktree override)"));
         assert!(matching.contains("Live sidebar: 20.0% wide, left"));
         assert!(matching.contains("Saved Usage: 2 rows"));
         assert!(matching.contains("Live Usage: 2 rows"));
         assert!(!matching.contains("Autobalance"));
 
-        for reply in ["ok r 0.33 2 2 ok", "ok l 0.2 10 2 different"] {
+        for reply in ["ok r 0.33 2 2 ok -", "ok l 0.2 10 2 different -"] {
             let different = sidebar(&saved, Scope::Global, reply);
             assert!(different.contains("global default"));
             assert!(different.contains("Autobalance splits can resize panes"));
@@ -1212,9 +1312,9 @@ mod tests {
             assert!(!report.contains("Autobalance"));
         }
 
-        let no_usage = sidebar(&saved, Scope::Global, "ok l 0.2 absent - ok");
+        let no_usage = sidebar(&saved, Scope::Global, "ok l 0.2 absent - ok -");
         assert!(no_usage.contains("Live Usage: not in this sidebar"));
-        let no_size = sidebar(&saved, Scope::Global, "ok l 0.2 - - ok");
+        let no_size = sidebar(&saved, Scope::Global, "ok l 0.2 - - ok -");
         assert!(no_size.contains("Live Usage: row count unavailable"));
         assert!(!no_usage.contains("Autobalance"));
         assert!(!no_size.contains("Autobalance"));
@@ -1233,17 +1333,82 @@ mod tests {
     }
 
     #[test]
+    fn doctor_says_what_a_rex_restart_would_do_to_the_sidebar() {
+        let saved = Layout::default();
+        let line = |resume: &str| {
+            let report = sidebar(&saved, Scope::Global, &format!("ok l 0.2 2 2 ok {resume}"));
+            report.lines().find_map(|line| line.strip_prefix("After a Rex restart: ")).map(str::to_owned)
+        };
+        assert_eq!(line("-"), None, "a Rex without resume records gets no line");
+        assert_eq!(line("trusted").as_deref(), Some("Rex starts these panes again"));
+        assert!(line("none").unwrap().contains("have not told Rex"));
+        assert!(line("no_rule").unwrap().contains("no Rex resume rule trusts these panes"));
+        assert!(line("program_differs").unwrap().contains("(program_differs)"));
+        for reply in ["ok l 0.2 2 2 ok", "ok l 0.2 2 2 ok Trusted", "ok l 0.2 2 2 ok no-rule", "ok l 0.2 2 2 ok - x"] {
+            assert!(LiveSidebar::parse(reply).is_none(), "{reply}");
+        }
+    }
+
+    #[test]
     fn doctor_describes_proportional_usage_without_showing_a_stale_row_setting() {
         let mut saved = Layout::default();
         saved.geometry.shares = Some([500_000, 250_000, 250_000]);
-        let report = sidebar(&saved, Scope::Global, "ok l 0.2 10 10 ok");
+        let report = sidebar(&saved, Scope::Global, "ok l 0.2 10 10 ok -");
         assert!(report.contains("Saved Usage: captured height (about 10 rows here)"));
         assert!(!report.contains("Saved Usage: 2 rows"));
 
         saved.panes = [false, false, true];
-        let report = sidebar(&saved, Scope::Global, "ok l 0.2 40 - ok");
+        let report = sidebar(&saved, Scope::Global, "ok l 0.2 40 - ok -");
         assert!(report.contains("Saved Usage: fills the sidebar"));
         assert!(!report.contains("Autobalance"));
+    }
+
+    fn found(sqlite: Option<Option<&str>>, curl: bool) -> usage::Programs {
+        usage::Programs {
+            sqlite_at: "/usr/bin/sqlite3".into(),
+            sqlite: sqlite.map(|version| version.map(str::to_owned)),
+            curl_at: "/usr/bin/curl".into(),
+            curl,
+        }
+    }
+
+    #[test]
+    fn doctor_names_each_program_milo_runs_and_what_a_missing_or_old_one_costs() {
+        assert_eq!(
+            programs(Some("2.43.0"), found(Some(Some("3.45.1")), true)),
+            ["Git: 2.43.0", "SQLite: 3.45.1 at /usr/bin/sqlite3", "curl: /usr/bin/curl"]
+        );
+        let missing = programs(None, found(None, false));
+        assert!(missing[0].starts_with("Git: could not be run.") && missing[0].contains("Git 2.31 or later"));
+        assert_eq!(
+            missing[1],
+            "SQLite: /usr/bin/sqlite3 not found. OpenCode and OMP usage need SQLite 3.37 or later there."
+        );
+        assert_eq!(missing[2], "curl: /usr/bin/curl not found. Alerts and account usage need curl there.");
+        // The newest releases measured to fail, as Debian 11 and Rocky Linux 9 ship them.
+        let old = programs(Some("2.30.6"), found(Some(Some("3.34.1")), true));
+        assert!(old[0].starts_with("Git: 2.30.6, older than 2.31"));
+        assert!(old[1].starts_with("SQLite: 3.34.1 at /usr/bin/sqlite3, older than 3.37"));
+        let silent = programs(Some("2.31.0"), found(Some(None), true));
+        assert_eq!(silent[0], "Git: 2.31.0");
+        assert!(silent[1].starts_with("SQLite: /usr/bin/sqlite3 reported no version."));
+    }
+
+    #[test]
+    fn only_a_version_known_to_be_below_the_minimum_counts_as_old() {
+        for (version, old) in [
+            ("2.30.6", true),
+            ("1.99", true),
+            ("2.31", false),
+            ("2.32.7", false),
+            ("3.0", false),
+            ("2", false),
+            ("x.y", false),
+        ] {
+            assert_eq!(older(version, GIT_MINIMUM), old, "{version}");
+        }
+        assert!(older("3.36.0", SQLITE_MINIMUM));
+        assert!(!older("3.37.2", SQLITE_MINIMUM));
     }
 }
 
@@ -1268,7 +1433,15 @@ mod windows_tests {
         let store = fixture_store(&fixture);
         std::fs::write(&store.init, "-- Rex settings Milo does not manage\n").unwrap();
         let (command, program) = (rex::CommandReport::Unavailable, rex::program::Search::default());
-        let host = Host { name: "studio".into(), rex: None, dormant: false, command, program, forwarded: false };
+        let host = Host {
+            name: "studio".into(),
+            rex: None,
+            dormant: false,
+            command,
+            program,
+            forwarded: false,
+            restart: None,
+        };
         let (report, health, _) =
             report_with_worktree(&store, Ok(Some(&fixture.root)), None, Some(&host), None).unwrap();
         assert!(

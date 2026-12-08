@@ -229,8 +229,8 @@ const ALERTS: &[Row] = &[
     Row::Back,
 ];
 const ALERTS_UNAVAILABLE: &str = "Milo could not read its alert settings. Run milo alerts to see why.";
-const NO_OTHER_DESTINATION: &str =
-    "No other destination is saved. Save one with milo alerts telegram CHAT or milo alerts discord, or in milo web.";
+const NO_OTHER_DESTINATION: &str = "No other destination is saved. Save one with milo alerts telegram CHAT, milo alerts \
+                                    discord or milo alerts ntfy, or in milo web.";
 
 /// The draft is never written when navigating, capturing or trying a layout.
 pub struct Setup<R = fn(&[&OsStr]) -> bool> {
@@ -943,8 +943,10 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             Row::AlertsOn if settings.enabled => self.change_alerts(Alerts::disable),
             Row::AlertsOn => self.select_panel(Panel::Confirm(Confirm::MirrorAlerts), None),
             Row::AlertsDestination => {
-                let other = alerts::Destination::ALL
-                    .into_iter()
+                // The next saved destination after the selected one, in turn.
+                let after = settings.destination.map_or(0, |destination| destination as usize + 1);
+                let other = (0..alerts::Destination::COUNT)
+                    .map(|step| alerts::Destination::ALL[(after + step) % alerts::Destination::COUNT])
                     .find(|&destination| Some(destination) != settings.destination && saved[destination as usize]);
                 match other {
                     Some(destination) => self.change_alerts(|alerts| alerts.choose_for_review(destination)),

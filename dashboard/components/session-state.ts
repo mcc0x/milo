@@ -4,7 +4,9 @@ export type PaneRole = 'outline' | 'history' | 'usage';
 export type UsageChoice = 'auto' | 'always' | 'hide';
 export type PresenceDetails = 'generic' | 'session' | 'project' | 'both';
 export type AlertKind = 'blocked' | 'error' | 'done' | 'notification' | 'bell';
-export type AlertDestination = 'telegram' | 'discord';
+/** Destinations that Connect with Milo can pair through the relay. */
+export type HostedAlertDestination = 'telegram' | 'discord';
+export type AlertDestination = HostedAlertDestination | 'ntfy';
 export type MenuIndicator = 'quota' | 'cpu' | 'memory';
 export type TelemetryStatus = 'off' | 'suppressed' | 'unconfigured' | 'on';
 
@@ -36,6 +38,7 @@ export interface AlertsState {
   consent: string | null;
   telegram: {saved: boolean; active: boolean; notices: boolean; chat: string; consent: string | null; needs_local_forget: boolean};
   discord: {saved: boolean; active: boolean; notices: boolean; consent: string | null};
+  ntfy: {saved: boolean; active: boolean; notices: boolean; consent: string | null};
   events: Record<AlertKind, boolean>;
   content: 'metadata' | 'text';
   origin: boolean;

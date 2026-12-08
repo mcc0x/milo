@@ -844,6 +844,10 @@ enum AlertChange {
         chat: String,
     },
     Discord(String),
+    Ntfy {
+        link: String,
+        token: Option<String>,
+    },
     Test(Option<alerts::Destination>),
     Forget(alerts::Destination),
     ForgetTelegramLocally,
@@ -892,6 +896,15 @@ impl AlertChange {
                 Self::Telegram { token: token?.string(128)?.into_owned(), chat: chat?.string(64)?.into_owned() }
             }
             "discord" => Self::Discord(value.string(256)?.into_owned()),
+            "ntfy" => {
+                let [link, token] = value.fields(["link", "token"]);
+                // An empty or absent token is a topic anyone may publish to.
+                let token = match token {
+                    Some(token) if !token.null() => Some(token.string(128)?.trim().to_owned()),
+                    _ => None,
+                };
+                Self::Ntfy { link: link?.string(512)?.into_owned(), token: token.filter(|token| !token.is_empty()) }
+            }
             "test" => Self::Test(if value.null() { None } else { Some(destination(value)?) }),
             "forget" => Self::Forget(destination(value)?),
             "forget_local" if destination(value)? == alerts::Destination::Telegram => Self::ForgetTelegramLocally,
@@ -912,6 +925,7 @@ impl AlertChange {
             Self::Origin(on) => alerts.set_origin(on),
             Self::Telegram { token, chat } => alerts.set_telegram(token.trim(), chat.trim()),
             Self::Discord(webhook) => alerts.set_discord(webhook.trim()),
+            Self::Ntfy { link, token } => alerts.set_ntfy(link.trim(), token.as_deref()),
             Self::Test(Some(destination)) => alerts.test_destination(destination),
             Self::Test(None) => alerts.test(),
             Self::Forget(destination) => alerts.forget(destination),
@@ -932,14 +946,15 @@ impl Display for QuotedConsent {
 /// What the browser shows about mirroring. Whether a secret is saved, never the secret.
 fn alerts_state(out: &mut String, alerts: &Alerts, summary: &alerts::Summary) {
     let settings = &summary.settings;
-    let [telegram, discord] = alerts::Destination::ALL.map(|destination| summary.saved(destination));
+    let [telegram, discord, ntfy] = alerts::Destination::ALL.map(|destination| summary.saved(destination));
     let consent = |scope| Optional(summary.consent.token(scope).map(QuotedConsent));
     write!(
         out,
         concat!(
             "{{\"enabled\":{},\"running\":{},\"health\":{},\"destination\":{},\"consent\":{},",
             "\"telegram\":{{\"saved\":{},\"active\":{},\"notices\":{},\"chat\":{},\"consent\":{},\"needs_local_forget\":{}}},",
-            "\"discord\":{{\"saved\":{},\"active\":{},\"notices\":{},\"consent\":{}}},\"events\":{{"
+            "\"discord\":{{\"saved\":{},\"active\":{},\"notices\":{},\"consent\":{}}},",
+            "\"ntfy\":{{\"saved\":{},\"active\":{},\"notices\":{},\"consent\":{}}},\"events\":{{"
         ),
         settings.enabled,
         summary.running,
@@ -956,6 +971,10 @@ fn alerts_state(out: &mut String, alerts: &Alerts, summary: &alerts::Summary) {
         settings.active(alerts::Destination::Discord),
         settings.notices[alerts::Destination::Discord as usize],
         consent(alerts::ConsentFor::Destination(alerts::Destination::Discord)),
+        ntfy,
+        settings.active(alerts::Destination::Ntfy),
+        settings.notices[alerts::Destination::Ntfy as usize],
+        consent(alerts::ConsentFor::Destination(alerts::Destination::Ntfy)),
     )
     .expect("writing to a string");
     for (index, kind) in alerts::Kind::ALL.into_iter().enumerate() {
@@ -2044,6 +2063,49 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_browser_ntfy_topic_is_saved_without_coming_back_and_turned_on_only_after_review() {
+        const TOPIC: &str = "https://ntfy.example.org/milo_SYNTHETIC-topic";
+        const NTFY_TOKEN: &str = "tk_SYNTHETICsyntheticSYNTHETIC0";
+        let f = Fixture::folder();
+        let mut editor = outside(fixture_store(&f), None);
+        editor.setup.alerts = Some(Alerts::at(&f.root.join("alerts"), &f.root.join("alert-state")));
+        editor.setup.refresh_alerts();
+        fn ntfy(state: &str) -> Value<'_> {
+            field(field(Value::parse(state.as_bytes()).unwrap(), "alerts"), "ntfy")
+        }
+        assert_eq!(field(ntfy(&editor.state()), "saved").boolean(), Some(false));
+        for value in [r#"{"token":"tk_x"}"#, &format!("{TOPIC:?}"), r#"{"link":7}"#, r#"{"link":"x","token":7}"#] {
+            assert_eq!(change_alert(&mut editor, "ntfy", value).unwrap_err(), BAD_ACTION, "{value}");
+        }
+        let error = change_alert(&mut editor, "ntfy", r#"{"link":"http://ntfy.example.org/topic"}"#).unwrap_err();
+        assert!(error.contains("not an ntfy topic link"), "{error}");
+
+        let protected = format!("{{\"link\":{TOPIC:?},\"token\":\" {NTFY_TOKEN} \"}}");
+        let state = change_alert(&mut editor, "ntfy", &protected).unwrap();
+        assert!(!state.contains("SYNTHETIC") && !state.contains("example.org"), "{state}");
+        let saved = ntfy(&state);
+        assert_eq!(field(saved, "saved").boolean(), Some(true));
+        assert_eq!(field(saved, "active").boolean(), Some(false));
+        let secrets = f.root.join("alert-state/alerts-secrets");
+        assert_eq!(fs::read_to_string(&secrets).unwrap(), format!("ntfy = {NTFY_TOKEN}:{TOPIC}\n"));
+
+        assert!(enable_alerts(&mut editor, Some("ntfy"), "00000000000000000000000000000000").is_err());
+        let reviewed = alert_consent(&editor, Some("ntfy"));
+        let state = enable_alerts(&mut editor, Some("ntfy"), &reviewed).unwrap();
+        assert_eq!(field(ntfy(&state), "active").boolean(), Some(true));
+        assert!(!state.contains("SYNTHETIC") && !state.contains("example.org"), "{state}");
+
+        // An empty token is a topic anyone may publish to, and a new connection to review.
+        let open = format!("{{\"link\":{TOPIC:?},\"token\":\"\"}}");
+        let state = change_alert(&mut editor, "ntfy", &open).unwrap();
+        assert_eq!(field(ntfy(&state), "active").boolean(), Some(false));
+        assert_eq!(fs::read_to_string(&secrets).unwrap(), format!("ntfy = {TOPIC}\n"));
+        let state = change_alert(&mut editor, "forget", "\"ntfy\"").unwrap();
+        assert_eq!(field(ntfy(&state), "saved").boolean(), Some(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn browser_telegram_reconnect_reports_an_incompatible_binding_and_accepts_local_forget() {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -2165,12 +2227,12 @@ mod tests {
         let reviewed = alert_consent(&editor, Some("discord"));
         cli.set_discord(REPLACEMENT).unwrap();
         assert!(opt_in(&mut editor, &reviewed).is_err());
-        assert_eq!(cli.settings().unwrap().notices, [false, false]);
+        assert_eq!(cli.settings().unwrap().notices, [false, false, false]);
 
         // A provider token cannot opt another provider into lifecycle notices.
         let telegram = alert_consent(&editor, Some("telegram"));
         assert!(opt_in(&mut editor, &telegram).is_err());
-        assert_eq!(cli.settings().unwrap().notices, [false, false]);
+        assert_eq!(cli.settings().unwrap().notices, [false, false, false]);
 
         let forwarding = alert_consent(&editor, Some("discord"));
         let state = opt_in(&mut editor, &forwarding).unwrap();
@@ -2181,14 +2243,14 @@ mod tests {
         assert_eq!(field(field(alerts, "telegram"), "notices").boolean(), Some(false));
         assert_eq!(field(field(alerts, "discord"), "notices").boolean(), Some(true));
         assert_eq!(field(state, "dirty").boolean(), Some(false));
-        assert_eq!(cli.settings().unwrap().notices, [false, true]);
+        assert_eq!(cli.settings().unwrap().notices, [false, true, false]);
 
         let error = enable_alerts(&mut editor, Some("discord"), &forwarding).unwrap_err();
         assert!(error.contains("Review them again"), "{error}");
         assert!(!cli.settings().unwrap().enabled, "forwarding cannot start from a review without the notice");
 
         change_alert(&mut editor, "notices", r#"{"destination":"discord","enabled":false}"#).unwrap();
-        assert_eq!(cli.settings().unwrap().notices, [false, false]);
+        assert_eq!(cli.settings().unwrap().notices, [false, false, false]);
     }
 
     #[test]
@@ -2225,6 +2287,7 @@ mod tests {
             match destination {
                 alerts::Destination::Telegram => saved.set_hosted_telegram(CAPABILITY, "42"),
                 alerts::Destination::Discord => saved.set_hosted_discord(WEBHOOK),
+                alerts::Destination::Ntfy => unreachable!("no relay connects ntfy"),
             }
             .unwrap();
             change(editor, "refresh", "null").unwrap()

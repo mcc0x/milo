@@ -3,7 +3,9 @@
 //! Everything a program gave Rex is untrusted: its short name as much as its
 //! text. Each is sent as literal text inside the destination's code mark-up,
 //! where neither Telegram nor Discord makes a link, a mention or a command of
-//! it. The text is also one line, cut short, and has every `@` broken; and
+//! it. ntfy is sent plain text, which it shows without mark-up; there every
+//! `.` and `:` is broken instead, so that an app cannot make an address of it.
+//! The text is also one line, cut short, and has every `@` broken; and
 //! Discord is told outright to notify no user, role or group.
 
 use super::event::{Alert, Waiting};
@@ -21,7 +23,7 @@ const MILO_ICON: &str = "https://usemilo.net/apple-touch-icon.png";
 /// UTC send time for Discord's localized embed footer, fixed across delivery retries.
 #[cfg(unix)]
 fn discord_timestamp() -> String {
-    let now = libc::time_t::try_from(crate::when::now()).unwrap_or(0);
+    let now = i128::from(crate::when::now()).try_into().unwrap_or(0);
     let mut utc = std::mem::MaybeUninit::uninit();
     // SAFETY: both pointers are valid for this call, which writes nothing outside the tm.
     if unsafe { libc::gmtime_r(&now, utc.as_mut_ptr()) }.is_null() {
@@ -81,6 +83,7 @@ pub(crate) fn text(alert: &Alert, content: Content, unsent: u32, destination: De
     let mut message = match destination {
         Destination::Telegram => format!("Rex: {subject} {action}"),
         Destination::Discord => format!("{subject} **{action}**"),
+        Destination::Ntfy => format!("{subject} {action}"),
     };
     if let Some(label) = &alert.origin {
         message.push_str(" · ");
@@ -103,7 +106,8 @@ pub(crate) fn text(alert: &Alert, content: Content, unsent: u32, destination: De
 /// Text a program supplied, marked as code so that the destination shows it
 /// as it is. Telegram reads the message as HTML, where code holds no link,
 /// mention or command; Discord reads Markdown, where a code span holds none
-/// either and ends only at a backtick.
+/// either and ends only at a backtick. ntfy reads no mark-up at all, but its
+/// apps may turn an address into a link, so no `.` or `:` is left whole.
 fn literal(text: &str, destination: Destination) -> String {
     match destination {
         Destination::Telegram => {
@@ -111,6 +115,7 @@ fn literal(text: &str, destination: Destination) -> String {
             format!("<code>{escaped}</code>")
         }
         Destination::Discord => format!("`{}`", text.replace('`', "'")),
+        Destination::Ntfy => text.replace('.', ".\u{200b}").replace(':', ":\u{200b}"),
     }
 }
 
@@ -146,12 +151,26 @@ fn plain(text: &str) -> String {
     line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The JSON a destination's send request takes.
-pub(crate) fn body(destination: Destination, chat: &str, text: &str, kind: Option<Kind>) -> String {
+/// What a message is about, as Discord and ntfy title it.
+fn heading(kind: Option<Kind>, text: &str) -> &'static str {
+    match kind {
+        Some(Kind::Blocked) => "Needs attention",
+        Some(Kind::Error) => "Program error",
+        Some(Kind::Done) => "Finished",
+        Some(Kind::Notification) => "Notification",
+        Some(Kind::Bell) => "Terminal bell",
+        None if text == TEST => "Connection test",
+        None => "Forwarding status",
+    }
+}
+
+/// The JSON a destination's send request takes. `recipient` is the Telegram
+/// chat or the ntfy topic; a Discord webhook names its channel itself.
+pub(crate) fn body(destination: Destination, recipient: &str, text: &str, kind: Option<Kind>) -> String {
     match destination {
         // A public channel is named as a string; any other chat by its number.
         Destination::Telegram => {
-            let chat = if chat.starts_with('@') { json(chat) } else { chat.to_owned() };
+            let chat = if recipient.starts_with('@') { json(recipient) } else { recipient.to_owned() };
             format!(
                 "{{\"chat_id\":{chat},\"text\":{},\"parse_mode\":\"HTML\",\"link_preview_options\":{{\"is_disabled\":true}}}}",
                 json(text)
@@ -159,14 +178,12 @@ pub(crate) fn body(destination: Destination, chat: &str, text: &str, kind: Optio
         }
         Destination::Discord => {
             let test = kind.is_none() && text == TEST;
-            let (title, color) = match kind {
-                Some(Kind::Blocked) => ("Needs attention", 0xe5a53b),
-                Some(Kind::Error) => ("Program error", 0xd95363),
-                Some(Kind::Done) => ("Finished", 0x369b73),
-                Some(Kind::Notification) => ("Notification", MILO_BLUE),
-                Some(Kind::Bell) => ("Terminal bell", MILO_BLUE),
-                None if test => ("Connection test", MILO_BLUE),
-                None => ("Forwarding status", MILO_BLUE),
+            let title = heading(kind, text);
+            let color = match kind {
+                Some(Kind::Blocked) => 0xe5a53b,
+                Some(Kind::Error) => 0xd95363,
+                Some(Kind::Done) => 0x369b73,
+                _ => MILO_BLUE,
             };
             // Discord puts the icon to the left of the author line, not the title.
             let description = if test { "**Connected.** Milo can send Rex alerts to this channel." } else { text };
@@ -174,6 +191,23 @@ pub(crate) fn body(destination: Destination, chat: &str, text: &str, kind: Optio
                 "{{\"embeds\":[{{\"author\":{{\"name\":\"milo - {title}\",\"icon_url\":\"{MILO_ICON}\"}},\"color\":{color},\"description\":{}{}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
                 json(description),
                 discord_timestamp()
+            )
+        }
+        // Plain text, without an icon: the phone would fetch one from its address for each message.
+        Destination::Ntfy => {
+            let (priority, tag) = match kind {
+                Some(Kind::Blocked) => (4, "warning"),
+                Some(Kind::Error) => (4, "x"),
+                Some(Kind::Done) => (3, "white_check_mark"),
+                Some(Kind::Notification) => (3, "speech_balloon"),
+                Some(Kind::Bell) => (3, "bell"),
+                None => (3, "information_source"),
+            };
+            format!(
+                "{{\"topic\":{},\"title\":\"milo - {}\",\"message\":{},\"priority\":{priority},\"tags\":[\"{tag}\"]}}",
+                json(recipient),
+                heading(kind, text),
+                json(text)
             )
         }
     }
