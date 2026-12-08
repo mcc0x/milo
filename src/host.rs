@@ -12,8 +12,10 @@ use crate::native::trusted::safe_path_text;
 use crate::rex::program::{Search, Source};
 use crate::rex::{self, ApiRange, CommandReport, ServerReport, Viewers};
 
-/// The revision of Rex's control API that Milo's Lua files and calls were checked against.
-pub(crate) const CHECKED_API: u64 = 31;
+/// The latest revision of Rex's control API that Milo's Lua files and calls were checked against.
+pub(crate) const CHECKED_API: u64 = 37;
+/// Rex 1.0.0 and 1.0.1 were also checked, before the revision 37 previews.
+const STABLE_API: u64 = 31;
 
 const OLDER: &str = "The reported Rex API range ends below Milo’s checked revision. Update Rex on this host.";
 const NEWER: &str =
@@ -57,8 +59,9 @@ pub(crate) struct Rex {
 /// How the Rex on this host compares with the one Milo was checked with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Compatibility {
-    Checked,
-    Newer,
+    Checked(u64),
+    /// Newer than the checked revision it names, and still covering it.
+    Newer(u64),
     Older,
     MinimumNewer,
     Unknown,
@@ -67,8 +70,8 @@ enum Compatibility {
 impl Compatibility {
     fn name(self) -> &'static str {
         match self {
-            Self::Checked => "checked",
-            Self::Newer => "newer",
+            Self::Checked(_) => "checked",
+            Self::Newer(_) => "newer",
             Self::Older => "older",
             Self::MinimumNewer => "minimum_newer",
             Self::Unknown => "unknown",
@@ -78,16 +81,23 @@ impl Compatibility {
     /// What Health and Doctor warn about, if anything.
     fn warning(self) -> Option<&'static str> {
         match self {
-            Self::Checked | Self::Newer | Self::Unknown => None,
+            Self::Checked(_) | Self::Newer(_) | Self::Unknown => None,
             Self::Older => Some(OLDER),
             Self::MinimumNewer => Some(MINIMUM_NEWER),
         }
     }
 
+    fn checked_api(self) -> u64 {
+        match self {
+            Self::Checked(revision) | Self::Newer(revision) => revision,
+            _ => CHECKED_API,
+        }
+    }
+
     fn note(self) -> &'static str {
         match self {
-            Self::Checked => "Milo’s checked revision is inside the reported API range.",
-            Self::Newer => NEWER,
+            Self::Checked(_) => "Milo’s checked revision is inside the reported API range.",
+            Self::Newer(_) => NEWER,
             Self::Older => OLDER,
             Self::MinimumNewer => MINIMUM_NEWER,
             Self::Unknown => "Cannot tell whether the reported API range includes Milo’s checked revision.",
@@ -103,10 +113,20 @@ impl ApiRange {
     fn compatibility(self) -> Compatibility {
         match (self.min, self.max) {
             (Some(min), Some(max)) if min > max => Compatibility::Unknown,
-            (_, Some(max)) if max < CHECKED_API => Compatibility::Older,
+            (_, Some(max)) if max < STABLE_API => Compatibility::Older,
+            (Some(min), Some(max)) if max < CHECKED_API => {
+                if min > STABLE_API {
+                    Compatibility::Older
+                } else if max == STABLE_API {
+                    Compatibility::Checked(STABLE_API)
+                } else {
+                    // Between stable Rex and the preview Milo was checked with.
+                    Compatibility::Newer(STABLE_API)
+                }
+            }
             (Some(min), _) if min > CHECKED_API => Compatibility::MinimumNewer,
-            (Some(_), Some(max)) if max > CHECKED_API => Compatibility::Newer,
-            (Some(_), Some(_)) => Compatibility::Checked,
+            (Some(_), Some(max)) if max > CHECKED_API => Compatibility::Newer(CHECKED_API),
+            (Some(_), Some(_)) => Compatibility::Checked(CHECKED_API),
             _ => Compatibility::Unknown,
         }
     }
@@ -249,7 +269,8 @@ impl Host {
         out.push('\n');
         self.report_program(out);
         let compatibility = rex.server.api.compatibility();
-        writeln!(out, "Rex compatibility: checked with API {CHECKED_API}. {}", compatibility.note()).unwrap();
+        writeln!(out, "Rex compatibility: checked with API {}. {}", compatibility.checked_api(), compatibility.note())
+            .unwrap();
         if let Some(warning) = self.build_warning() {
             writeln!(out, "Rex builds: {warning}").unwrap();
             // A server on another host is restarted there, which this computer cannot say how to do.
@@ -289,11 +310,12 @@ impl Host {
         };
         write!(
             out,
-            "{{\"host_id\":{},\"version\":{},\"api\":{},\"api_min\":{},\"checked_api\":{CHECKED_API},\"command\":",
+            "{{\"host_id\":{},\"version\":{},\"api\":{},\"api_min\":{},\"checked_api\":{},\"command\":",
             json_string(rex.short_id()),
             json_string(rex.server.version.as_deref()),
             json_bound(rex.server.api.max),
             json_bound(rex.server.api.min),
+            compatibility.checked_api(),
         )
         .unwrap();
         self.command_json(out);
@@ -413,10 +435,16 @@ mod tests {
     #[test]
     fn compatibility_uses_only_reported_api_bounds() {
         for (min, max, expected) in [
-            (Some(0), Some(31), Compatibility::Checked),
-            (Some(31), Some(37), Compatibility::Newer),
-            (Some(32), Some(40), Compatibility::MinimumNewer),
-            (Some(32), None, Compatibility::MinimumNewer),
+            (Some(0), Some(31), Compatibility::Checked(31)),
+            (Some(31), Some(31), Compatibility::Checked(31)),
+            // Between stable Rex and the preview: newer than the stable revision it covers.
+            (Some(0), Some(34), Compatibility::Newer(31)),
+            (Some(31), Some(36), Compatibility::Newer(31)),
+            (Some(32), Some(36), Compatibility::Older),
+            (Some(32), Some(37), Compatibility::Checked(37)),
+            (Some(37), Some(40), Compatibility::Newer(37)),
+            (Some(38), Some(40), Compatibility::MinimumNewer),
+            (Some(38), None, Compatibility::MinimumNewer),
             (None, Some(30), Compatibility::Older),
             (Some(0), Some(30), Compatibility::Older),
             (Some(0), None, Compatibility::Unknown),
@@ -452,20 +480,22 @@ mod tests {
     #[test]
     fn a_rex_that_reports_no_minimum_is_read_as_starting_at_revision_0() {
         // Rex 1.0 answers with its newest revision and no minimum.
-        let newer = doctor_for(r#"{"rex_version":"1.0.2-preview.1","api_revision":37}"#);
+        let preview = doctor_for(r#"{"rex_version":"1.0.2-preview.2","api_revision":37}"#);
         assert!(
-            newer.contains(&format!(
-                "Rex server: 1.0.2-preview.1, API 0–37; rex command: same reported version and API
-\
-                 Rex compatibility: checked with API {CHECKED_API}. This Rex is newer than the one Milo was checked \
-                 with. Milo’s checked revision is inside the reported API range.
-"
-            )),
-            "{newer}"
+            preview.contains(
+                "Rex server: 1.0.2-preview.2, API 0–37; rex command: same reported version and API\n\
+                 Rex compatibility: checked with API 37. Milo’s checked revision is inside the reported API range.\n"
+            ),
+            "{preview}"
         );
-        let checked = doctor_for(&format!(r#"{{"rex_version":"1.0.0","api_revision":{CHECKED_API}}}"#));
-        assert!(checked.contains(&format!("API 0–{CHECKED_API}; ")) && checked.contains(Compatibility::Checked.note()));
-        for said in [&newer, &checked] {
+        let stable = doctor_for(r#"{"rex_version":"1.0.1","api_revision":31}"#);
+        assert!(
+            stable.contains(
+                "Rex compatibility: checked with API 31. Milo’s checked revision is inside the reported API range."
+            ),
+            "{stable}"
+        );
+        for said in [&preview, &stable] {
             assert!(!said.contains("not reported") && !said.contains("Cannot tell"), "{said}");
         }
     }
@@ -629,7 +659,7 @@ mod tests {
     #[test]
     fn the_page_gets_a_short_host_id_and_whether_to_warn() {
         let mut out = String::new();
-        let mut older = host(CHECKED_API - 1, Viewers::Here);
+        let mut older = host(super::STABLE_API - 1, Viewers::Here);
         older.forwarded = true;
         older.json(&mut out);
         assert!(

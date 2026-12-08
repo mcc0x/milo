@@ -111,6 +111,15 @@ pub fn lock_dir(lock: &File) -> io::Result<()> {
     }
 }
 
+/// Releases an acquired lock even if a concurrent fork still holds a copy of the descriptor.
+pub(crate) struct UnlockOnDrop(pub File);
+
+impl Drop for UnlockOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Open a fixed child name through an already-open directory, not its path.
 #[cfg(unix)]
 pub(crate) fn open_at(dir: &File, name: &std::ffi::CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
@@ -211,6 +220,22 @@ impl Drop for Temp {
 mod tests {
     use super::*;
     use crate::fixture::Fixture;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_descriptor_does_not_keep_a_released_lock() {
+        let fixture = Fixture::folder();
+        let lock = dir_lock(&fixture.root).unwrap();
+        lock.try_lock().unwrap();
+        // A child between fork and exec holds the same open file description.
+        let inherited = lock.try_clone().unwrap();
+        let locked = UnlockOnDrop(lock);
+        let other = dir_lock(&fixture.root).unwrap();
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        drop(locked);
+        other.try_lock().unwrap();
+        drop(inherited);
+    }
 
     #[cfg(unix)]
     #[test]
