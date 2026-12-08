@@ -865,10 +865,27 @@ impl Scene {
         // the next shell's processes are being listed. That changes no pane,
         // and raises the session's revision on the server as an app's answer does.
         let generated = lab.read("home/.config/milo/rex.lua");
-        let answer = |reply: &str| {
+        // `undo` runs the action as a Rex app does, from a client attached to
+        // the session, which then asks Undo Close for each closed pane in turn.
+        let answer = |reply: &str, undo: bool| {
             let script = lab.root.join("restore-reply.lua");
+            let (layout, run) = if undo {
+                (
+                    "action = function(spec) if spec.name == 'milo_layout' then layout = spec.run end end,",
+                    format!(
+                        r#"assert(real.call("session.attach", {{ session_id = "{session}" }}))
+                        layout{{ session_id = "{session}", block_id = "{shell}", origin = "palette" }}
+                        for _ = 1, 4 do
+                            local back, err = real.call("client.undo_close", {{}})
+                            print(back and back.block_id or "nothing: " .. tostring(err))
+                        end"#
+                    ),
+                )
+            } else {
+                ("", String::new())
+            };
             let lua = format!(
-                r#"local real, closed_in = rex, nil
+                r#"local real, closed_in, layout = rex, nil, nil
                 local function app_answers(session_id)
                     local view = real.session.view{{ session_id = session_id }}
                     for _, window in ipairs(view.windows) do
@@ -884,7 +901,7 @@ impl Scene {
                         end
                     end
                 end
-                local rex = setmetatable({{ args = {{}}, ui = {{ pick = function(prompt)
+                local rex = setmetatable({{ args = {{}}, {layout} ui = {{ pick = function(prompt)
                     assert(prompt.title == "Rebuild Milo sidebar?")
                     assert(prompt.items[2].subtitle:find("Closes 3 restored shells", 1, true))
                     {reply}
@@ -898,14 +915,44 @@ impl Scene {
                     end
                     return real.exec(argv, options)
                 end }}, {{ __index = real }})
-                {generated}"#
+                {generated}
+                {run}"#
             );
             fs::write(&script, lua).unwrap();
-            lab.rex(&["do", script.to_str().unwrap(), "--action", "milo_layout", "-s", session, "-b", &shell]);
+            if undo {
+                lab.rex(&["do", script.to_str().unwrap(), "-s", session, "-b", &shell])
+            } else {
+                lab.rex(&["do", script.to_str().unwrap(), "--action", "milo_layout", "-s", session, "-b", &shell])
+            }
         };
-        answer("return nil, 'cancelled'");
+        answer("return nil, 'cancelled'", false);
         unchanged();
-        answer("return 'rebuild'");
+
+        // The shells were the user's. Where Rex can hold a closed pane, the
+        // app that confirmed the rebuild can bring each one back, newest first,
+        // still running; on an older Rex they close at once, as they always did.
+        let old: Vec<String> = RAIL.iter().map(|label| view.tab(restored).pane(label).block.clone()).collect();
+        let undone = answer("return 'rebuild'", true);
+        let undone: Vec<&str> = undone.lines().collect();
+        if lab.rex(&["api", "describe", "block.close"]).contains("undoable_for_secs") {
+            assert_eq!(undone.len(), 4, "{undone:?}");
+            let mut back: Vec<String> = undone[..3].iter().map(|id| id.to_string()).collect();
+            back.sort();
+            let mut expected = old.clone();
+            expected.sort();
+            assert_eq!(back, expected, "Undo Close did not bring back the restored shells: {undone:?}");
+            assert!(undone[3].starts_with("nothing: "), "{undone:?}");
+            let returned = lab.view();
+            let tab = returned.tab(restored);
+            for block in &old {
+                let pane = tab.panes.iter().find(|pane| &pane.block == block).unwrap_or_else(|| panic!("{tab:?}"));
+                assert_eq!(pane.program, "shell", "{tab:?}");
+                // Put the tab back to the rebuilt sidebar for what follows.
+                lab.rex(&["block", "close", "-s", session, block]);
+            }
+        } else {
+            assert!(undone.iter().all(|line| line.starts_with("nothing: ")), "{undone:?}");
+        }
         lab.get_rails(&[(restored, second)]);
         let rebuilt = lab.view();
         let tab = rebuilt.tab(restored);
