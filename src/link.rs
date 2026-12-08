@@ -22,6 +22,9 @@ use crate::screen::Screen;
 const KEPT: usize = 2048;
 /// How long an answer about the viewer holds before it is asked again.
 const RECHECK: Duration = Duration::from_secs(10);
+/// How old an answer about the viewer may be and still be used. A pane that
+/// keeps drawing links has a newer one by then; one that stopped asks again.
+const STALE: Duration = Duration::from_secs(12);
 /// How often a running check of the viewer is looked at.
 const POLL: Duration = Duration::from_millis(50);
 /// Files checked in one frame. The rest wait for the next frame, drawn at once.
@@ -171,7 +174,7 @@ struct Answer {
 impl Check {
     fn local(&mut self, root: &Path) -> bool {
         self.asked = true;
-        if let Some(answer) = self.answer.as_ref().filter(|answer| answer.root == root) {
+        if let Some(answer) = self.answer.as_ref().filter(|answer| answer.root == root && answer.at.elapsed() < STALE) {
             return answer.local;
         }
         if self.running.is_none() {
@@ -236,8 +239,10 @@ struct Checked {
 
 impl Openable {
     /// Drops every answer, so that each file is checked again before it is a link.
+    /// The identity of the project folder is kept: it is taken when the pane
+    /// first draws links there, and a folder put in its place gets none.
     pub(crate) fn forget(&self) {
-        *self.checked.borrow_mut() = Checked::default();
+        self.checked.borrow_mut().answers.clear();
     }
 
     /// Makes the `w` columns from `x` a link to the file at `relative` in
@@ -536,6 +541,37 @@ pub(crate) mod tests {
         draw_names(&mut screen, &openable, &f.root, &names);
         assert_eq!(linked(&screen), names.len());
         assert_eq!(screen.links_due(now), None, "nothing left to check");
+    }
+
+    #[test]
+    fn an_old_answer_about_the_viewer_is_not_used() {
+        let root = std::env::temp_dir();
+        let answer = Some(Answer { root: root.clone(), local: true, at: Instant::now() });
+        let mut check = Check { answer, ..Check::default() };
+        assert!(check.local(&root), "a fresh answer");
+        let Some(old) = Instant::now().checked_sub(STALE + Duration::from_secs(1)) else { return };
+        check.answer = Some(Answer { root: root.clone(), local: true, at: old });
+        assert!(!check.local(&root), "an answer a pane stopped renewing");
+        assert!(check.running.is_some(), "and it is asked again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_put_in_place_of_the_project_gets_no_links() {
+        let f = Fixture::folder();
+        let root = f.root.join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+        let openable = Openable::default();
+        let mut screen = Screen::linked(30, 1);
+        draw_names(&mut screen, &openable, &root, &["notes.md"]);
+        assert!(screen.link_at(0, 0).is_some(), "the project's own file");
+        std::fs::rename(&root, f.root.join("moved")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("notes.md"), "# Other\n").unwrap();
+        openable.forget();
+        draw_names(&mut screen, &openable, &root, &["notes.md"]);
+        assert!((0..30).all(|x| screen.link_at(x, 0).is_none()), "a file in the folder put in its place");
     }
 
     /// Away from a Mac, nothing can confirm that this computer shows the pane.

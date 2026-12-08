@@ -180,10 +180,14 @@ pub(super) fn for_project(root: &Path) -> Option<PathBuf> {
 /// launcher or executable in the project. Either may be Rex for Mac's own, in the folder of apps.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn native(root: &Path, cwd: &Path, parent: Option<&Path>, path: &OsStr) -> Option<PathBuf> {
-    trusted::find("rex", Some(root), cwd, parent, path).or_else(|| in_applications(root, cwd, parent, path, apps().1))
+    trusted::find("rex", Some(root), cwd, parent, path).or_else(|| {
+        let applications = apps().1?;
+        in_applications(root, cwd, parent, path, Some((&applications.join("Rex.app"), applications)))
+    })
 }
 
-/// A `rex` that the direct Rex parent or a PATH entry names below the folder of apps. The
+/// A `rex` that the direct Rex parent or a PATH entry names inside Rex for Mac, `app`, in the
+/// folder of apps, `applications`; another app's `rex` is never taken. The
 /// system lets its administrators write to that folder, so `trusted::find` refuses everything
 /// in it, Rex for Mac included. Such a `rex` is held instead to what `trusted::file` asks of
 /// Rex for Mac for every other Rex call: the folder of apps is root's and not everyone's to
@@ -194,14 +198,14 @@ fn in_applications(
     cwd: &Path,
     parent: Option<&Path>,
     path: &OsStr,
-    applications: Option<&Path>,
+    place: Option<(&Path, &Path)>,
 ) -> Option<PathBuf> {
-    let applications = applications?;
+    let (app, applications) = place?;
     let parent = parent.filter(|file| file.file_name() == Some(OsStr::new("rex"))).map(Path::to_owned);
     parent
         .into_iter()
         .chain(std::env::split_paths(path).map(|folder| folder.join("rex")))
-        .filter(|file| file.is_absolute() && file.starts_with(applications))
+        .filter(|file| file.is_absolute() && file.starts_with(app) && app.starts_with(applications))
         .find_map(|file| trusted::file(&file, Some(root), cwd, Some(applications)))
 }
 
@@ -427,14 +431,32 @@ mod tests {
         let rex = lab.rex("Applications/Rex.app/Contents/MacOS/rex");
         let path = std::env::join_paths([rex.parent().unwrap()]).unwrap();
         let applications = lab.dir.root.join("Applications").canonicalize().unwrap();
-        let in_applications =
-            |parent, applications| super::in_applications(&lab.project, &home, parent, &path, applications);
+        let app = applications.join("Rex.app");
+        let in_applications = |parent, applications: Option<&Path>| {
+            super::in_applications(
+                &lab.project,
+                &home,
+                parent,
+                &path,
+                applications.map(|folder| (app.as_path(), folder)),
+            )
+        };
         assert_eq!(in_applications(Some(rex.as_path()), None), None, "a development build has no folder of apps");
         assert_eq!(in_applications(Some(rex.as_path()), Some(applications.as_path())), None, "not root's folder");
         // A Mac's temporary folders lie below root's own folders, as an app does below /Applications.
         if cfg!(target_os = "macos") {
             assert_eq!(in_applications(Some(rex.as_path()), Some(Path::new("/"))), Some(rex.clone()), "the parent");
             assert_eq!(in_applications(None, Some(Path::new("/"))), Some(rex.clone()), "a PATH entry");
+            let other = lab.rex("Applications/Other.app/Contents/MacOS/rex");
+            let other_path = std::env::join_paths([other.parent().unwrap()]).unwrap();
+            let in_other = super::in_applications(
+                &lab.project,
+                &home,
+                Some(other.as_path()),
+                &other_path,
+                Some((app.as_path(), Path::new("/"))),
+            );
+            assert_eq!(in_other, None, "another app's rex");
             assert_eq!(super::native(&lab.project, &home, Some(&rex), &path), Some(rex.clone()));
             let in_project = lab.rex("project/src/rex");
             assert_eq!(

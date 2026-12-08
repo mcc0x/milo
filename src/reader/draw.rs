@@ -655,10 +655,12 @@ impl Reader {
 
     /// The file on disk the heading names, as a link, in its project: a
     /// working file that is still there and that Open would open, never a
-    /// commit's version or a name a patch gave.
+    /// commit's version or a name a patch gave. While the editor is open the
+    /// pane does not look at the disk, so the heading is then not a link.
     fn linked_file(&self) -> Option<(&Path, &Path)> {
         let Source::Working(work) = &self.source else { return None };
-        (self.file_links && self.kind != Kind::Deleted).then_some((work.repo.root.as_path(), work.relative.as_path()))
+        (self.file_links && self.kind != Kind::Deleted && self.editor.is_none())
+            .then_some((work.repo.root.as_path(), work.relative.as_path()))
     }
 
     fn draw_details(&self, s: &mut Screen) -> usize {
