@@ -630,6 +630,7 @@ fn a_task_for_the_other_host_starts_there_or_says_whether_it_may_have() {
     let (ok, said) = task(&b.socket(), "feature/unseen");
     assert!(!ok && said.contains("did not report a result"), "{said}");
     assert!(said.contains("may already be running") && !said.contains("nothing was created"), "{said}");
+    assert!(soon(|| !b.rex(&["ls"]).contains("milo-task")), "{}", b.rex(&["ls"]));
 }
 
 #[test]

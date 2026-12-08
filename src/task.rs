@@ -331,8 +331,15 @@ fn on_host(host: &OsStr, request: &Request<'_>) -> Result<String, String> {
         return Err(format!("no Rex server answered on {shown}; nothing was created. See rex hosts check"));
     }
     let check = format!("Check Rex sessions on {shown} before trying again; the task may already be running.");
-    let carried = rex::task::carry(host, &args)
-        .ok_or_else(|| format!("could not confirm that milo ran on {shown}. {check} See rex hosts check"))?;
+    let carried = rex::task::carry(host, &args).map_err(|why| {
+        let left = match why {
+            rex::task::Uncarried::LauncherLeft => {
+                " Its launcher session, named milo-task, may be left there: rex ls on that host shows it."
+            }
+            rex::task::Uncarried::Unread => "",
+        };
+        format!("could not confirm that milo ran on {shown}. {check}{left} See rex hosts check")
+    })?;
     carried_result(&carried.screen, carried.succeeded)
         .map(|lines| format!("{lines}\nhost {shown}"))
         .map_err(|why| match why {

@@ -89,15 +89,25 @@ pub(crate) struct Carried {
     pub screen: String,
 }
 
+/// Why the launcher on another host gave no result. Either way the host was
+/// asked, so the task may have been started, and the caller must not say nothing was made.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Uncarried {
+    /// Rex's reply to `rex new` was lost, so the launcher's `milo-task` session,
+    /// if Rex made it, is still there: without its ID it cannot be ended.
+    LauncherLeft,
+    /// The launcher's end or its screen was lost. Its session was ended.
+    Unread,
+}
+
 /// Runs that host's `milo` with `args` in a session of its own there, waits
 /// for it to end, reads its terminal and ends the session. The host finds
-/// `milo` on its own search path. `None` once the host has been asked but
-/// its answer, or the launcher's screen, was lost: the launcher may have
-/// started the task by then, so the caller must not say nothing was made.
-pub(crate) fn carry(host: &OsStr, args: &[OsString]) -> Option<Carried> {
-    let mut command = rex(Some(host))?;
+/// `milo` on its own search path.
+pub(crate) fn carry(host: &OsStr, args: &[OsString]) -> Result<Carried, Uncarried> {
+    let mut command = rex(Some(host)).ok_or(Uncarried::Unread)?;
     command.args(["new", "milo-task", "--keep-open", "--json", "--", "milo"]).args(args);
-    let (session, block) = parse_created(&probe_output(&mut command, WAIT)?)?;
+    let (session, block) =
+        probe_output(&mut command, WAIT).and_then(|reply| parse_created(&reply)).ok_or(Uncarried::LauncherLeft)?;
     let screen = rex(Some(host)).and_then(|mut wait| {
         wait.args(["wait", "--for", CARRY_FOR, "-s", &session, &block]);
         let succeeded = finished(wait.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), CARRY_WAIT);
@@ -108,7 +118,7 @@ pub(crate) fn carry(host: &OsStr, args: &[OsString]) -> Option<Carried> {
     });
     // The launcher's own session ends even when its screen could not be read.
     let _ = rex(Some(host)).and_then(|mut kill| probe_output(kill.args(["kill", &session]), WAIT));
-    screen
+    screen.ok_or(Uncarried::Unread)
 }
 
 #[cfg(test)]
