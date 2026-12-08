@@ -272,7 +272,7 @@ Usage starts as a two-row strip in the shared sidebar. Drag a divider in an inst
 
 Turn on **Arrange new shell tabs** to apply the layout to new shell tabs, including the first tab of a new session. Save this switch globally; changing it alone does not replace either the global or worktree layout. If Usage is sized in rows, Milo waits for a Rex client to measure the tab, so a background tab may arrange when you first show it. Tabs opened to run a command and tabs with their own layout are left alone. Turn it off and save globally to stop arranging new tabs. The panes also work on their own outside Rex.
 
-Use the appearance choices to preview icons, choose text change marks, and turn animated activity marks off. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](https://github.com/mcc0x/milo/blob/main/docs/usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
+Use the appearance choices to preview icons, choose text change marks, turn animated activity marks off, and turn off [file names as links](https://github.com/mcc0x/milo/blob/main/docs/panes.md#file-names-as-links-in-rex) in Rex. Usage shows Codex, Claude Code and OpenCode only while each has a figure to show; choose **Always show** or **Hide** for a tool to [decide that yourself](https://github.com/mcc0x/milo/blob/main/docs/usage.md#which-tools-appear). Use the workflow choices to pin Outline and History to the starting project or follow the shell they were opened beside. Milo does not change Rex's font, theme, shortcuts or notification settings.
 
 **After Rex restarts, a sidebar can come back as shells instead of Milo.** The dividers and pane labels survive, but without the resume rule below the running programs do not. That was so on Rex preview.23 (server API 19) and is still so on Rex 1.0.2-preview.1 (server API 37). To restore the sidebar, focus its tab’s working shell and run **Milo: Arrange This Tab** in the Rex app (searching the command palette for “sidebar”, “restore” or “rebuild” finds it). Milo checks what’s running before it offers to rebuild. New shell tabs are arranged as before.
 
@@ -480,7 +480,7 @@ The same steps are under **Hosts** in the browser editor: tick the groups, **Cre
 
 | Group | What it carries |
 | --- | --- |
-| `appearance` | Icons, Git text marks, static or animated activity marks |
+| `appearance` | Icons, Git text marks, static or animated activity marks, file links |
 | `workflow` | Project following, changed files only, follow writes, follow new commits |
 | `usage` | Whether Codex, Claude Code and OpenCode show, and large figures |
 | `layout` | Panes, side, order and proportions of the saved rail |
@@ -870,6 +870,16 @@ In the Outline tree, highlight a file with the keyboard or a click. In Find, typ
 These actions use the file on disk, not the text on screen. They do not export a commit, patch or draft. Finish editing before using them. Use Reveal for folders, executable files, scripts, Finder aliases or files with a custom app binding. A missing file, a symlink, or a path through a linked project folder is refused; Milo never substitutes another file or its parent.
 
 Outside Rex, use a direct Terminal.app or Ghostty session in its standard location. A direct iTerm2 session can also qualify, but a separate session server, an unrecognized shell or wrapper, or a multiplexer prevents Milo from confirming the viewer. Inside Rex, exactly one app must be attached to this session over a local connection as the same user. SSH, remote or mixed viewers, and an uncertain result leave the file unopened. Milo checks when you ask for actions and again when opening or revealing; it never copies the file to a client.
+
+### File names as links in Rex
+
+In a Rex pane on a Mac, the files Milo names can be links: the files of an expanded commit in History, the files in Outline's tree and its changed-files strip, and the Reader's heading for a working file. In Rex for Mac, ⌘-click one to open the file in its default app, or point at it and press ⌘Y to preview it in Quick Look.
+
+A file is a link only where **Ctrl-O** would open it: the same checks decide, and the same viewer must be confirmed. So a symlink, a path through a linked folder, an executable file, a script or another launchable type, a Finder alias and a file with a custom app binding are never links; neither is a missing file, a folder, a committed version in the Reader or a [handed-over patch](https://github.com/mcc0x/milo/blob/main/docs/panes.md#reviewing-an-agents-edits). A file from a past commit in History is a link only if it is in the worktree now and passes those checks; the link opens it as it is now. Milo checks a file when it first draws its name and again each time the pane looks for changes.
+
+Links appear only once Milo has confirmed, as for **Ctrl-O**, that exactly one Rex app on this Mac, as the same user, shows the session, and Milo checks that again every 10 seconds. A pane on another computer, one shown by a remote or second app, or one Milo cannot confirm has no links, and Milo never copies a file to a client. A link names this Mac by its host name; Milo writes none when that name is a loopback name such as `localhost`. A plain click, a double-click and every key still do what they did in Milo; the links take no room and change nothing that is drawn. Outside Rex, Milo writes no links.
+
+To turn them off, set **File links in Rex** to off in the appearance settings, for every project or just this one. In a preferences file, the line is `file_links = false`.
 
 ### Tabs in the floating reader
 

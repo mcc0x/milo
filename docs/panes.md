@@ -197,6 +197,16 @@ These actions use the file on disk, not the text on screen. They do not export a
 
 Outside Rex, use a direct Terminal.app or Ghostty session in its standard location. A direct iTerm2 session can also qualify, but a separate session server, an unrecognized shell or wrapper, or a multiplexer prevents Milo from confirming the viewer. Inside Rex, exactly one app must be attached to this session over a local connection as the same user. SSH, remote or mixed viewers, and an uncertain result leave the file unopened. Milo checks when you ask for actions and again when opening or revealing; it never copies the file to a client.
 
+### File names as links in Rex
+
+In a Rex pane on a Mac, the files Milo names can be links: the files of an expanded commit in History, the files in Outline's tree and its changed-files strip, and the Reader's heading for a working file. In Rex for Mac, ⌘-click one to open the file in its default app, or point at it and press ⌘Y to preview it in Quick Look.
+
+A file is a link only where **Ctrl-O** would open it: the same checks decide, and the same viewer must be confirmed. So a symlink, a path through a linked folder, an executable file, a script or another launchable type, a Finder alias and a file with a custom app binding are never links; neither is a missing file, a folder, a committed version in the Reader or a [handed-over patch](#reviewing-an-agents-edits). A file from a past commit in History is a link only if it is in the worktree now and passes those checks; the link opens it as it is now. Milo checks a file when it first draws its name and again each time the pane looks for changes.
+
+Links appear only once Milo has confirmed, as for **Ctrl-O**, that exactly one Rex app on this Mac, as the same user, shows the session, and Milo checks that again every 10 seconds. A pane on another computer, one shown by a remote or second app, or one Milo cannot confirm has no links, and Milo never copies a file to a client. A link names this Mac by its host name; Milo writes none when that name is a loopback name such as `localhost`. A plain click, a double-click and every key still do what they did in Milo; the links take no room and change nothing that is drawn. Outside Rex, Milo writes no links.
+
+To turn them off, set **File links in Rex** to off in the appearance settings, for every project or just this one. In a preferences file, the line is `file_links = false`.
+
 ### Tabs in the floating reader
 
 A reader with one file looks as it always has. With a second file, a row of names appears above it: the shown tab is bold and has a `×`, and a yellow `*` before a name marks unsaved edits. Opening a file that already has a tab shows that tab; the file as of a commit is a tab of its own, named with the commit. Two files of the same name are shown with their folders.

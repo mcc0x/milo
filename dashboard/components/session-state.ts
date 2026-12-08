@@ -109,6 +109,7 @@ export interface SessionState {
     icons: 'nerd' | 'plain' | 'off';
     static_marks: boolean;
     text_git_marks: boolean;
+    file_links: boolean;
     usage_large_figures: boolean;
     usage_codex: UsageChoice;
     usage_claude: UsageChoice;

@@ -25,10 +25,10 @@ impl Reader {
     /// Shows `path` as it is now, with what the patch says it changed there
     /// and nothing else marked, or the reason that cannot be done. Never editable.
     pub fn handed_over(repo: &Repo, patch: &Patch<'_>, path: &str, handed: Handed) -> Self {
-        let (icons, note) = Self::appearance_for(repo);
+        let (look, note) = Self::appearance_for(repo);
         // A name the patch made up is shown, never looked for, and may hold anything.
         let name = path.chars().filter(|c| !c.is_control()).collect();
-        let mut reader = Self::new(name, Source::Handed(handed), icons, note);
+        let mut reader = Self::new(name, Source::Handed(handed), look, note);
         reader.body = Body::from_lines(handed_lines(repo, patch, path), syntax::for_file(path));
         reader.read_only = Some(ReadOnly::HANDED);
         reader

@@ -250,6 +250,8 @@ pub struct Preferences {
     pub usage_accounts: UsageAccounts,
     /// Whether the Rex listener may title tabs that nobody has named.
     pub tab_titles: bool,
+    /// Whether panes in Rex name files as links that open them.
+    pub file_links: bool,
 }
 
 impl Default for Preferences {
@@ -266,6 +268,7 @@ impl Default for Preferences {
             usage_tools: UsageTools::default(),
             usage_accounts: UsageAccounts::default(),
             tab_titles: false,
+            file_links: true,
         }
     }
 }
@@ -392,6 +395,7 @@ impl Preferences {
                 "history_follow_new" => self.history_follow_new = boolean()?,
                 "usage_large_figures" => self.usage_large_figures = boolean()?,
                 "tab_titles" => self.tab_titles = boolean()?,
+                "file_links" => self.file_links = boolean()?,
                 _ => {
                     if let Some(tool) = UsageTool::ALL.into_iter().find(|tool| tool.key() == key) {
                         self.usage_tools[tool] = Show::parse(value).ok_or_else(|| invalid(key))?;
@@ -439,6 +443,7 @@ impl Preferences {
                 account(UsageAccount::Devin),
                 account(UsageAccount::Copilot),
                 ("tab_titles", boolean(before.tab_titles, self.tab_titles)),
+                ("file_links", boolean(before.file_links, self.file_links)),
             ],
             check,
         )
@@ -459,6 +464,7 @@ impl Preferences {
             "history_follow_new" => bool_value(self.history_follow_new),
             "usage_large_figures" => bool_value(self.usage_large_figures),
             "tab_titles" => bool_value(self.tab_titles),
+            "file_links" => bool_value(self.file_links),
             _ => {
                 if let Some(tool) = UsageTool::ALL.into_iter().find(|tool| tool.key() == key) {
                     self.usage_tools[tool].value()
@@ -833,6 +839,23 @@ mod tests {
 
         fs::write(&file, "usage_openrouter = yes\n").unwrap();
         assert!(Preferences::resolve_in(&config, None).unwrap_err().to_string().contains("usage_openrouter"));
+    }
+
+    #[test]
+    fn file_links_start_on_and_a_worktree_can_turn_them_off() {
+        let f = Fixture::folder();
+        let config = f.root.join("milo");
+        let root = f.root.join("checkout");
+        assert!(Preferences::resolve_in(&config, Some(&root)).unwrap().0.file_links);
+        let local_file = config_file(&config, Some(&root));
+        let before = Preferences::default();
+        Preferences { file_links: false, ..before }.save_in(before, &local_file, || Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&local_file).unwrap(), "file_links = false\n");
+        let (resolved, source) = Preferences::resolve_in(&config, Some(&root)).unwrap();
+        assert_eq!((resolved.file_links, source), (false, Source::Worktree));
+        assert!(Preferences::resolve_in(&config, None).unwrap().0.file_links, "the global default is untouched");
+        fs::write(&local_file, "file_links = sometimes\n").unwrap();
+        assert!(Preferences::resolve_in(&config, Some(&root)).unwrap_err().to_string().contains("file_links"));
     }
 
     #[test]

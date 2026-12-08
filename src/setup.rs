@@ -147,6 +147,7 @@ enum Row {
     Icons,
     Activity,
     GitMarks,
+    FileLinks,
     UsageStyle,
     UsageTool(UsageTool),
     FollowProject,
@@ -423,6 +424,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
                 Row::Icons,
                 Row::Activity,
                 Row::GitMarks,
+                Row::FileLinks,
                 Row::UsageStyle,
                 Row::UsageTool(UsageTool::Codex),
                 Row::UsageTool(UsageTool::Claude),
@@ -827,6 +829,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             }
             Row::Activity => self.prefs.static_marks = !self.prefs.static_marks,
             Row::GitMarks => self.prefs.text_git_marks = !self.prefs.text_git_marks,
+            Row::FileLinks => self.prefs.file_links = !self.prefs.file_links,
             Row::UsageStyle => self.prefs.usage_large_figures = !self.prefs.usage_large_figures,
             Row::UsageTool(tool) => self.prefs.usage_tools[tool] = self.prefs.usage_tools[tool].next(),
             Row::FollowProject => {
@@ -1175,6 +1178,7 @@ impl<R: Fn(&[&OsStr]) -> bool> Setup<R> {
             | Row::Icons
             | Row::Activity
             | Row::GitMarks
+            | Row::FileLinks
             | Row::UsageStyle
             | Row::UsageTool(_)
             | Row::FollowProject

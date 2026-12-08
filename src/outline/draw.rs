@@ -390,6 +390,7 @@ impl Outline {
 
     fn draw_name(&self, s: &mut Screen, y: usize, columns: std::ops::Range<usize>, node: &Node, open: bool) {
         let (mut x, right) = (columns.start, columns.end);
+        let start = x;
         let name = node.name();
         if self.text_git_marks {
             x += ui::git_mark(s, x, y, right.saturating_sub(x), node.kind, node.uncommitted);
@@ -416,7 +417,12 @@ impl Outline {
                 s.put_number(x + suffix, y, u64::from(node.pending), FAINT);
             }
         } else {
-            s.put_middle(x, y, room, name, style);
+            let used = s.put_middle(x, y, room, name, style);
+            if let Some(root) = self.link_root()
+                && node.kind != Kind::Deleted
+            {
+                self.openable.link(s, start, y, x + used - start, root, std::path::Path::new(&*node.path));
+            }
         }
     }
 
@@ -449,6 +455,11 @@ impl Outline {
             end -= 1;
         }
         s.put_middle(left, y, end - left, name, ui::kind_style(node.kind));
+    }
+
+    /// The worktree that file names are links into, when they are drawn as links.
+    fn link_root(&self) -> Option<&std::path::Path> {
+        self.file_links.then_some(self.repo.root.as_path())
     }
 
     fn draw_mark(&self, s: &mut Screen, y: usize, node: &Node, open: bool, now: Instant) {
@@ -499,6 +510,7 @@ impl Outline {
                 }
                 let left = x + 1;
                 let used = ui::file_name(s, left, y0 + row, width - 2, &files[i], self.icons, self.text_git_marks);
+                ui::link_file_name(s, (left, y0 + row, used), &files[i], &self.openable, self.link_root());
                 layout.strip_hits.push(StripHit { x: left..left + used, file: i });
             }
             x += width;
