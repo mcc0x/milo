@@ -69,6 +69,7 @@
 .secret-form.alerts-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: .45rem; align-items: end; padding-block: .55rem; }
 .alerts-setup .alerts-form { inline-size: 100%; padding-block: 0; }
 .alerts-form p { grid-column: 1/-1; }
+.alerts-ntfy-form .alerts-field { grid-column: 1/-1; }
 .alerts-steps { grid-column: 1/-1; margin: 0; padding-inline-start: 1.35rem; list-style: decimal; }
 .alerts-steps li + li { margin-block-start: .3rem; }
 .alerts-steps li::marker { color: var(--blue); font-weight: 650; }

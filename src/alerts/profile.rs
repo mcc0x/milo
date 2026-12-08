@@ -69,7 +69,7 @@ fn owns_custom_state(config: &Path, root: &Path, key: &str, legacy: bool) -> io:
             && preferences::read(&config.join("alerts.conf"), SETTINGS_LIMIT)?
                 .and_then(|text| Settings::parse(&text).ok())
                 .is_some_and(|settings| {
-                    settings.connection_revision == [0; 2]
+                    settings.connection_revision == [0; super::Destination::COUNT]
                         && (settings.destination.is_some() || settings.targets().contains(&true))
                 });
         if !had_pairing {

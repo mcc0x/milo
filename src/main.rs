@@ -125,8 +125,8 @@ milo web opens local Settings in your browser. Use --no-open to print the link
 milo web --host HOST opens the Settings of another Rex host here, through a Rex
   forward that ends with it.
 milo doctor explains local preferences, integration health and usage sources.
-milo alerts mirrors Rex alerts to a Telegram chat or Discord channel you choose.
-  It is off until you turn it on.
+milo alerts mirrors Rex alerts to a Telegram chat, Discord channel or ntfy topic
+  you choose. It is off until you turn it on.
 milo presence shows or changes the optional Discord Rich Presence, which is off
   until you turn it on.
 milo settings copies chosen pane settings to another host as a file, shows what

@@ -135,7 +135,12 @@ pub(super) struct Request {
 }
 
 pub(super) fn request(address: &str, body: &str) -> Request {
-    config(address, "POST", Some(body), None, false, 8, 15)
+    authorized_request(address, body, None)
+}
+
+/// A post that presents an access token, as an ntfy topic that only some may publish to requires.
+pub(super) fn authorized_request(address: &str, body: &str, token: Option<&str>) -> Request {
+    config(address, "POST", Some(body), token, false, 8, 15)
 }
 
 pub(super) fn relay_request(address: &str, method: &str, body: Option<&str>, capability: Option<&str>) -> Request {
@@ -146,7 +151,7 @@ fn config(
     address: &str,
     method: &str,
     body: Option<&str>,
-    capability: Option<&str>,
+    bearer: Option<&str>,
     relay: bool,
     connect_timeout: u8,
     timeout: u8,
@@ -162,8 +167,8 @@ fn config(
         push_quoted(&mut request, body);
         request.push('\n');
     }
-    if let Some(capability) = capability {
-        let _ = writeln!(request, "header = \"Authorization: Bearer {capability}\"");
+    if let Some(bearer) = bearer {
+        let _ = writeln!(request, "header = \"Authorization: Bearer {bearer}\"");
     }
     let noproxy = if relay { "*" } else { "127.0.0.1" };
     if relay && protocol == "https" {

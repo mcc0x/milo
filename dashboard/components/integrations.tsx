@@ -1,7 +1,7 @@
 'use client';
 
 import { useLayoutEffect, useRef, useState } from 'react';
-import Alerts from './alerts';
+import Alerts, { listing } from './alerts';
 import HeaderAction from './header-action';
 import { GroupCard, SettingRow, SwitchSetting } from './controls';
 import Presence from './presence';
@@ -50,7 +50,7 @@ function RexAutomation() {
 }
 
 const unavailable = 'Not available in this session';
-const alertDestinations = [['telegram', 'Telegram'], ['discord', 'Discord']] as const;
+const alertDestinations = [['telegram', 'Telegram'], ['discord', 'Discord'], ['ntfy', 'ntfy']] as const;
 
 const telemetryStatus: Record<TelemetryStatus, string> = {
   off: 'Your saved preference is off.',
@@ -120,7 +120,7 @@ export default function Integrations() {
   const descriptions = {
     automation: 'Tab titles and new shell layouts',
     presence: 'What appears on your Discord profile',
-    alerts: listedAlerts.length ? listedAlerts.map(([, label]) => label).join(' and ') : 'Send Rex alerts to a chat or channel',
+    alerts: listedAlerts.length ? listing(listedAlerts.map(([, label]) => label)) : 'Send Rex alerts to a chat, channel or topic',
     telemetry: 'Manage daily and monthly installation counts',
   };
   const timing = detail && available[detail] ? (detail === 'automation' ? 'Save to apply changes' : 'Applies immediately') : '';
