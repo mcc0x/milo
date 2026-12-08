@@ -31,19 +31,46 @@ pub(crate) struct Harness {
     /// The name people know the agent by.
     pub name: &'static str,
     prompt: Prompt,
-    /// Whether the harness runs a prompt that is one bare word as its own
-    /// command of that name, even after the end of its options.
-    words_are_commands: bool,
+    /// A prompt the harness would not read as a message, though it is given as one word.
+    misread: Misread,
+}
+
+/// A prompt a harness reads as something other than its first message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Misread {
+    /// Every prompt is the message.
+    Never,
+    /// One bare word runs the harness's own command of that name, even after the end of its options.
+    OneWord,
+    /// A word that begins with `@` names a file to attach, even after the end of its options.
+    LeadingAt,
 }
 
 /// Every harness a task can start, in the order they are offered.
-pub(crate) const HARNESSES: [Harness; 4] = [
+pub(crate) const HARNESSES: [Harness; 7] = [
     // `claude -- doctor` runs Claude Code's `doctor`, checked with 2.1.311.
-    Harness { id: "claude", name: "Claude Code", prompt: Prompt::After(&["--"]), words_are_commands: true },
-    Harness { id: "codex", name: "Codex", prompt: Prompt::After(&["--"]), words_are_commands: false },
+    Harness { id: "claude", name: "Claude Code", prompt: Prompt::After(&["--"]), misread: Misread::OneWord },
+    Harness { id: "codex", name: "Codex", prompt: Prompt::After(&["--"]), misread: Misread::Never },
     // Without `launch`, a first word such as `models` is routed to that command.
-    Harness { id: "omp", name: "oh-my-pi", prompt: Prompt::After(&["launch", "--"]), words_are_commands: false },
-    Harness { id: "opencode", name: "OpenCode", prompt: Prompt::Option("--prompt"), words_are_commands: false },
+    Harness { id: "omp", name: "oh-my-pi", prompt: Prompt::After(&["launch", "--"]), misread: Misread::Never },
+    Harness { id: "opencode", name: "OpenCode", prompt: Prompt::Option("--prompt"), misread: Misread::Never },
+    // Pi 1.8.0 reads a command such as `install` only as its first word, so `--` keeps the
+    // prompt a message; every word after it that begins with `@` is a file to attach.
+    Harness { id: "pi", name: "Pi", prompt: Prompt::After(&["--"]), misread: Misread::LeadingAt },
+    // Gemini CLI 0.72.1: `--prompt-interactive` runs the prompt and stays interactive; `--prompt` exits.
+    Harness {
+        id: "gemini",
+        name: "Gemini CLI",
+        prompt: Prompt::Option("--prompt-interactive"),
+        misread: Misread::Never,
+    },
+    // Copilot CLI 1.0.122: `--interactive` runs the prompt and stays interactive; `--prompt` exits.
+    Harness {
+        id: "copilot",
+        name: "GitHub Copilot CLI",
+        prompt: Prompt::Option("--interactive"),
+        misread: Misread::Never,
+    },
 ];
 
 impl Harness {
@@ -57,11 +84,20 @@ impl Harness {
     pub(crate) fn arguments(&self, prompt: Option<&str>) -> Result<Vec<OsString>, String> {
         let Some(prompt) = prompt else { return Ok(Vec::new()) };
         let bare_word = prompt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if self.words_are_commands && bare_word {
-            return Err(format!(
-                "{} would run the one-word prompt {prompt} as its own command; describe the task in a few words",
-                self.name
-            ));
+        match self.misread {
+            Misread::OneWord if bare_word => {
+                return Err(format!(
+                    "{} would run the one-word prompt {prompt} as its own command; describe the task in a few words",
+                    self.name
+                ));
+            }
+            Misread::LeadingAt if prompt.starts_with('@') => {
+                return Err(format!(
+                    "{} would read a prompt that begins with @ as a file to attach; start it with a word, then name the file",
+                    self.name
+                ));
+            }
+            _ => {}
         }
         Ok(match self.prompt {
             Prompt::After(words) => words.iter().map(OsString::from).chain([OsString::from(prompt)]).collect(),
@@ -218,11 +254,16 @@ mod tests {
         assert_eq!(words("codex", Some(prompt)), ["--", prompt]);
         assert_eq!(words("omp", Some(prompt)), ["launch", "--", prompt]);
         assert_eq!(words("opencode", Some(prompt)), [format!("--prompt={prompt}")]);
+        assert_eq!(words("pi", Some(prompt)), ["--", prompt]);
+        assert_eq!(words("gemini", Some(prompt)), [format!("--prompt-interactive={prompt}")]);
+        assert_eq!(words("copilot", Some(prompt)), [format!("--interactive={prompt}")]);
         for harness in &HARNESSES {
             assert!(words(harness.id, None).is_empty(), "{} opens idle without a prompt", harness.id);
             let args = words(harness.id, Some("fix it"));
-            let one_shot = ["-p", "--print", "exec", "run", "--mode", "--bg"];
+            let one_shot = ["-p", "--print", "--prompt", "exec", "run", "--mode", "--bg"];
             assert!(!args.iter().any(|word| one_shot.contains(&word.as_str())), "{args:?}");
+            // Only OpenCode's --prompt is interactive; Gemini CLI's and Copilot CLI's exit after one reply.
+            assert!(harness.id == "opencode" || !args.iter().any(|word| word.starts_with("--prompt=")), "{args:?}");
         }
     }
 
@@ -236,12 +277,25 @@ mod tests {
         assert_eq!(words("claude", Some("run doctor")), ["--", "run doctor"]);
         assert_eq!(words("codex", Some("doctor")), ["--", "doctor"]);
         assert_eq!(words("omp", Some("models")), ["launch", "--", "models"]);
+        assert_eq!(words("pi", Some("install")), ["--", "install"]);
+        assert_eq!(words("gemini", Some("mcp")), ["--prompt-interactive=mcp"]);
+        assert_eq!(words("copilot", Some("update")), ["--interactive=update"]);
+
+        // Pi attaches a word that begins with @ as a file, so such a prompt is refused rather than reworded.
+        let pi = Harness::named("pi").unwrap();
+        let why = pi.arguments(Some("@README.md summarize this")).unwrap_err();
+        assert!(why.contains("Pi") && why.contains('@'), "{why}");
+        assert_eq!(words("pi", Some("summarize @README.md")), ["--", "summarize @README.md"]);
+        for other in ["claude", "codex", "omp", "opencode", "gemini", "copilot"] {
+            assert!(Harness::named(other).unwrap().arguments(Some("@README.md fix it")).is_ok(), "{other}");
+        }
     }
 
     #[test]
-    fn only_the_four_local_harnesses_are_known() {
-        assert_eq!(ids(), "claude, codex, omp, opencode");
-        for other in ["openrouter", "copilot", "Claude", "", "claude "] {
+    fn only_the_seven_local_harnesses_are_known() {
+        assert_eq!(ids(), "claude, codex, omp, opencode, pi, gemini, copilot");
+        // Crush has no interactive start with a first message: `crush run` exits and its `--prompt` is a system prompt.
+        for other in ["openrouter", "crush", "gh", "Claude", "", "claude "] {
             assert!(Harness::named(other).is_none(), "{other:?}");
         }
     }

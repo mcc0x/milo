@@ -1,4 +1,4 @@
-//! Runs the real `milo task new` beside stand-ins for `rex` and the four agents.
+//! Runs the real `milo task new` beside stand-ins for `rex` and the agents.
 //!
 //! The stand-in `rex` records every call word for word and answers as Rex
 //! does, so these tests show what the launcher asks Rex for, in which order
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 const SESSION: &str = "session:01a212ce-82f4-7ed0-bdb4-88aa2edd12fa";
 const BLOCK: &str = "block:01a212ce-82f4-7ad5-9ef1-d470b260a844";
-const AGENTS: [&str; 4] = ["claude", "codex", "omp", "opencode"];
+const AGENTS: [&str; 7] = ["claude", "codex", "omp", "opencode", "pi", "gemini", "copilot"];
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Each call is one line of words, each word ending in a tab. Files beside
@@ -265,9 +265,12 @@ fn each_agent_starts_interactively_in_a_new_worktree_and_a_background_session() 
         let label = format!("project/task-{agent}");
         let mut expected = words(&["new", &label, "-c", &dir, "--interactive", "--json", "--", &program]);
         expected.extend(match agent {
-            "claude" | "codex" => words(&["--", prompt]),
+            "claude" | "codex" | "pi" => words(&["--", prompt]),
             "omp" => words(&["launch", "--", prompt]),
-            _ => vec![format!("--prompt={prompt}")],
+            "opencode" => vec![format!("--prompt={prompt}")],
+            "gemini" => vec![format!("--prompt-interactive={prompt}")],
+            "copilot" => vec![format!("--interactive={prompt}")],
+            _ => unreachable!("{agent}"),
         });
         assert_eq!(scene.call("new"), expected, "{agent}");
         // The session is made and left where it is: nothing selects, focuses, renames or types into it.
@@ -323,6 +326,10 @@ fn a_refusal_before_the_launch_creates_no_worktree_and_asks_rex_for_no_session()
         (
             &["--agent", "claude", "--branch", "task/one", "--base", "main", "--prompt", "doctor"],
             "one-word prompt doctor",
+        ),
+        (
+            &["--agent", "pi", "--branch", "task/one", "--base", "main", "--prompt", "@page.txt tidy this"],
+            "Pi would read a prompt that begins with @ as a file to attach",
         ),
         (
             &["--agent", "claude", "--branch", "task/one", "--base", "main"],

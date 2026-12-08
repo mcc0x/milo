@@ -1348,7 +1348,7 @@ end
 
 local function task_agent(found)
   if #found.agents == 0 then
-    raise("None of Claude Code, Codex, oh-my-pi and OpenCode is installed on this host.")
+    raise("None of Claude Code, Codex, oh-my-pi, OpenCode, Pi, Gemini CLI and GitHub Copilot CLI is installed on this host.")
   end
   -- With one agent installed there is nothing to choose.
   if #found.agents == 1 then return found.agents[1].id end

@@ -178,7 +178,7 @@ session session:01a212ce-82f4-7ed0-bdb4-88aa2edd12fa
 
 The checkout you run the command from is never switched or changed. `--project DIR` names the project when the current folder is not in it.
 
-**Which agent.** `--agent` is `claude`, `codex`, `omp` or `opencode`. Milo starts each the way its own documentation starts an interactive session with a first message, never a print or one-shot mode:
+**Which agent.** `--agent` is `claude`, `codex`, `omp`, `opencode`, `pi`, `gemini` or `copilot`. Milo starts each the way its own documentation starts an interactive session with a first message, never a print or one-shot mode:
 
 | Agent | `--agent` | Started as | Checked with |
 | --- | --- | --- | --- |
@@ -186,14 +186,21 @@ The checkout you run the command from is never switched or changed. `--project D
 | Codex | `codex` | `codex -- PROMPT` | 0.171.0 |
 | oh-my-pi | `omp` | `omp launch -- PROMPT` | 19.1.1 |
 | OpenCode | `opencode` | `opencode --prompt=PROMPT` | 1.19.6 and 2.4.1 |
+| Pi | `pi` | `pi -- PROMPT` | Source of 1.8.0 |
+| Gemini CLI | `gemini` | `gemini --prompt-interactive=PROMPT` | Source of 0.72.1 |
+| GitHub Copilot CLI | `copilot` | `copilot --interactive=PROMPT` | Command reference, 1.0.122 |
+
+The last three were checked against their own source or reference and with stand-in programs, not by running the agents themselves. Crush is not offered: it has no way to open its interactive screen with a first message. `crush run` answers one prompt and exits, and its `--prompt` option replaces one of its built-in system prompts.
 
 The agent must be installed: its program is looked for by that name on your shell's search path. If it is not there, Milo says which agent is missing and stops before any worktree or session exists. It never starts a different agent in its place. Online usage accounts such as OpenRouter are not agents and cannot be started.
 
-**The prompt.** `--prompt TEXT` is the agent's first message. It reaches the agent as one argument, exactly as written: no shell reads it, so quotes, `$(…)`, backticks and a leading dash are only text. The agent then reads it as it reads anything you type to it, so a slash command or an `@file` mention means what it means there. Without `--prompt` the agent opens idle. One limit: Claude Code runs a prompt that is a single bare word, such as `doctor`, as its own command of that name, so Milo refuses a one-word prompt for it and asks for a few words.
+**The prompt.** `--prompt TEXT` is the agent's first message. It reaches the agent as one argument, exactly as written: no shell reads it, so quotes, `$(…)`, backticks and a leading dash are only text. The agent then reads it as it reads anything you type to it, so a slash command or an `@file` mention means what it means there. Without `--prompt` the agent opens idle. Two limits: Claude Code runs a prompt that is a single bare word, such as `doctor`, as its own command of that name, so Milo refuses a one-word prompt for it and asks for a few words. Pi reads a prompt that begins with `@` as a file to attach, so Milo refuses one for Pi; start with a word and mention the file after it.
 
 **What it does when something fails.** Everything that can be refused is checked first: the project, the agent, the branch, the base, the folder, and that a Rex server answers. Until then nothing has been created. If a later step fails, Milo reports what it can confirm, for example `Created worktree … on new branch …; it was not removed`. If Rex doesn't confirm the launch, check its sessions before trying again: Rex may have created the session even if the reply didn't arrive. Milo doesn't repeat the request. Milo never deletes a worktree, a branch or a session it made, and never pushes, opens a pull request, merges or cleans up. Remove a worktree you no longer want with `git worktree remove`. An agent may ask whether it should trust the new folder before it reads your prompt; that question is the agent's, and Milo does not answer it.
 
 The agent runs with the environment of a new shell tab: your login shell's, with its interactive startup files read. An agent that starts and then exits within a moment is reported as a failure, and its session stays open so that you can read why.
+
+**After the Rex server restarts.** Rex decides whether a task's agent comes back, and Milo writes no rule for it. Rex brings an agent back only when the agent tells it how to resume and a rule trusts that command. Rex 1.0.1 ships such rules, and its [Session Restore](https://www.superlogical.com/rex/docs/features/session-restore) page lists which agents report: Claude Code through the hook `rex skill setup` installs, and Pi from 1.7.0. Codex, OpenCode, Gemini CLI and GitHub Copilot CLI have a rule but report nothing yet, and oh-my-pi is not listed. A task whose agent does not come back keeps its session and name, with a shell in the worktree in place of the agent.
 
 **If you interrupt a launch.** Milo reports a worktree it already created without removing it. If interrupted while Git is still adding it, check `git worktree list`. If interrupted while waiting for Rex, check whether the session exists before retrying; Milo may not know whether Rex created it.
 

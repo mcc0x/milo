@@ -30,7 +30,7 @@ Usage: milo task new --agent AGENT --branch NAME [--base REF] [--path DIR] [--pr
 
 Start a coding agent on a task, in a Git worktree and a Rex session of its own. The session opens in the background with the agent's full interactive screen: your pane keeps the focus, and you visit the session when you like.
 
-AGENT is claude (Claude Code), codex (Codex), omp (oh-my-pi) or opencode (OpenCode). It must be installed; Milo never starts a different agent in its place.
+AGENT is claude (Claude Code), codex (Codex), omp (oh-my-pi), opencode (OpenCode), pi (Pi), gemini (Gemini CLI) or copilot (GitHub Copilot CLI). It must be installed; Milo never starts a different agent in its place.
 
 --branch NAME adds a worktree on that branch. A new branch needs --base REF, the commit it starts from; a branch that exists and is checked out nowhere takes no --base. The worktree goes in --path DIR, or beside the project in PROJECT-worktrees/NAME. The checkout you run this from is never switched.
 --worktree DIR uses a worktree the project already has, as it is.

@@ -23,7 +23,10 @@ fn a_request_names_one_agent_and_one_place_and_keeps_the_prompt_as_written() {
     assert!(existing.contains("Worktree(\"../other\")") && existing.contains("prompt: None"), "{existing}");
 
     for (words, why) in [
-        (&["--branch", "b", "--base", "main"][..], "--agent is required: one of claude, codex, omp, opencode"),
+        (
+            &["--branch", "b", "--base", "main"][..],
+            "--agent is required: one of claude, codex, omp, opencode, pi, gemini, copilot",
+        ),
         (&["--agent", "cursor", "--branch", "b"], "cursor is not an agent milo can start"),
         (&["--agent", "openrouter", "--branch", "b"], "openrouter is not an agent milo can start"),
         (&["--agent", "claude"], "say where the agent works"),
@@ -176,11 +179,16 @@ fn the_action_is_told_the_installed_agents_and_the_projects_worktrees_and_branch
     let bin = f.root.parent().unwrap().join("bin");
     crate::format::tests::stand_in(&bin, "omp", "exit 0");
     crate::format::tests::stand_in(&bin, "claude", "exit 0");
+    // Listed in Milo's order, not the folder's; Crush is never offered, even when it is installed.
+    for program in ["copilot", "gemini", "crush"] {
+        crate::format::tests::stand_in(&bin, program, "exit 0");
+    }
     let search = SearchPath::with(bin.into_os_string(), None);
     let text = options_text(&linked.join("."), &search).unwrap();
     let path = |dir: &Path| hex(dir.as_os_str().as_encoded_bytes());
     let expected = format!(
-        "project {linked}\nagent claude Claude Code\nagent omp oh-my-pi\nworktree {main} {main_branch} -\n\
+        "project {linked}\nagent claude Claude Code\nagent omp oh-my-pi\nagent gemini Gemini CLI\n\
+         agent copilot GitHub Copilot CLI\nworktree {main} {main_branch} -\n\
          worktree {linked} {topic} here\nbranch {parked}\nbase {topic}\n",
         linked = path(&linked),
         main = path(&f.root),
