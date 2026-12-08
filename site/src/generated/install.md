@@ -44,6 +44,10 @@ The installer verifies the adjacent binary before placing it in `~/.local/bin` b
 
 The release is qualified for standalone use on glibc x86-64, not musl, WSL or other architectures. It does not qualify Linux-hosted Rex.
 
+The next release replaces that binary with two static ones, `milo-x86_64-unknown-linux-musl` for x86-64 and `milo-aarch64-unknown-linux-musl` for ARM64. They need no particular C library or version, so they run on older glibc distributions and on musl ones such as Alpine. Its `install-linux.sh` picks the one for your machine and upgrades an existing install in place.
+
+Milo also runs programs it doesn’t ship. History, change marks and branch review need Git 2.31 or later. OpenCode and OMP usage need SQLite 3.37 or later at `/usr/bin/sqlite3`. Alerts and account usage need `/usr/bin/curl`, and video in the Reader needs `ffprobe` and `ffmpeg` in `/usr/bin`. Ubuntu 22.04, Debian 12, Fedora, Arch, openSUSE Leap 15.6, Alpine 3.16 and their later releases package new enough versions. Ubuntu 20.04 and Debian 11 ship an older Git, and RHEL 8 and 9 and their rebuilds an older SQLite. NixOS keeps none of them at those paths. From the next release, `milo doctor` names the Git, SQLite and curl it finds and says what a missing or older one turns off.
+
 ### Windows
 
 On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.2.1/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.2.1/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
