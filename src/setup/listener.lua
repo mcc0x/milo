@@ -196,42 +196,52 @@ end
 
 -- Tabs the listener has just arranged, by window ID, with the sizes it asked
 -- for. Rex for Mac's Autobalance splits evens out new panes right after they
--- open. That is not a resize anyone chose, so it is neither remembered nor
--- left in place: each divider found exactly at an even split is put back once,
--- as the app then keeps it. A divider moved anywhere else is the person's,
--- and only those are remembered. After two seconds every change is theirs.
--- A listener that restarts in between forgets the tab, so its balancing is
--- then remembered as before.
-local arranged = {}
+-- open. That is not a resize anyone chose, so for two seconds nothing in the
+-- tab is remembered, and each divider found at an even split is put back, as
+-- the app then keeps it. A drag in those two seconds is not remembered either.
+-- When they are over, the tab as it then is becomes the starting point, and
+-- the next change is remembered as usual. A listener that restarts in between
+-- forgets the tab, so the app's balancing is then remembered as on Rex
+-- without this.
+local arranged, rebaseline = {}, {}
 local settle_seconds = 2
 
-local function watch(window_id, asked)
+-- Take the window as it is now as the baseline, without comparing it with
+-- anything. If Rex cannot show it now, the next view that has it does.
+local function take_baseline(session_id, window_id)
+  local view = rex.session.view{ session_id = session_id }
+  local window = view and find_window(view, window_id)
+  local last = sessions[session_id]
+  if not window or not last then
+    rebaseline[window_id] = true
+    return
+  end
+  last.windows[window_id] = memory.snapshot(window)
+end
+
+local function watch(session_id, window_id, asked)
   if not rex.after or not memory.drifted then return end
   local entry = { asked = asked, restored = {} }
   arranged[window_id] = entry
   rex.after(settle_seconds, function()
-    if arranged[window_id] == entry then arranged[window_id] = nil end
+    if arranged[window_id] ~= entry then return end
+    arranged[window_id] = nil
+    take_baseline(session_id, window_id)
   end)
-end
-
-local function divider(asked, path)
-  local node = asked
-  for side in path:gmatch(".") do node = side == "b" and node.before or node.after end
-  return node
 end
 
 -- One divider at a time, each read afresh just before it moves, so that a
 -- divider someone else moves meanwhile stays where they put it. Rex has no
 -- conditional resize: a drag that lands between that read and the resize is
 -- still overwritten. A divider counts as put back only once Rex has done it,
--- so a resize that failed is tried again on a later view. Returns the window
--- as last read, after the resizes.
+-- so a resize that failed is tried again on a later view.
 local function restore(session_id, window_id, entry)
   local tried = {}
   while true do
-    local window = find_window(rex.session.view{ session_id = session_id }, window_id)
+    local view = rex.session.view{ session_id = session_id }
+    local window = view and find_window(view, window_id)
     local dividers = window and memory.drifted(window, entry.asked)
-    if not dividers then return window end
+    if not dividers then return end
     local move
     for _, found in ipairs(dividers) do
       if found.even and not entry.restored[found.path] and not tried[found.path] then
@@ -239,38 +249,13 @@ local function restore(session_id, window_id, entry)
         break
       end
     end
-    if not move then return window end
+    if not move then return end
     tried[move.path] = true
     if rex.call("session.resize_pane", { session_id = session_id, direction = move.direction, ratio = move.ratio,
       before_block_id = move.before_block_id, after_block_id = move.after_block_id }) then
       entry.restored[move.path] = true
     end
   end
-end
-
--- True while the window is being watched, so that observe saves nothing of it.
--- The second result is the snapshot to compare the next view with: the tab
--- after Milo's resizes, so that seeing them land, even once the watch is
--- over, is not taken for a drag.
-local function settle(session_id, window)
-  local entry = arranged[window.window_id]
-  if not entry then return false end
-  local dividers = memory.drifted(window, entry.asked)
-  if not dividers then
-    arranged[window.window_id] = nil
-    return false
-  end
-  local moved = {}
-  for _, found in ipairs(dividers) do
-    if not found.even then moved[found.path] = found.now end
-  end
-  if next(moved) then
-    local before, after = memory.as_asked(window, entry.asked, {}), memory.as_asked(window, entry.asked, moved)
-    if before and after then resized(session_id, window.window_id, before, after) end
-    for path, ratio in pairs(moved) do divider(entry.asked, path).ratio = ratio end
-  end
-  local fresh = restore(session_id, window.window_id, entry)
-  return true, fresh and memory.snapshot(fresh)
 end
 
 local function observe(session_id, revision)
@@ -281,15 +266,19 @@ local function observe(session_id, revision)
   local windows = {}
   sessions[session_id] = { revision = view.revision, windows = windows }
   for _, window in ipairs(view.windows or {}) do
+    local id = window.window_id
     local after = memory.snapshot(window)
-    local settling, settled = settle(session_id, window)
+    local entry = arranged[id]
+    if entry and memory.drifted(window, entry.asked) then restore(session_id, id, entry) end
+    local fresh = rebaseline[id]
+    rebaseline[id] = nil
     if after then
-      windows[window.window_id] = settled or after
-      local before = last and last.windows[window.window_id]
+      windows[id] = after
+      local before = last and last.windows[id]
       -- Rex sends no dedicated resize event. A changed ratio on an unchanged
       -- split tree is a resize; opening, closing, and moving panes only seed a baseline.
-      if not settling and before and before.key == after.key and before.code ~= after.code then
-        resized(session_id, window.window_id, before, after)
+      if not entry and not fresh and before and before.key == after.key and before.code ~= after.code then
+        resized(session_id, id, before, after)
       end
     end
   end
@@ -399,7 +388,7 @@ local function arrange(tab)
     end)
   end)
   tab.running = nil
-  if ok and done and asked then watch(tab.window_id, asked) end
+  if ok and done and asked then watch(ctx.session_id, tab.window_id, asked) end
   if not ok or done then forget(ctx.session_id, ctx.block_id, tab) end
 end
 
@@ -460,7 +449,7 @@ rex.on("window_closed", function(ctx, event)
   for block, tab in pairs(waiting[ctx.session_id] or {}) do
     if tab.window_id == event.window_id then forget(ctx.session_id, block) end
   end
-  arranged[event.window_id] = nil
+  arranged[event.window_id], rebaseline[event.window_id] = nil, nil
   if pending[event.window_id] then flush() end
 end)
 

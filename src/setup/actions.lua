@@ -884,11 +884,10 @@ if ... == "listener" then
   -- equal rows. The app keeps a divider moved after that, as it keeps one that
   -- was dragged. Given the sizes Milo asked for, list the dividers that have
   -- moved since. Each has its place in the tree (`path`: "" beside the shell,
-  -- then "b" or "a" per side), the ratio asked for and the ratio now, whether
-  -- it sits where an even split puts it (within 1e-9: Rex reports 0.5 and 2/3
-  -- as exact doubles), and the blocks on each side for a session.resize_pane
-  -- request. Nil if the tab no longer holds the panes and splits Milo made,
-  -- named by `asked.blocks` and `asked.splits` when Rex reported them.
+  -- then "b" or "a" per side), the ratio asked for, whether it sits where an
+  -- even split puts it (within 1e-9: Rex reports 0.5 and 2/3 as exact doubles),
+  -- and the blocks on each side for a session.resize_pane request. Nil if the
+  -- tab no longer holds the panes Milo made (`asked.blocks`) in that shape.
   local function drifted(window, asked)
     if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
     local layer = tiled(window)
@@ -908,16 +907,13 @@ if ... == "listener" then
     end
     local function walk(node, want, path)
       if not node then return false end
-      if not want.direction then
-        return node.block_id ~= nil and (not asked.blocks or asked.blocks[node.block_id] == true)
-      end
+      if not want.direction then return node.block_id ~= nil and asked.blocks[node.block_id] == true end
       local split = node.split
       if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
-      if asked.splits and not asked.splits[split.split_id] then return false end
       if split.ratio ~= want.ratio then
         local before = across(split.before, want.direction)
         local share = before / (before + across(split.after, want.direction))
-        dividers[#dividers + 1] = { path = path, direction = want.direction, ratio = want.ratio, now = split.ratio,
+        dividers[#dividers + 1] = { path = path, direction = want.direction, ratio = want.ratio,
           even = math.abs(split.ratio - share) < 1e-9,
           before_block_id = first(split.before), after_block_id = first(split.after) }
       end
@@ -926,25 +922,7 @@ if ... == "listener" then
     if walk(layer.layout, asked, "") then return dividers end
   end
 
-  -- The snapshot the window would give with the sizes Milo asked for, except
-  -- for the dividers in `moved` (ratios by path). Only for a window `drifted`
-  -- accepts.
-  local function as_asked(window, asked, moved)
-    local layer = tiled(window)
-    local function copy(node, want, path)
-      if not want.direction then return node end
-      local split = node.split
-      return { split = { split_id = split.split_id, direction = split.direction, ratio = moved[path] or want.ratio,
-        before = copy(split.before, want.before, path .. "b"), after = copy(split.after, want.after, path .. "a") } }
-    end
-    local copied = {}
-    for key, value in pairs(layer) do copied[key] = value end
-    copied.layout = copy(layer.layout, asked, "")
-    return snapshot({ window_id = window.window_id, layers = { copied } })
-  end
-
-  local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted,
-    as_asked = as_asked }
+  local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted }
 
   -- Tab titles come from process names and directories only. A terminal's
   -- title, screen and status text can hold a prompt, so none of them is read.
@@ -1101,14 +1079,10 @@ if ... == "listener" then
         if current then
           local made, _, _, sizes = make_rail(ctx, selected, cwd, ctx.block_id, ctx.block_id, rows)
           if made and made.block_ids and made.block_ids[1] then
-            -- Only these panes and splits are Milo's to put back.
+            -- Only these panes, the shell and the rail Milo made, are Milo's to put back.
             asked = sizes
             asked.blocks = { [ctx.block_id] = true }
             for _, id in ipairs(made.block_ids) do asked.blocks[id] = true end
-            if type(made.split_ids) == "table" then
-              asked.splits = {}
-              for _, id in ipairs(made.split_ids) do asked.splits[id] = true end
-            end
           end
         end
         return true, asked
