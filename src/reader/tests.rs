@@ -428,6 +428,8 @@ fn a_long_name_keeps_its_extension_in_a_narrow_heading() {
     assert!(rows[0].contains('…') && rows[0].ends_with(".txt"), "{rows:?}");
 }
 
+/// Open opens nothing on Windows, so no file there is a link.
+#[cfg(unix)]
 #[test]
 fn the_heading_names_the_working_file_as_a_link_and_a_commit_version_as_none() {
     let f = Fixture::new();

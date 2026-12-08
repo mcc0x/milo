@@ -775,6 +775,8 @@ mod tests {
         screen
     }
 
+    /// Open opens nothing on Windows, so no file there is a link.
+    #[cfg(unix)]
     #[test]
     fn file_rows_are_links_into_the_worktree_and_folders_are_not() {
         let f = project();

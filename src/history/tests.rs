@@ -582,6 +582,8 @@ fn link_to(path: &std::path::Path) -> String {
     screen.link_at(0, 0).unwrap().to_owned()
 }
 
+/// Open opens nothing on Windows, so no file there is a link.
+#[cfg(unix)]
 #[test]
 fn a_commit_names_its_files_as_links_to_the_worktree_but_not_a_removed_one() {
     let f = Fixture::new();
