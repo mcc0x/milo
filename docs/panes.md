@@ -16,7 +16,7 @@ If shell tracking itself stops, the notice changes to **Shell tracking unavailab
 | --- | --- | --- |
 | Outline | 7 rows or fewer | A strip of changed files in a Git project, most recently written first, flowed across the width |
 | Outline | 52 columns or more | In the tree, the type of change and how many lines each file gained and lost |
-| Outline | 60 columns or fewer and 12 rows or more | Above the key hint, the selected file's full name, and its change when that fits beside it |
+| Outline | 60 columns or fewer, 12 rows or more and focused | Above the key hint, the selected entry's full name, and its change when that fits beside it. The row stays blank while focus is elsewhere, so the tree does not move when a tap focuses the pane |
 | Outline and history | 12 rows or more | A key hint |
 | History | 3 rows or fewer | Recent commits without the heading, dots or divider |
 | History | 52 columns and 8 rows or more | A row of dots when there is more than one commit |

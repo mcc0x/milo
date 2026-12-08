@@ -169,11 +169,12 @@ impl Outline {
         // A narrow tree cuts long names, and below `WIDE_COLS` has no room to
         // say what changed, so the row above the keys says both for the
         // selected entry. There is no wider pane to read them in on a phone.
+        // The row is kept while focus is elsewhere, blank like the keys, so
+        // the tree does not move under a finger on the tap that focuses it.
         let selection = !layout.strip
             && layout.width <= SELECTION_COLS
             && layout.hint
             && layout.body_rows > 1
-            && self.attention.show_controls()
             && self.sel < self.tree.rows.len();
         if selection {
             layout.body_rows -= 1;
@@ -187,7 +188,7 @@ impl Outline {
             self.draw_tree(s, &mut layout, now);
             self.discover_untracked();
         }
-        if selection {
+        if selection && self.attention.show_controls() {
             self.draw_selection(s, layout.body_top + layout.body_rows, layout.width);
         }
         if let Some(note) = self.note_text(layout.strip) {

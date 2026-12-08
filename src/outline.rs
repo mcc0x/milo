@@ -1732,11 +1732,32 @@ mod tests {
         let line = rows[14].trim_end();
         assert!(line.starts_with(" ↳ main.rs") && line.ends_with("edited +3 −1"), "{rows:?}");
 
-        // Shorter than the keys need, wider than a phone, or unfocused, the tree keeps every row.
+        // Shorter than the keys need, or wider than a phone, the tree keeps every row.
         assert!(!draw(&mut o, 45, 11).text().iter().any(|row| row.contains('↳')));
         assert!(!draw(&mut o, 61, 16).text().iter().any(|row| row.contains('↳')));
         o.key(Key::Focus(false));
-        assert!(!draw(&mut o, 45, 16).text().iter().any(|row| row.contains('↳')));
+        let rows = draw(&mut o, 45, 16).text();
+        assert!(!rows.iter().any(|row| row.contains('↳')), "unfocused, the line is blank: {rows:?}");
+    }
+
+    #[test]
+    fn the_first_tap_on_a_phone_width_tree_does_not_move_it() {
+        let f = project();
+        for i in 0..12 {
+            f.write(&format!("notes/note-{i:02}.md"), "# Note\n");
+        }
+        let mut o = open(&f);
+        o.key(Key::Focus(true));
+        for _ in 0..12 {
+            o.key(Key::Down);
+        }
+        // Coming from the shell, Outline is drawn unfocused, then focused by a tap.
+        o.key(Key::Focus(false));
+        let away = draw(&mut o, 45, 16).text();
+        o.key(Key::Focus(true));
+        let here = draw(&mut o, 45, 16).text();
+        assert!(here[14].contains('↳'), "{here:?}");
+        assert_eq!(away[..14], here[..14], "the tree stays where the finger landed");
     }
 
     #[test]
