@@ -422,69 +422,80 @@ assert(#splits == 1 and math.abs(splits[1].layout.ratio - .6) < .000001 and #sav
 
 -- Rex for Mac's Autobalance splits evens out a rail just after the listener
 -- makes it. The listener puts the sizes back once, and saves neither change
--- as the person's resize. After two seconds a resize is the person's again.
+-- as the person's resize. A drag is the person's: it is remembered at once,
+-- and so is every change after two seconds.
 local kept_saves, kept_profile, kept_windows = saves, remembered, windows
-splits, timers, saves, remembered, resizes = {}, {}, {}, nil, {}
-windows = { tab("auto", "auto") }
-processes = { auto = project }
-local function evened(node)
-  local split = node.split
-  if split then
-    split.ratio = .5
-    evened(split.before)
-    evened(split.after)
-  end
-end
-on_split = function(args)
-  -- Rex lays out the rail as asked; the stand-in's layout is { before, after, ratio = share }.
-  local window = windows[1]
-  local layer = window.layers[1]
-  local function grow(node)
-    if node.ratio then
-      return { split = { split_id = "auto-" .. node.ratio, direction = "vertical", ratio = node.ratio,
-        before = grow(node[1]), after = grow(node[2]) } }
+local function arrange_auto()
+  splits, timers, saves, remembered, resizes = {}, {}, {}, nil, {}
+  windows = { tab("auto", "auto") }
+  processes = { auto = project }
+  on_split = function(args)
+    -- Rex lays out the rail as asked; the stand-in's layout is { before, after, ratio = share }.
+    local layer = windows[1].layers[1]
+    local function grow(node)
+      if node.ratio then
+        return { split = { split_id = "auto-" .. node.ratio, direction = "vertical", ratio = node.ratio,
+          before = grow(node[1]), after = grow(node[2]) } }
+      end
+      local block = { block_id = "auto-" .. node.label, label = node.label, creator_name = "com.superlogical.terminal",
+        flavor = "com.superlogical.terminal.shell", host_id = "host:local" }
+      layer.blocks[#layer.blocks + 1] = block
+      processes[block.block_id] = { child = { path = executable, cwd = "/my project" } }
+      return { block_id = block.block_id }
     end
-    local block = { block_id = "auto-" .. node.label, label = node.label, creator_name = "com.superlogical.terminal",
-      flavor = "com.superlogical.terminal.shell", host_id = "host:local" }
-    layer.blocks[#layer.blocks + 1] = block
-    processes[block.block_id] = { child = { path = executable, cwd = "/my project" } }
-    return { block_id = block.block_id }
+    local rail, shell = grow(args.layout), { block_id = "auto" }
+    layer.layout = { split = { split_id = "auto-width", direction = "horizontal", ratio = args.ratio,
+      before = args.side == "before" and rail or shell, after = args.side == "before" and shell or rail } }
+    local ids = {}
+    for i = 2, #layer.blocks do ids[#ids + 1] = layer.blocks[i].block_id end
+    return { block_ids = ids }
   end
-  local rail = grow(args.layout)
-  local shell = { block_id = "auto" }
-  layer.layout = { split = { split_id = "auto-width", direction = "horizontal", ratio = args.ratio,
-    before = args.side == "before" and rail or shell, after = args.side == "before" and shell or rail } }
-  local ids = {}
-  for i = 2, #layer.blocks do ids[#ids + 1] = layer.blocks[i].block_id end
-  return { block_ids = ids }
+  created("auto")
+  on_split = nil
+  assert(#splits == 1 and splits[1].ratio == 0.20)
+  return windows[1].layers[1].layout.split
 end
-created("auto")
-on_split = nil
-assert(#splits == 1 and splits[1].ratio == 0.20)
-local width = windows[1].layers[1].layout.split
+-- What the app makes of the rail: half the tab, and Outline, History and Usage in equal rows.
+local function evened(width)
+  width.ratio = .5
+  width.before.split.ratio = 2 / 3
+  width.before.split.before.split.ratio = .5
+end
+local function close_auto()
+  for _, timer in ipairs(timers) do timer() end
+  table.remove(windows, 1)
+  handlers.window_closed({}, { window_id = "auto" })
+end
+
+local width = arrange_auto()
 changed()
 assert(#resizes == 0, "a rail that kept its sizes is left alone")
-evened(windows[1].layers[1].layout)
+evened(width)
 changed()
 assert(#resizes == 3, "every divider the app moved is put back")
 assert(resizes[1].direction == "horizontal" and resizes[1].ratio == 0.20 and resizes[1].after_block_id == "auto")
 assert(width.ratio == 0.20 and math.abs(width.before.split.ratio - 0.96) < 0.000001)
 changed()
 -- Evened out again: the person's Autobalance wins the second time.
-evened(windows[1].layers[1].layout)
+evened(width)
 changed()
 assert(#resizes == 3)
-width.ratio = 0.20
-changed()
 for _, timer in ipairs(timers) do timer() end
 assert(#saves == 0, "neither the app's balancing nor putting it back is a resize to remember")
 timers = {}
 width.ratio = 0.3
 changed()
-for _, timer in ipairs(timers) do timer() end
+close_auto()
 assert(#saves == 1 and saves[1][5]:match("^v1 l 0%.300000 "))
-table.remove(windows, 1)
-handlers.window_closed({}, { window_id = "auto" })
+
+-- A drag right after the rail opens is not taken for the app's balancing.
+width = arrange_auto()
+changed()
+width.ratio = 0.3
+changed()
+assert(#resizes == 0)
+close_auto()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.200000 ") and saves[1][5]:match("^v1 l 0%.300000 "))
 saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 
 -- With auto-arrange off, the listener keeps tracking manually arranged rails.

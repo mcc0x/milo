@@ -1047,15 +1047,17 @@ fn a_phone_layout_puts_the_outline_below_a_new_tabs_shell() {
     assert!(report.contains("Saved sidebar: 40.0% high, below the shell (global default)"), "{report}");
     assert!(report.contains("Live sidebar: 40.0% high, below the shell"), "{report}");
 
+    // Not to half the tab: that is where Rex for Mac's Autobalance splits puts
+    // the divider just after the tab opens, and Milo puts that back.
     let drag = format!(
         "{{\"session_id\":\"{session}\",\"direction\":\"vertical\",\"before_block_id\":\"{}\",\
-         \"after_block_id\":\"{}\",\"ratio\":0.5}}",
+         \"after_block_id\":\"{}\",\"ratio\":0.45}}",
         shell.block, outline.block
     );
     lab.rex(&["api", "call", "session.resize_pane", &drag]);
-    lab.remembers(&first, "0.500000");
+    lab.remembers(&first, "0.550000");
     let profile = lab.milo(&["layout-profile", "read", first.to_str().unwrap()]);
-    assert!(profile.starts_with("v1 b 0.500000 "), "{profile}");
+    assert!(profile.starts_with("v1 b 0.550000 "), "{profile}");
 }
 
 /// Milo's sidebar panes tell Rex how to start them again, and Rex keeps the

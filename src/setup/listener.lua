@@ -198,7 +198,7 @@ end
 -- for. Rex for Mac's Autobalance splits evens out new panes right after they
 -- open. That is not a resize anyone chose, so it is neither remembered nor
 -- left in place: the dividers are put back once, as the app then keeps them.
--- Later changes are the person's own.
+-- Any other change, and every change after two seconds, is the person's own.
 local arranged = {}
 local settle_seconds = 2
 
@@ -211,12 +211,13 @@ local function watch(window_id, asked)
   end)
 end
 
--- True while the window is being watched, so that its changes are not saved.
+-- True while the window is being watched and has changed only as the app's
+-- balancing does, so that its changes are not saved.
 local function settle(session_id, window)
   local entry = arranged[window.window_id]
   if not entry then return false end
-  local moves = memory.drifted(window, entry.asked)
-  if not moves then
+  local moves, even = memory.drifted(window, entry.asked)
+  if not moves or not even then
     arranged[window.window_id] = nil
     return false
   end

@@ -872,19 +872,29 @@ if ... == "listener" then
   end
 
   -- Rex for Mac's Autobalance splits evens out a tab's panes just after they
-  -- open, so a rail Milo has just made lands at half the tab. The app keeps a
-  -- divider moved after that, as it keeps one that was dragged. Given the sizes
-  -- Milo asked for, list the dividers that moved since, each as a
-  -- session.resize_pane request that puts it back. Nil if the tab no longer
-  -- holds the splits Milo made.
+  -- open, so a rail Milo has just made lands at half the tab, its panes in
+  -- equal rows. The app keeps a divider moved after that, as it keeps one that
+  -- was dragged. Given the sizes Milo asked for, list the dividers that moved
+  -- since, each as a session.resize_pane request that puts it back. The second
+  -- result says whether every one of them now sits where an even split puts it,
+  -- which a drag almost never does. Nil if the tab no longer holds the splits
+  -- Milo made.
   local function drifted(window, asked)
     if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
     local layer = tiled(window)
     if not layer then return end
-    local moves = {}
+    local moves, even = {}, true
     local function first(node)
       while node.split do node = node.split.before end
       return node.block_id
+    end
+    -- How many panes sit side by side across a split in this direction.
+    local function across(node, direction)
+      local split = node.split
+      if not split then return 1 end
+      local before, after = across(split.before, direction), across(split.after, direction)
+      if split.direction == direction then return before + after end
+      return math.max(before, after)
     end
     local function walk(node, want)
       if not node then return false end
@@ -892,12 +902,15 @@ if ... == "listener" then
       local split = node.split
       if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
       if math.abs(split.ratio - want.ratio) > 0.001 then
+        local before = across(split.before, want.direction)
+        local share = before / (before + across(split.after, want.direction))
+        even = even and math.abs(split.ratio - share) <= 0.001
         moves[#moves + 1] = { direction = want.direction, ratio = want.ratio,
           before_block_id = first(split.before), after_block_id = first(split.after) }
       end
       return walk(split.before, want.before) and walk(split.after, want.after)
     end
-    if walk(layer.layout, asked) then return moves end
+    if walk(layer.layout, asked) then return moves, even end
   end
 
   local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted }
