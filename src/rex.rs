@@ -7,6 +7,8 @@ mod local;
 #[cfg(unix)]
 mod preview;
 pub(crate) mod program;
+#[cfg(unix)]
+pub(crate) mod resume;
 mod server;
 pub(crate) mod task;
 #[cfg(windows)]
