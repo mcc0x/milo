@@ -328,6 +328,14 @@ do
   local made = each_command(splits[#splits].layout, {})
   assert(#made == 3)
   for _, command in ipairs(made) do assert(command[1] == studio_milo and command[2]) end
+  -- Choose Panes ticks the panes that host's saved layout has, read with that host's Milo.
+  local reads = #there
+  pick_answer = function() return nil, "cancelled" end
+  actions.milo_choose_panes(remote)
+  pick_answer = nil
+  read = last("layout-profile")
+  assert(#there > reads and read.argv[1] == studio_milo and read.argv[5] == "read" and read.argv[6] == "/my project")
+  assert(#splits == before.splits + 1)
   tiled.layout, tiled.blocks = saved_layout, saved_blocks
 
   -- A sidebar whose panes run this computer's Milo is not that host's: nothing is closed or added.
@@ -731,7 +739,9 @@ answer_panes{ "outline" }
 -- The person asked for those panes to close, so Undo Close can bring them back.
 help_reply = preview_help
 actions.milo_choose_panes(ctx)
-help_reply = nil
+-- A fresh load forgets the server's answer, so later closes ask for it again.
+help_reply, rex.args = nil, nil
+assert(loadstring(prefix .. code))()
 assert(ticked() == "outline,history,usage")
 assert(#closed == close_before + 2 and closed[close_before + 1] == history.block_id
   and closed[close_before + 2] == usage.block_id and #splits == split_before + 1)
