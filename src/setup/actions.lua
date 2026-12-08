@@ -503,8 +503,38 @@ local function split(ctx, anchor_id, direction, before, share, layout)
   }
 end
 
-local function close_block(ctx, block)
-  return rex.call("block.close", { session_id = ctx.session_id, block_id = block, keep_last = true })
+-- How long a close that a person asked for can be taken back. Rex keeps the
+-- pane running, out of sight, and the client that ran the action can reopen
+-- it: Rex for Mac's Undo Close (⇧⌘T) when the action came from its palette
+-- or a key. A script or the rex CLI is a client of its own, so its closes are
+-- final all the same. Rex does not tell the server how long the app's own
+-- Undo Close lasts, so this is a short fixed time.
+local undo_close_secs = 60
+local undo_close_known
+-- Only servers whose block.close takes undoable_for_secs, from Rex Server
+-- 1.0.2-preview.1, get it. Rex 1.0.1 has a different field; an older server
+-- closes at once, exactly as it always has. A failed lookup is asked again.
+local function undo_close_hold()
+  if undo_close_known == nil then
+    local help = rex.call("help.all", {})
+    if type(help) ~= "table" or type(help.methods) ~= "table" then return nil end
+    undo_close_known = false
+    for _, method in ipairs(help.methods) do
+      if type(method) == "table" and method.name == "block.close" then
+        local schema = method.input_schema
+        local fields = type(schema) == "table" and schema.properties
+        undo_close_known = type(fields) == "table" and fields.undoable_for_secs ~= nil
+        break
+      end
+    end
+  end
+  return undo_close_known and undo_close_secs or nil
+end
+
+-- `hold` comes from undo_close_hold(), asked before any checks a close relies on.
+local function close_block(ctx, block, hold)
+  return rex.call("block.close", { session_id = ctx.session_id, block_id = block, keep_last = true,
+    undoable_for_secs = hold })
 end
 
 local function make_rail(ctx, selected, cwd, shell, root, rows, trial)
@@ -587,6 +617,8 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
   local current, path, follows = anchor(ctx, window, true)
   if current ~= source or path ~= cwd or follows ~= shell then raise(changed) end
   local _, rows = tab_cells(ctx, tiled(window), source)
+  -- The shells were the user's, so their closes can be undone where Rex allows.
+  local hold = undo_close_hold()
 
   -- Recheck the whole rail after confirmation, then recheck again before
   -- each close: another client can change panes while a Rex call is pending.
@@ -615,7 +647,7 @@ local function rebuild_rail(ctx, window_id, live, shells, source, cwd, shell, se
     -- revision cannot stand in for this: it also rises when a client only
     -- moves the focus or claims a pane, as a Rex app may after the last close.
     unchanged_rail()
-    local done, err = close_block(ctx, live.present[role])
+    local done, err = close_block(ctx, live.present[role], hold)
     if not done then raise(err or "Rex could not close a restored shell.") end
     live.present[role] = nil
   end
@@ -1607,12 +1639,15 @@ action{ name = "milo_new_agent_task", title = "Milo: New Agent Task…",
 action{
   name = "milo_close", title = "Milo: Close Panes in This Tab", keywords = "sidebar rail hide remove",
   run = function(ctx)
+    -- The person asked for these panes to close, so Undo Close can bring them
+    -- back. An Outline Peek above them was a passing view and closes for good.
+    local hold = undo_close_hold()
     local window = tab(ctx)
     if not window then return end
     peek(ctx, true)
     for _, layer in ipairs(window.layers or {}) do
       for _, block in ipairs(layer.blocks or {}) do
-        if role_by_label[block.label] and block.creator_name == terminal then close_block(ctx, block.block_id) end
+        if role_by_label[block.label] and block.creator_name == terminal then close_block(ctx, block.block_id, hold) end
       end
     end
   end,
