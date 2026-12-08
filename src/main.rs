@@ -718,18 +718,28 @@ fn dispatch(command: Command<'_>, run: impl FnOnce(Start<'_>, &Open<'_>) -> Resu
         }),
         Command::ShellOutline(shell) => {
             rex::preview_anchor(shell);
+            #[cfg(unix)]
+            rex::resume::report("outline", shell);
             run(Start::Reading(Path::new(".")), &|| {
                 Ok(workflow::project(open_repo(None)?, Some(shell), Role::Outline, outline))
             })
         }
         Command::History(path) => run(Start::Reading(project_path(path)), &|| open_history(path)),
-        Command::ShellHistory(shell) => run(Start::Reading(Path::new(".")), &|| {
-            Ok(workflow::project(open_repo(None)?, Some(shell), Role::History, history))
-        }),
-        Command::ShellUsage(shell) => run(Start::Check, &|| {
-            let anchor = shell.to_str().unwrap_or_default().to_owned();
-            Ok(Box::new(ssh::usage::Scoped::new(Box::new(usage::Usage::open()), anchor, paths::state_dir())))
-        }),
+        Command::ShellHistory(shell) => {
+            #[cfg(unix)]
+            rex::resume::report("history", shell);
+            run(Start::Reading(Path::new(".")), &|| {
+                Ok(workflow::project(open_repo(None)?, Some(shell), Role::History, history))
+            })
+        }
+        Command::ShellUsage(shell) => {
+            #[cfg(unix)]
+            rex::resume::report("usage", shell);
+            run(Start::Check, &|| {
+                let anchor = shell.to_str().unwrap_or_default().to_owned();
+                Ok(Box::new(ssh::usage::Scoped::new(Box::new(usage::Usage::open()), anchor, paths::state_dir())))
+            })
+        }
         Command::Ssh(request) => exit(ssh::connect(&request)?),
         Command::SshHelper(request) => match request {
             ssh::helper::Request::Probe => exit(ssh::helper::probe()),

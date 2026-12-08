@@ -620,6 +620,18 @@ fn terminal_output(_: RawFd) -> io::Result<File> {
 /// Report a setup error without claiming the shell's root activity record or
 /// waiting on a stalled terminal. The setup screen carries the actual error.
 pub(crate) fn setup_status(failed: bool) {
+    rex_record(if failed {
+        b"\x1b]7501;id=milo/setup:state=error:app=milo:title=TWlsbyBzZXR1cA==\x1b\\"
+    } else {
+        b"\x1b]7501;id=milo/setup:state=clear\x1b\\"
+    });
+}
+
+/// Writes one of Rex's own records, such as a program status, to the Rex
+/// terminal on standard output, and nowhere else. A terminal that stops
+/// reading costs at most a moment; a record cut short is ended, so Rex
+/// ignores it and reads what follows as usual.
+pub(crate) fn rex_record(record: &[u8]) {
     let stdout = io::stdout();
     let term = std::env::var_os("TERM").unwrap_or_default();
     if stdout.is_terminal()
@@ -628,12 +640,22 @@ pub(crate) fn setup_status(failed: bool) {
         && crate::rex::inside()
         && let Ok(mut out) = terminal_output(stdout.as_raw_fd())
     {
-        let record: &[u8] = if failed {
-            b"\x1b]7501;id=milo/setup:state=error:app=milo:title=TWlsbyBzZXR1cA==\x1b\\"
-        } else {
-            b"\x1b]7501;id=milo/setup:state=clear\x1b\\"
-        };
-        let _ = out.write(record);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let mut rest = record;
+        while !rest.is_empty() {
+            match out.write(rest) {
+                Ok(0) => break,
+                Ok(written) => rest = &rest[written..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+        if !rest.is_empty() && rest.len() < record.len() {
+            let _ = out.write(b"\x1b\\");
+        }
     }
 }
 
