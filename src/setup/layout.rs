@@ -137,6 +137,11 @@ impl Side {
         }
     }
 
+    /// Below the shell, the rail's size is a height; beside it, a width.
+    pub const fn below(self) -> bool {
+        matches!(self, Self::Below)
+    }
+
     pub const fn next(self) -> Self {
         match self {
             Self::Left => Self::Right,
@@ -238,7 +243,7 @@ impl Layout {
 
     /// The width presets beside the shell, or the height presets below it.
     pub(super) const fn presets(&self) -> &'static [Width; 3] {
-        if matches!(self.geometry.side, Side::Below) { &HEIGHTS } else { &WIDTHS }
+        if self.geometry.side.below() { &HEIGHTS } else { &WIDTHS }
     }
 
     /// Pressing change after a custom width starts the normal cycle again.

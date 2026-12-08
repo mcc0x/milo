@@ -495,7 +495,8 @@ fn update(config: &Path, scope: Scope, root: Option<&Path>, layout: Option<&Layo
 }
 
 /// A divider drag changes proportions, not the pane choices, side, or policy
-/// for the other axis. An older tab must not put those defaults back.
+/// for the other axis. An older tab must not put those defaults back, and a
+/// tab whose rail is on another axis than the saved layout changes nothing.
 fn remember_resize(config: &Path, root: &Path, before: &Layout, after: &Layout) -> Result<(), &'static str> {
     if before.panes != after.panes
         || before.geometry.order != after.geometry.order
@@ -520,6 +521,11 @@ fn remember_resize(config: &Path, root: &Path, before: &Layout, after: &Layout) 
         let layout = std::str::from_utf8(&image.bytes).ok().and_then(Layout::parse).ok_or(BAD_PROFILE)?;
         (layout, None)
     };
+    // A drag beside the shell is a width and one below it a height. Neither
+    // belongs in a saved layout on the other axis.
+    if layout.geometry.side.below() != after.geometry.side.below() {
+        return Ok(());
+    }
     let write_width = width_changed && layout.width != after.width;
     let write_shares = shares_changed && layout.panes == after.panes && layout.geometry.shares != after.geometry.shares;
     if !write_width && !write_shares {
@@ -691,6 +697,43 @@ mod tests {
         assert!(selected(&store.config, Some(&b)).unwrap().unwrap().0 == global);
         update(&store.config, Scope::Worktree, Some(&a), None).unwrap();
         assert!(selected(&store.config, Some(&a)).unwrap().unwrap().0 == global);
+    }
+
+    #[test]
+    fn a_divider_drag_on_one_axis_leaves_a_layout_on_the_other_alone() {
+        let fixture = Fixture::folder();
+        let store = store(&fixture);
+        let beside = fixture.root.join("beside");
+        let below = fixture.root.join("below");
+        let phone = Layout::parse_rail("v1 b 0.40 .7 2 ohu 100").unwrap();
+        let rail = Layout::parse_rail("v1 l .2 .7 10 ohu 111 540000 260000 200000").unwrap();
+
+        // A left rail dragged in a tab opened before the phone layout was saved.
+        update(&store.config, Scope::Global, None, Some(&phone)).unwrap();
+        let before = rail.clone();
+        let mut after = rail.clone();
+        after.width = ".12".into();
+        after.geometry.shares = Some([660000, 320000, 20000]);
+        remember_resize(&store.config, &beside, &before, &after).unwrap();
+        let (kept, scope) = selected(&store.config, Some(&beside)).unwrap().unwrap();
+        assert_eq!((kept.rail_code(), scope), (phone.rail_code(), Scope::Global));
+
+        // And the reverse: a phone strip dragged where a side rail is saved.
+        update(&store.config, Scope::Global, None, Some(&rail)).unwrap();
+        let mut taller = phone.clone();
+        taller.width = "0.55".into();
+        remember_resize(&store.config, &below, &phone, &taller).unwrap();
+        let (kept, scope) = selected(&store.config, Some(&below)).unwrap().unwrap();
+        assert_eq!((kept.rail_code(), scope), (rail.rail_code(), Scope::Global));
+
+        // On its own axis, a drag below the shell is still remembered.
+        update(&store.config, Scope::Global, None, Some(&phone)).unwrap();
+        remember_resize(&store.config, &below, &phone, &taller).unwrap();
+        let (resized, scope) = selected(&store.config, Some(&below)).unwrap().unwrap();
+        assert_eq!(
+            (resized.width.as_str(), resized.geometry.side, scope),
+            ("0.55", phone.geometry.side, Scope::Worktree)
+        );
     }
 
     #[test]
