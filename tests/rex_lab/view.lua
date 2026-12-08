@@ -15,10 +15,18 @@ local function pane(session_id, block)
     local function is_milo(process)
       return process and (process.path == milo or process.invoked_path == milo or process.argv0 == milo)
     end
+    -- Rex resumes a program as a job of a new login shell, so it is in the
+    -- foreground. On macOS that shell runs under /usr/bin/login.
+    local function login_shell(process)
+      return process and process.argv0 and process.argv0:sub(1, 1) == "-"
+    end
+    local resumed = login_shell(child)
+    for _, ancestor in ipairs(process and process.ancestors or {}) do
+      resumed = resumed or login_shell(ancestor)
+    end
     if is_milo(child) then
       kind, cwd = "milo", child.cwd
-    -- Rex resumes a program as a job of a new login shell, so it is in the foreground.
-    elseif is_milo(foreground) and child and child.argv0 and child.argv0:sub(1, 1) == "-" then
+    elseif is_milo(foreground) and resumed then
       kind, cwd = "milo", foreground.cwd
     elseif foreground and foreground.argv0 and foreground.argv0:sub(1, 1) == "-" then
       kind, cwd = "shell", foreground.cwd
