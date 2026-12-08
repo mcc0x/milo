@@ -270,7 +270,13 @@ local function shell(tab)
   if not process then return end
   if type(process.last_exit) == "table" then return nil, true end
   local foreground = process.foreground
-  if not (foreground and foreground.argv0) then return end
+  if not foreground then return end
+  if not foreground.argv0 then
+    -- Rex cannot read the arguments of some programs, such as sudo. Once the
+    -- shell has been seen, anything but the terminal's own child is a command.
+    local child = process.child
+    return nil, tab.shell ~= nil and not (child and child.pid == foreground.pid)
+  end
   local own = own_shell(process)
   if own then
     tab.shell = own
@@ -299,8 +305,9 @@ local function arrange(tab)
     return tab.apply(function(owner)
       -- Rex runs handlers one at a time, but the tab can change while a
       -- profile or size is being read. Revalidate just before the split.
-      local current = shell(tab)
-      if not current then return false end
+      local current, cancelled = shell(tab)
+      -- Rex can briefly lose the foreground process during shell startup.
+      if not current then return false, not cancelled end
       -- A shell that moved meanwhile is arranged for where it went, once an event says so.
       if current.cwd ~= cwd then return false, true end
       local view = rex.session.view{ session_id = ctx.session_id }
