@@ -1029,6 +1029,18 @@ title_reply.stdout, rename_reply, rename_error = "milo\n", nil, "not_found"
 ok, why = pcall(actions.milo_name_session, ctx)
 assert(not ok and why == "not_found" and #named == 3)
 
+-- Rex for Mac's quick terminal keeps its session's name, which shows nowhere in it.
+session.label = "quick-terminal"
+local asked_before = #commands
+ok, why = pcall(actions.milo_name_session, ctx)
+assert(not ok and why == "The quick terminal's session keeps its name, so Milo did not rename it.")
+assert(#named == 3 and #commands == asked_before)
+-- Only the quick terminal's own name counts: a session named like it is named as usual.
+session.label, rename_reply, rename_error = "quick-terminal notes", { revision = 3 }, nil
+assert(actions.milo_name_session(ctx) == "Named this session milo.")
+assert(#named == 4 and named[4].label == "milo" and #commands == asked_before + 1)
+session.label = nil
+
 -- A new agent task asks for what is missing and hands every answer to one
 -- `milo task new`, each as an argument of its own. It creates no session itself.
 local function hex(text)
@@ -1773,6 +1785,11 @@ do
   refuses("Return to the local shell prompt")
   assert(called == before)
   route.foreground = current
+  -- The quick terminal shows one tab, so a new one would open out of sight.
+  session.label = "quick-terminal"
+  refuses("The quick terminal shows only one tab, so Milo opened no worktree tab. Open it from a Rex window.")
+  assert(called == before)
+  session.label = "quick-terminal notes"
 
   pick_answer = function(args)
     window.focused_block_id = editor.block_id
@@ -1780,6 +1797,7 @@ do
   end
   open_worktree(ctx)
   assert(opened == 1 and called == before + 2 and window.focused_block_id == editor.block_id)
+  session.label = nil
   open_error = true
   local done, err = pcall(open_worktree, ctx)
   assert(not done and err == "Rex did not confirm the tab." and opened == 2)
