@@ -38,6 +38,8 @@ local function attempt(result, previous, old_exists, preview_origin)
       call = function(method, args)
         assert(created == opened and not closed)
         assert(method == "block.close" and args.session_id == "session:test" and args.block_id == "block:old")
+        -- A Reader Milo replaced is not something to bring back with Undo Close.
+        assert(args.undoable == nil and args.undoable_for_secs == nil)
         closed = args.block_id
         if old_exists then return {} end
         return nil, "not_found"
@@ -85,6 +87,8 @@ local function attempt_close(overrides, should_close)
         return not overrides.no_process and process or nil
       end
       assert(method == "block.close" and a.session_id == args.session and a.block_id == args.caller and a.keep_last)
+      -- A Reader dismissed with q closes for good: Undo Close does not offer it.
+      assert(a.undoable == nil and a.undoable_for_secs == nil)
       assert(not closed)
       closed = true
     end,
