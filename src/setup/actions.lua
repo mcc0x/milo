@@ -471,14 +471,20 @@ local function column(host, selected, cwd, shell, rows, trial)
   for _, role in ipairs(selected.order) do
     if shares[role] then ordered[#ordered + 1], remaining = role, remaining + shares[role] end
   end
+  -- Each layout comes with its sizes: a split as direction, ratio, before and after, a pane as {}.
   local function build(i, total)
     local role = ordered[i]
     local block = pane(host, role, cwd, shell, nil, trial)
-    if i == 1 then return block end
+    if i == 1 then return block, {} end
     local rest = total - shares[role]
-    return rex.layout.vertical(rest / total, build(i - 1, rest), block)
+    local above, sizes = build(i - 1, rest)
+    return rex.layout.vertical(rest / total, above, block),
+      { direction = "vertical", ratio = rest / total, before = sizes, after = {} }
   end
-  if #ordered > 0 then return build(#ordered, remaining), ordered end
+  if #ordered > 0 then
+    local rail, sizes = build(#ordered, remaining)
+    return rail, ordered, sizes
+  end
 end
 
 local function cells(ctx, block, rect)
@@ -557,12 +563,17 @@ local function close_block(ctx, block, hold)
     undoable_for_secs = hold })
 end
 
+-- The fourth result is the sizes asked for, as `column` gives them, with the
+-- shell's side as a pane.
 local function make_rail(ctx, selected, cwd, shell, root, rows, trial)
-  local rail, ordered = column(host_of(ctx), selected, cwd, shell, rail_rows(selected.side, selected.width, rows), trial)
+  local rail, ordered, sizes = column(host_of(ctx), selected, cwd, shell, rail_rows(selected.side, selected.width, rows), trial)
   if not rail then return {}, {} end
   local direction = selected.side == "b" and "vertical" or "horizontal"
-  local made, err = split(ctx, root, direction, selected.side == "l", selected.width, rail)
-  return made, ordered, err
+  local before = selected.side == "l"
+  local made, err = split(ctx, root, direction, before, selected.width, rail)
+  local asked = { direction = direction, ratio = before and selected.width or 1 - selected.width,
+    before = before and sizes or { shell = true }, after = before and { shell = true } or sizes }
+  return made, ordered, err, asked
 end
 
 -- Adding a single pane is additive. Never reinterpret or move an existing rail.
@@ -868,7 +879,51 @@ if ... == "listener" then
     profile_exec(argv, 3)
   end
 
-  local memory = { snapshot = snapshot, directories = directories, save = save }
+  -- Rex for Mac's Autobalance splits evens out a tab's panes just after they
+  -- open, so a rail Milo has just made lands at half the tab, its panes in
+  -- equal rows. The app keeps a divider moved after that, as it keeps one that
+  -- was dragged. Given the sizes Milo asked for, list the dividers that have
+  -- moved since. Each has its place in the tree (`path`: "" beside the shell,
+  -- then "b" or "a" per side), the ratio asked for, whether it sits where an
+  -- even split puts it (within 1e-9: Rex reports 0.5 and 2/3 as exact doubles),
+  -- and the blocks on each side for a session.resize_pane request. Nil if the
+  -- tab no longer holds the panes Milo made in that shape, each in the place
+  -- Milo put it (`asked.leaves`, by path).
+  local function drifted(window, asked)
+    if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
+    local layer = tiled(window)
+    if not layer then return end
+    local dividers = {}
+    local function first(node)
+      while node.split do node = node.split.before end
+      return node.block_id
+    end
+    -- How many panes sit side by side across a split in this direction.
+    local function across(node, direction)
+      local split = node.split
+      if not split then return 1 end
+      local before, after = across(split.before, direction), across(split.after, direction)
+      if split.direction == direction then return before + after end
+      return math.max(before, after)
+    end
+    local function walk(node, want, path)
+      if not node then return false end
+      if not want.direction then return node.block_id ~= nil and asked.leaves[path] == node.block_id end
+      local split = node.split
+      if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
+      if split.ratio ~= want.ratio then
+        local before = across(split.before, want.direction)
+        local share = before / (before + across(split.after, want.direction))
+        dividers[#dividers + 1] = { path = path, direction = want.direction, ratio = want.ratio,
+          even = math.abs(split.ratio - share) < 1e-9,
+          before_block_id = first(split.before), after_block_id = first(split.after) }
+      end
+      return walk(split.before, want.before, path .. "b") and walk(split.after, want.after, path .. "a")
+    end
+    if walk(layer.layout, asked, "") then return dividers end
+  end
+
+  local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted }
 
   -- Tab titles come from process names and directories only. A terminal's
   -- title, screen and status text can hold a prompt, so none of them is read.
@@ -1019,8 +1074,32 @@ if ... == "listener" then
         -- The tab waits when its measuring client changed or its shell moved.
         local current, wait = still_current(owner)
         if wait then return false end
-        if current then make_rail(ctx, selected, cwd, ctx.block_id, ctx.block_id, rows) end
-        return true
+        -- The second result is the sizes the new rail was asked for, for the
+        -- listener to keep (see `drifted`).
+        local asked
+        if current then
+          local made, _, _, sizes = make_rail(ctx, selected, cwd, ctx.block_id, ctx.block_id, rows)
+          if made and made.block_ids and made.block_ids[1] then
+            -- Only these panes, the shell and the rail Milo made, are Milo's to put
+            -- back, each in the place Milo put it. Rex lists the new blocks in
+            -- the order of the layout sent, top to bottom.
+            asked = sizes
+            asked.blocks, asked.leaves = { [ctx.block_id] = true }, {}
+            local next_block = 1
+            local function place(node, path)
+              if node.direction then return place(node.before, path .. "b") and place(node.after, path .. "a") end
+              local id = ctx.block_id
+              if not node.shell then
+                id, next_block = made.block_ids[next_block], next_block + 1
+                if not id then return false end
+              end
+              asked.blocks[id], asked.leaves[path] = true, id
+              return true
+            end
+            if not place(asked, "") or made.block_ids[next_block] then asked = nil end
+          end
+        end
+        return true, asked
       end
     end
   end

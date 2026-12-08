@@ -43,6 +43,8 @@ const WAIT: Duration = Duration::from_secs(60);
 /// without one after this long has been passed over, not kept waiting.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How many tabs are opened back to back, and how many times that is done.
+/// A little over the two seconds in which Milo remembers no resize in a tab it just arranged.
+const SETTLED: Duration = Duration::from_millis(2500);
 const BURST: usize = 4;
 const BURSTS: usize = 3;
 const RAIL: [&str; 3] = ["milo:outline", "milo:history", "milo:usage"];
@@ -463,7 +465,10 @@ impl Lab {
     }
 
     /// Drags the divider between the rail and the shell, as a person would.
+    /// Milo remembers no resize in the first two seconds after it adds a new
+    /// tab's sidebar, so the drag waits them out.
     fn drag_rail(&self, session: &str, tab: &Tab, left: &str) {
+        std::thread::sleep(SETTLED);
         let (rail, shell) = (&tab.pane(RAIL[0]).block, &tab.panes.last().unwrap().block);
         let request = format!(
             "{{\"session_id\":\"{session}\",\"direction\":\"horizontal\",\"before_block_id\":\"{rail}\",\
@@ -1047,6 +1052,8 @@ fn a_phone_layout_puts_the_outline_below_a_new_tabs_shell() {
     assert!(report.contains("Saved sidebar: 40.0% high, below the shell (global default)"), "{report}");
     assert!(report.contains("Live sidebar: 40.0% high, below the shell"), "{report}");
 
+    // Milo remembers no resize in the first two seconds after it adds the sidebar.
+    std::thread::sleep(SETTLED);
     let drag = format!(
         "{{\"session_id\":\"{session}\",\"direction\":\"vertical\",\"before_block_id\":\"{}\",\
          \"after_block_id\":\"{}\",\"ratio\":0.5}}",

@@ -1,16 +1,24 @@
 -- Run with Lua 5.1 against listener.lua from a saved layout with new shell tabs on.
 local handlers, timers, splits, windows, processes = {}, {}, {}, {}, {}
+-- The tabs of a second session, "away", that a tab can be moved to.
+local away = {}
+local function tabs_of(session_id)
+  assert(session_id == "project" or session_id == "away", session_id)
+  return session_id == "away" and away or windows
+end
 local saves, revision = {}, 1
 local measured = { rows = 50, owner = "app", desired = {{ client_id = "app", rows = 50 }} }
 local sizes, process_reads = {}, 0
 local function terminal(method, args)
-  assert(args.session_id == "project")
+  tabs_of(args.session_id)
   if method == "size" then return sizes[args.block_id] or measured end
   assert(method == "process")
   process_reads = process_reads + 1
   return processes[args.block_id]
 end
-local remembered, on_profile, executable, attached
+local remembered, on_profile, on_split, on_resize, executable, attached
+-- Resizes and view reads Rex does not carry out: the next `failing_*`, or all after `resize_budget` more.
+local resizes, failing_resizes, failing_views, resize_budget = {}, 0, 0, nil
 -- A stand-in for `milo tab-title`, which names a project from its directory.
 local titling = { on = false, claims = {}, asks = 0, forgotten = {}, relabels = {},
   names = { ["/my project"] = "project", ["/other"] = "other/feature" } }
@@ -41,23 +49,31 @@ rex = {
   on = function(event, fn) handlers[event] = fn end,
   sleep = function() error("a starting shell held up the listener") end,
   after = function(wait, fn)
-    assert(wait == 0 or wait == 0.2, "new tabs must not start retry timers")
+    -- Two seconds is how long a tab the listener arranged is watched (see below).
+    assert(wait == 0 or wait == 0.2 or wait == 2, "new tabs must not start retry timers")
     local cancelled
     timers[#timers + 1] = function() if not cancelled then fn() end end
     return { cancel = function() cancelled = true end }
   end,
   session = {
     view = function(args)
+      if failing_views > 0 then
+        failing_views = failing_views - 1
+        return nil, "timeout"
+      end
       assert(attached, "cannot read a baseline before attach_all")
-      assert(args.session_id == "project")
-      for _, window in ipairs(windows) do
+      local list = tabs_of(args.session_id)
+      for _, window in ipairs(list) do
         for _, block in ipairs(window.layers[1].blocks) do
           block.owner = (sizes[block.block_id] or measured).owner
         end
       end
-      return { windows = windows, revision = revision }
+      return { windows = list, revision = revision }
     end,
-    new_split = function(args) table.insert(splits, args); return {} end,
+    new_split = function(args)
+      table.insert(splits, args)
+      return on_split and on_split(args) or {}
+    end,
     set_window_label = function(args)
       assert(args.session_id == "project")
       if args.label == titling.refused then
@@ -80,6 +96,38 @@ rex = {
       return { sessions = {{ session_id = "project" }} }
     end
     if method == "server.status" then return { host_id = "host:local" } end
+    if method == "session.resize_pane" then
+      -- Like Rex, move the split between the two blocks. Milo names the first block on each side.
+      local list = tabs_of(args.session_id)
+      resizes[#resizes + 1] = args
+      if failing_resizes > 0 or resize_budget == 0 then
+        failing_resizes = math.max(failing_resizes - 1, 0)
+        return nil, "timeout"
+      end
+      if resize_budget then resize_budget = resize_budget - 1 end
+      local function first(node)
+        while node.split do node = node.split.before end
+        return node.block_id
+      end
+      local function find(node)
+        local split = node.split
+        if not split then return end
+        if split.direction == args.direction and first(split.before) == args.before_block_id
+          and first(split.after) == args.after_block_id then
+          return split
+        end
+        return find(split.before) or find(split.after)
+      end
+      for _, window in ipairs(list) do
+        local split = find(window.layers[1].layout)
+        if split then
+          split.ratio = args.ratio
+          if on_resize then on_resize(args) end
+          return { revision = revision }
+        end
+      end
+      error("no split between " .. args.before_block_id .. " and " .. args.after_block_id)
+    end
     return terminal(method:match("%.([^.]*)$"), args)
   end,
   exec = function(argv)
@@ -414,6 +462,407 @@ windows[1] = tab("reopened", "reopened")
 processes.reopened = project
 created("reopened")
 assert(#splits == 1 and math.abs(splits[1].layout.ratio - .6) < .000001 and #saves == 1)
+
+-- Rex for Mac's Autobalance splits evens out a rail just after the listener
+-- makes it. For two seconds the listener remembers nothing in the tab and puts
+-- back each divider it finds at an even split. Then the tab as it is becomes
+-- the starting point, and the next change is remembered as usual.
+local kept_saves, kept_profile, kept_windows = saves, remembered, windows
+-- Arranges a new tab "auto", alone, or with `id` another one beside the tabs there are.
+local split_hook
+local function arrange_auto(profile, id)
+  if id then
+    splits = {}
+    windows[#windows + 1], processes[id] = tab(id, id), project
+  else
+    id = "auto"
+    splits, timers, saves, remembered, resizes = {}, {}, {}, profile, {}
+    windows = { tab("auto", "auto") }
+    processes = { auto = project }
+  end
+  local window = windows[#windows]
+  on_split = function(args)
+    -- Rex lays out the rail as asked; the stand-in's layout is { before, after, ratio = share }.
+    local layer = window.layers[1]
+    local split_ids = { id .. "-width" }
+    local function grow(node)
+      if node.ratio then
+        split_ids[#split_ids + 1] = id .. "-" .. node.ratio
+        return { split = { split_id = id .. "-" .. node.ratio, direction = "vertical", ratio = node.ratio,
+          before = grow(node[1]), after = grow(node[2]) } }
+      end
+      local block = { block_id = id .. "-" .. node.label, label = node.label, creator_name = "com.superlogical.terminal",
+        flavor = "com.superlogical.terminal.shell", host_id = "host:local" }
+      layer.blocks[#layer.blocks + 1] = block
+      processes[block.block_id] = { child = { path = executable, cwd = "/my project" } }
+      return { block_id = block.block_id }
+    end
+    local rail, shell = grow(args.layout), { block_id = id }
+    layer.layout = { split = { split_id = id .. "-width", direction = "horizontal", ratio = args.ratio,
+      before = args.side == "before" and rail or shell, after = args.side == "before" and shell or rail } }
+    local ids = {}
+    for i = 2, #layer.blocks do ids[#ids + 1] = layer.blocks[i].block_id end
+    if split_hook then split_hook() end
+    return { block_ids = ids, split_ids = split_ids }
+  end
+  created(id)
+  on_split = nil
+  assert(#splits == 1 and splits[1].ratio == 0.20)
+  return window.layers[1].layout.split
+end
+-- What the app makes of the rail: half the tab, and Outline, History and Usage in equal rows.
+local function evened(width)
+  width.ratio = .5
+  width.before.split.ratio = 2 / 3
+  width.before.split.before.split.ratio = .5
+end
+local function close_auto()
+  for _, timer in ipairs(timers) do timer() end
+  table.remove(windows, 1)
+  handlers.window_closed({}, { window_id = "auto" })
+end
+
+local function flush_saves()
+  for _, timer in ipairs(timers) do timer() end
+  timers = {}
+end
+local function rows(width) return width.before.split.ratio, width.before.split.before.split.ratio end
+local column, outline_rows = 0.96, 0.7
+local function saved_rows(width)
+  local share, inner = rows(width)
+  return math.abs(share - column) < 0.000001 and math.abs(inner - outline_rows) < 0.000001
+end
+-- The listener's tabs waiting for a view to take as their starting point.
+local function upvalue(fn, name)
+  for i = 1, math.huge do
+    local found, value = debug.getupvalue(fn, i)
+    if not found then return end
+    if found == name then return value end
+  end
+end
+local rebaselines = assert(upvalue(assert(upvalue(handlers.session_view_changed, "observe")), "rebaseline"))
+local function only_width_changed(save)
+  return save[4]:gsub("^v1 l %S+", "") == save[5]:gsub("^v1 l %S+", "")
+end
+
+-- The app's balancing is put back divider by divider, each once.
+local width = arrange_auto()
+changed()
+assert(#resizes == 0, "a rail that kept its sizes is left alone")
+evened(width)
+changed()
+assert(#resizes == 3 and width.ratio == 0.20 and saved_rows(width), "every divider the app moved is put back")
+assert(resizes[1].direction == "horizontal" and resizes[1].ratio == 0.20 and resizes[1].after_block_id == "auto")
+changed()
+evened(width)
+changed()
+assert(#resizes == 3, "evened out again, the person's Autobalance wins")
+flush_saves()
+assert(#saves == 0, "nothing in the tab is remembered while it settles")
+-- After two seconds a drag is remembered from the tab as it then was.
+width.ratio = 0.3
+changed()
+close_auto()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.500000 ") and saves[1][5]:match("^v1 l 0%.300000 "))
+
+-- A drag in the first two seconds is not remembered, nor put back. The next
+-- drag is remembered from where it left the rail.
+width = arrange_auto()
+changed()
+width.ratio = 0.3
+changed()
+assert(#resizes == 0 and width.ratio == 0.3)
+flush_saves()
+assert(#saves == 0, "a drag in the first two seconds is not remembered")
+width.ratio = 0.35
+changed()
+close_auto()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.300000 ") and saves[1][5]:match("^v1 l 0%.350000 "))
+
+-- Balancing and a drag in one view: the rows go back, the width stays where
+-- the person put it, and neither is remembered.
+width = arrange_auto()
+changed()
+evened(width)
+width.ratio = 0.3
+changed()
+assert(#resizes == 2 and width.ratio == 0.3 and saved_rows(width))
+close_auto()
+assert(#saves == 0)
+
+-- Rex cannot show the tab for a while in the middle of putting it back, and
+-- the two seconds end meanwhile. Nothing the app or Milo did is remembered,
+-- and a later drag is remembered from the tab as it was.
+width = arrange_auto()
+changed()
+evened(width)
+on_resize = function()
+  if #resizes == 2 then
+    on_resize, failing_views = nil, 100
+  end
+end
+changed()
+assert(#resizes == 2 and width.ratio == 0.20 and width.before.split.before.split.ratio == .5)
+flush_saves()
+failing_views = 0
+changed()
+flush_saves()
+assert(#saves == 0, "a failed view read does not turn Milo's own resizes into a drag")
+width.ratio = 0.3
+changed()
+close_auto()
+assert(#saves == 1 and saves[1][5]:match("^v1 l 0%.300000 ") and only_width_changed(saves[1]))
+
+-- The two seconds can end at any point of putting the tab back: before any
+-- resize, between them, or before the view that shows the last, and the
+-- person may drag the width meanwhile. Nothing is remembered from those two
+-- seconds, and the next drag is remembered from the tab as it then stood.
+for done = 0, 3 do
+  for _, dragged in ipairs({ false, true }) do
+    width = arrange_auto()
+    changed()
+    evened(width)
+    resize_budget = done
+    changed()
+    assert(#resizes == 3 and resize_budget == 0, "each divider is tried, " .. done .. " of them carried out")
+    if dragged then width.ratio = 0.3 end
+    flush_saves()
+    resize_budget = nil
+    changed()
+    flush_saves()
+    assert(#saves == 0, "the two seconds ended after " .. done .. " resizes")
+    local was = string.format("^v1 l %.6f ", width.ratio)
+    width.ratio = 0.35
+    changed()
+    close_auto()
+    assert(#resizes == 3 and #saves == 1 and saves[1][4]:match(was) and only_width_changed(saves[1]),
+      "a drag after " .. done .. " resizes")
+  end
+end
+
+-- Rex gives the outer split a new ID. Its panes are still Milo's, so the rows
+-- still go back.
+width = arrange_auto()
+changed()
+width.split_id = "auto-width-again"
+evened(width)
+changed()
+assert(#resizes == 3 and width.ratio == 0.20 and saved_rows(width), "a split with a new ID is still Milo's")
+close_auto()
+assert(#saves == 0)
+
+-- Another client replaces the rail with new panes of the same shape. They are
+-- not Milo's to resize.
+width = arrange_auto()
+changed()
+local function replaced(node)
+  local split = node.split
+  if split then
+    replaced(split.before)
+    replaced(split.after)
+  elseif node.block_id ~= "auto" then
+    node.block_id = node.block_id .. "-new"
+  end
+end
+replaced(windows[1].layers[1].layout)
+for _, block in ipairs(windows[1].layers[1].blocks) do
+  if block.block_id ~= "auto" then
+    processes[block.block_id .. "-new"] = processes[block.block_id]
+    block.block_id = block.block_id .. "-new"
+  end
+end
+evened(width)
+changed()
+assert(#resizes == 0, "a replacement rail is not Milo's to resize")
+close_auto()
+
+-- A resize Rex does not carry out is tried again on a later view.
+width = arrange_auto()
+changed()
+evened(width)
+failing_resizes = 1
+changed()
+assert(#resizes == 3 and width.ratio == .5)
+changed()
+assert(#resizes == 4 and width.ratio == 0.20 and saved_rows(width))
+close_auto()
+assert(#saves == 0)
+
+-- Another client moves a row while Milo puts the width back. Each divider is
+-- read again just before it moves, so the row stays where the person put it.
+width = arrange_auto()
+changed()
+evened(width)
+on_resize = function()
+  on_resize = nil
+  width.before.split.before.split.ratio = 0.61
+end
+changed()
+local share, inner = rows(width)
+assert(#resizes == 2 and width.ratio == 0.20 and math.abs(share - column) < 0.000001 and inner == 0.61)
+close_auto()
+assert(#saves == 0)
+
+-- The app's balancing can arrive in steps: the width in one view, the rows in
+-- a later one. Each divider is put back when it is found evened out.
+width = arrange_auto()
+changed()
+width.ratio = 0.5
+changed()
+assert(#resizes == 1 and width.ratio == 0.20)
+evened(width)
+width.ratio = 0.20
+changed()
+assert(#resizes == 3 and saved_rows(width))
+close_auto()
+assert(#saves == 0)
+
+-- Only a divider within 1e-9 of an even split is the app's: one dragged near
+-- it stays where it is.
+width = arrange_auto()
+changed()
+width.ratio = 0.4995
+changed()
+close_auto()
+assert(#resizes == 0 and width.ratio == 0.4995 and #saves == 0)
+
+-- After the two seconds, a move too small to show in the ratio's six decimals
+-- can still change the saved shares, so it is remembered.
+width = arrange_auto("v1 l 0.200000 0.70 2 ohu 111 600000 300000 100000")
+changed()
+flush_saves()
+assert(math.abs(width.before.split.ratio - 0.9) < 0.000001)
+width.before.split.before.split.ratio = 0.6666674
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 1 and saves[1][5]:find(" 600001 299999 100000$"), saves[1] and saves[1][5])
+
+-- Another client moves the tab to another session in its first two seconds.
+-- Rex closes it here and opens it there with the same panes. The watch goes
+-- with the panes: the app's balancing there is put back, and nothing is
+-- remembered in either session until the two seconds are over.
+local function changed_away()
+  revision = revision + 1
+  handlers.session_view_changed({ session_id = "away" }, { revision = revision })
+end
+width = arrange_auto()
+changed()
+local moved = table.remove(windows, 1)
+handlers.window_closed({ session_id = "project" }, { window_id = "auto" })
+changed()
+moved.window_id = "auto-moved"
+away = { moved }
+handlers.window_created({ session_id = "away" }, { window_id = "auto-moved" })
+changed_away()
+evened(width)
+changed_away()
+assert(#resizes == 3 and resizes[3].session_id == "away" and width.ratio == 0.20 and saved_rows(width))
+width.ratio = 0.3
+changed_away()
+assert(#saves == 0, "a drag in the first two seconds is not remembered in the other session either")
+flush_saves()
+assert(#saves == 0)
+width.ratio = 0.35
+changed_away()
+flush_saves()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.300000 ") and saves[1][5]:match("^v1 l 0%.350000 "))
+away = {}
+handlers.window_closed({ session_id = "away" }, { window_id = "auto-moved" })
+
+-- Another client swaps Outline and Usage. Milo's sizes belong to the places
+-- it put them, so the tab is left alone for the rest of the two seconds, also
+-- once the panes are back where they were.
+width = arrange_auto()
+local outline_leaf, usage_leaf = width.before.split.before.split.before, width.before.split.after
+local function swap() outline_leaf.block_id, usage_leaf.block_id = usage_leaf.block_id, outline_leaf.block_id end
+swap()
+evened(width)
+changed()
+assert(#resizes == 0, "swapped panes do not get each other's sizes")
+swap()
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 0)
+
+-- A session that ends without closing its tabs one by one leaves nothing
+-- behind for them, also when Rex could not show a tab as its two seconds ended.
+width = arrange_auto()
+changed()
+failing_views = 1
+flush_saves()
+assert(next(rebaselines), "a tab Rex could not show waits for its next view")
+windows = {}
+handlers.session_destroyed({}, { session_id = "project" })
+assert(next(rebaselines) == nil, "an ended session keeps no tab waiting")
+
+-- The two seconds end after the tab's session has ended: nothing is left
+-- waiting for a view.
+width = arrange_auto()
+changed()
+windows = {}
+handlers.session_destroyed({}, { session_id = "project" })
+flush_saves()
+assert(next(rebaselines) == nil, "a tab of an ended session waits for no view")
+
+-- The two seconds end after the tab closed, while Rex cannot show the
+-- session: nothing is left waiting for a view.
+width = arrange_auto()
+changed()
+table.remove(windows, 1)
+handlers.window_closed({ session_id = "project" }, { window_id = "auto" })
+failing_views = 1
+flush_saves()
+failing_views = 0
+assert(next(rebaselines) == nil, "a closed tab waits for no view")
+
+-- Rex cannot show the tab just after Milo adds the sidebar, and another
+-- client swaps Outline and Usage meanwhile. Milo knows where it put each pane
+-- from the split it sent, so the tab is left alone.
+split_hook = function() failing_views = 1 end
+width = arrange_auto()
+split_hook, failing_views = nil, 0
+local outline_leaf2, usage_leaf2 = width.before.split.before.split.before, width.before.split.after
+outline_leaf2.block_id, usage_leaf2.block_id = usage_leaf2.block_id, outline_leaf2.block_id
+evened(width)
+changed()
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 0, "swapped panes do not get each other's sizes")
+
+-- Another client swaps the new tab's shell with the shell of a tab Milo
+-- arranged earlier. Neither tab holds Milo's new panes any more, so the
+-- watch ends: nothing is put back, and the earlier tab's drags are
+-- remembered as usual, also when the two seconds end.
+local earlier = arrange_auto()
+changed()
+flush_saves()
+local newer = arrange_auto(nil, "auto2")
+changed()
+local function leaf_of(node, id)
+  if node.block_id == id then return node end
+  return node.split and (leaf_of(node.split.before, id) or leaf_of(node.split.after, id))
+end
+local a, b = leaf_of(windows[1].layers[1].layout, "auto"), leaf_of(windows[2].layers[1].layout, "auto2")
+a.block_id, b.block_id = "auto2", "auto"
+local blocks_a, blocks_b = windows[1].layers[1].blocks, windows[2].layers[1].blocks
+blocks_a[1], blocks_b[1] = blocks_b[1], blocks_a[1]
+changed()
+earlier.ratio = 0.3
+changed()
+assert(#resizes == 0, "neither tab is Milo's to put back")
+flush_saves()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.200000 ") and saves[1][5]:match("^v1 l 0%.300000 "),
+  "a drag in the earlier tab is remembered")
+earlier.ratio = 0.35
+changed()
+flush_saves()
+assert(#saves == 2 and saves[2][4]:match("^v1 l 0%.300000 ") and saves[2][5]:match("^v1 l 0%.350000 "))
+assert(newer.ratio == 0.20 and next(rebaselines) == nil)
+table.remove(windows, 2)
+handlers.window_closed({ session_id = "project" }, { window_id = "auto2" })
+close_auto()
+
+saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 
 -- With auto-arrange off, the listener keeps tracking manually arranged rails.
 -- The optional second argument is the generated actions file after disabling it.
