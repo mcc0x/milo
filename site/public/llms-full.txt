@@ -352,7 +352,7 @@ The agent runs with the environment of a new shell tab: your login shell's, with
 
 **From the command palette.** **Milo: New Agent Task…** asks the same questions in Rex's own prompts and then runs the same `milo task new`. It uses the project of the shell you run it from. It lists the agents installed on that host and skips the question when only one is; it offers the project's worktrees and **New worktree…**, which asks for a branch and where it starts; then it asks for the task. Closing any question ends the action with nothing created. From `rex do` or a key binding, pass any of `agent`, `worktree`, `branch`, `base` and `prompt` to skip that question: `rex do milo_new_agent_task agent=codex branch=fix/typo base=main prompt="Fix the typo in the README"`. The action answers with the worktree and the session ID. Rex starts actions with a short system search path, so here the agents are looked for on the path your login shell sets up, including what `~/.zshrc` or its like adds.
 
-**On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`. Milo first checks that the host's Rex server answers; until then nothing exists there. After that, if the host's answer is lost or its milo reports no result, check Rex sessions on that host before trying again, since the task may already be running.
+**On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`. Milo first checks that the host's Rex server answers; until then nothing exists there. After that, if the host's answer is lost or its milo reports no result, check Rex sessions on that host before trying again, since the task may already be running. In a session on that host, **Milo: New Agent Task…** runs the host’s own `milo task new` in the same way; see [Milo’s actions in a session on another host](https://github.com/mcc0x/milo/blob/main/docs/setup.md#milos-actions-in-a-session-on-another-host).
 
 ## Browser editor
 
@@ -426,13 +426,24 @@ The computer’s name stays on that computer and in the pages its editor serves.
 
 ### Milo’s actions in a session on another host
 
-Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. The Milo that action would start, its saved layouts and the folders it knows are your computer’s, not that host’s. So in such a session every **Milo:** action stops before it asks, opens or closes anything, and says:
+Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. Since Rex Server 1.0.2-preview.1, Rex can run a command on the session’s own host for such an action, and the **Milo:** actions use that to do their work with that host’s Milo: its saved layouts, its folders and its programs. Panes they open there start that host’s `milo`, **Milo: Open File from Terminal Output…** opens the file in that host’s reader, and **Milo: New Agent Task…** runs that host’s `milo task new`. Nothing of your own computer’s, no path and no setting, is sent to that host, and what it answers is read only as plain text.
+
+Each action first asks that host’s Milo for its version. It must be the same version as on your computer, on the search path of that host’s login shell, as for [`milo task new --host`](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task). Otherwise the action stops before it asks, opens or closes anything, and says one of:
 
 ```
-This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.
+This session is on another Rex host where Milo could not run milo 0.2.1, so Milo did nothing. Install milo 0.2.1 on that host, on the search path of its login shell.
+This session is on another Rex host whose Milo is 0.2.0, so Milo did nothing. Install milo 0.2.1 there, the version this computer has.
 ```
 
-This holds whether or not Milo is installed on that host. To start an agent task there, use `milo task new --host HOST` as [described above](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task).
+If that host does not answer within a few seconds, the action stops the same way and says `This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.` An answer that is not in Milo’s form, or longer than any of its answers, is not read at all: the action says `Milo on this session's host gave an answer Milo could not read, so Milo did nothing.`
+
+Only the Rex on your own computer needs to be that new: the host’s server may be older. With an older Rex on your computer, such as Rex Server 1.0.1, every **Milo:** action in a session on another host stops the same way and says:
+
+```
+This session is on another Rex host, and this computer's Rex cannot run Milo there, so Milo did nothing. Update Rex on this computer to use Milo's actions in sessions on other hosts.
+```
+
+Each command runs in a terminal Rex opens in that session and closes again, which you don’t see. Every one adds a few round trips to that host, so an action there takes a little longer than at home. **Milo: Open File from Terminal Output…** gives that host’s Milo at most the last 96 KB of the pane’s output, rather than 256 KB, because Rex passes it as an environment variable.
 
 ### Open another host’s settings
 
@@ -2170,8 +2181,22 @@ was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 Register every action with `action` in `actions.lua`, never with `rex.action`
 directly. Rex for Mac and Rex for Windows run an action on the app's computer
 even when its session is on another host, and name that host's server in
-`ctx.server`; `action` refuses such a session before the action's own code
-runs. The Lua fixtures count the actions and check each one.
+`ctx.server`. `action` gives every action a `ctx.milo_host`: this computer, or for
+such a session that host, reached with `rex.exec.session` (feature-detected,
+never by version). Run every command and name every Milo path through it
+(`host_of(ctx)`), never through `milo` or `rex.exec` directly, so that nothing
+of this computer's reaches the other host. That host's Milo answers through
+`milo host-call` (`src/setup/host_call.rs`), only when it is the same version,
+in one line of hex: a terminal turns tabs into spaces, trims lines and mixes
+in standard error. Without `rex.exec.session`, or without a matching Milo
+there, `action` refuses before the action's own code runs. The Lua fixtures
+count the actions and check each one on both sides. Read what that host
+returns as hostile: pass `max_bytes` to every `rex.exec.session` call and
+refuse a `truncated` reply, and match it only with anchored patterns or plain
+`string.find`. An unanchored pattern such as `([^\n]*)$`, or a trim such as
+`^%s*(.-)%s*$`, takes time that grows with the square of a long line, and the
+local server runs no other action meanwhile. `milo host-call` runs only the
+helper subcommands the actions use.
 
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.
@@ -2295,7 +2320,7 @@ Lifecycle notice consent is bound to the exact provider credential and, for Tele
 
 `src/setup/transfer.rs` writes and reads bundles. A key travels only if a `Group` lists it. Never list an account, a token, a destination, an integration switch or anything from the state folder, and keep the test that seeds those and searches the bundle for them. An import changes files only through `files::install`, so that it is all or nothing and stops when a file is not what the preview read; its undo record may name only files below the settings folder. A project is matched by `git::root_commit` or by the person, never by a name or a path.
 
-Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
+Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. It also runs Milo's actions from A's Rex file in a session on B, with a stand-in for the Rex app that relays the action's calls to B, as Rex for Mac does: with `MILO_TEST_REX` naming a Rex whose Lua has `rex.exec.session` it checks that B's Milo does the work and that an action does nothing once B has no Milo, and with an older Rex that every action refuses. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
 
 ### Asking a Rex server that may not be running
 
@@ -2602,6 +2627,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/setup/doctor.rs` | Inspects the installation without starting Rex, and repairs or removes the integration with setup's ownership checks. |
 | `src/setup/draw.rs` | Draws setup in a full tab or a narrow rail. |
 | `src/setup/files.rs` | Checks, replaces, and restores files changed by setup. |
+| `src/setup/host_call.rs` | Runs the Rex actions' helpers for an action on another host and answers in one line of hex. |
 | `src/setup/install.rs` | Coordinates setup saves, Rex reloads, and listener changes. |
 | `src/setup/layout.rs` | Reads and writes layout choices and generates Lua files. |
 | `src/setup/listener.lua` | Remembers divider changes on managed rails and optionally arranges new shell tabs and titles unnamed ones. |
@@ -2710,7 +2736,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `tests/reader_bench.rs` | Times the reader's first frame and scrolling on generated files. |
 | `tests/reader_bench/baseline-6199085.tsv` | Records those times for one revision on the machine named in its header. |
 | `tests/relay-container.sh` | Runs the relay image without a network: no start without its volume, no root, and pairing only for the canonical host. |
-| `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor and a settings bundle across two disposable Rex servers, and checks the first host's files stay as they were. |
+| `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor, a settings bundle and Milo's Rex actions across two disposable Rex servers, and checks the first host's files stay as they were. |
 | `tests/rex_lab.rs` | Exercises Rex layouts and presence on a disposable server, edits files in floating reader tabs, opens a floating review of an agent-supplied patch, copies review notes without touching other panes, starts agent tasks from the command line and the Rex action, and opens files named in a pane's output. |
 | `tests/settings_cli.rs` | Runs `milo settings` in a home of its own: a worktree export refused, with no bundle written, while its layer is one the panes ignore, and a fresh undo that takes back an import or finishes an undo a stopped Milo left part way, keeping a file someone changed since. |
 | `tests/settings-bench.py` | Times settings requests, a competing save and first state beside a responding Rex stand-in. |

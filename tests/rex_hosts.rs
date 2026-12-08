@@ -10,9 +10,11 @@
 //! test reads each host's Doctor, opens B's settings on A through a Rex
 //! forward and saves through it, carries a bundle of settings from A to B and
 //! takes it back, and checks after each step that A's own files are as they
-//! were. Every `rex` it runs is told never to start a server, and reaches only
-//! the two sockets below the throwaway folder. Set `MILO_TEST_REX` if `rex`
-//! is not on your path, and `MILO_TEST_BINARY` to check another build of Milo.
+//! were. It also runs Milo's Rex actions from A's Rex file in a session on B,
+//! relaying the action's calls to B as Rex for Mac does. Every `rex` it runs
+//! is told never to start a server, and reaches only the two sockets below the
+//! throwaway folder. Set `MILO_TEST_REX` if `rex` is not on your path, and
+//! `MILO_TEST_BINARY` to check another build of Milo.
 
 #![cfg(unix)]
 
@@ -825,4 +827,368 @@ fn a_projects_settings_follow_its_repository_to_a_different_path_on_the_other_ho
     assert!(b.files().is_empty(), "nothing was written for a project that was not matched");
     let chosen = b.milo(&unrelated, &["settings", "import", bundle.to_str().unwrap(), "--map", "app=.", "--apply"]);
     assert!(chosen.contains(&format!("Project app → {} (chosen by you)", unrelated.display())), "{chosen}");
+}
+
+/// One connection to a Rex server's control API, the WebSocket on its socket
+/// that a Rex app keeps open. Only what the relay below needs: text frames,
+/// with no extensions.
+struct Control {
+    stream: std::os::unix::net::UnixStream,
+    sent: u32,
+}
+
+impl Control {
+    fn open(host: &Host) -> Self {
+        let mut stream = std::os::unix::net::UnixStream::connect(host.root.join("s.sock")).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+        stream
+            .write_all(
+                b"GET /api/control HTTP/1.1\r\nHost: rex\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: rex.control.v1\r\n\
+                  Sec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+        let mut control = Self { stream, sent: 0 };
+        control.send(r#"{"type":"hello","client":{"kind":"cli","platform":"linux","name":"milo-test","version":"0"},"api_revision":31}"#);
+        let welcome = control.receive();
+        assert!(welcome.contains(r#""type":"welcome""#), "{welcome}");
+        control
+    }
+
+    fn send(&mut self, text: &str) {
+        let mask = [0x6d, 0x69, 0x6c, 0x6f];
+        let mut frame = vec![0x81];
+        let length = text.len();
+        match (u8::try_from(length), u16::try_from(length)) {
+            (Ok(short), _) if short < 126 => frame.push(0x80 | short),
+            (_, Ok(medium)) => {
+                frame.push(0x80 | 126);
+                frame.extend(medium.to_be_bytes());
+            }
+            _ => {
+                frame.push(0x80 | 127);
+                frame.extend(u64::try_from(length).unwrap().to_be_bytes());
+            }
+        }
+        frame.extend(mask);
+        frame.extend(text.bytes().enumerate().map(|(i, byte)| byte ^ mask[i % 4]));
+        self.stream.write_all(&frame).unwrap();
+    }
+
+    /// The next text message, whole.
+    fn receive(&mut self) -> String {
+        let mut message = Vec::new();
+        loop {
+            let mut head = [0; 2];
+            self.stream.read_exact(&mut head).unwrap();
+            let mut length = u64::from(head[1] & 0x7f);
+            if length == 126 {
+                let mut more = [0; 2];
+                self.stream.read_exact(&mut more).unwrap();
+                length = u64::from(u16::from_be_bytes(more));
+            } else if length == 127 {
+                let mut more = [0; 8];
+                self.stream.read_exact(&mut more).unwrap();
+                length = u64::from_be_bytes(more);
+            }
+            let mut payload = vec![0; usize::try_from(length).unwrap()];
+            self.stream.read_exact(&mut payload).unwrap();
+            match head[0] & 0x0f {
+                0x8 => panic!("the Rex server closed the connection"),
+                0x9 | 0xa => continue,
+                _ => message.extend(payload),
+            }
+            if head[0] & 0x80 != 0 {
+                return String::from_utf8(message).unwrap();
+            }
+        }
+    }
+
+    /// Calls `method` and gives its result, or the server's error, as JSON.
+    fn call(&mut self, method: &str, payload: &str) -> Result<String, String> {
+        self.sent += 1;
+        let id = format!("\"call-{}\"", self.sent);
+        self.send(&format!(r#"{{"type":"request","id":{id},"method":"{method}","payload":{payload}}}"#));
+        loop {
+            let message = self.receive();
+            if member(&message, "id") == Some(&id) {
+                return answer(&message);
+            }
+        }
+    }
+}
+
+/// A response's payload, or its error.
+fn answer(message: &str) -> Result<String, String> {
+    match member(message, "error") {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(member(message, "payload").unwrap_or("null").to_owned()),
+    }
+}
+
+/// The JSON of `key`'s value in the object `json`, among its own members only.
+fn member<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = json.as_bytes();
+    // Where the value that starts at `at` ends.
+    fn end(bytes: &[u8], mut at: usize) -> usize {
+        let mut depth = 0;
+        let mut in_string = false;
+        while at < bytes.len() {
+            let byte = bytes[at];
+            if in_string {
+                match byte {
+                    b'\\' => at += 1,
+                    b'"' => {
+                        in_string = false;
+                        if depth == 0 {
+                            return at + 1;
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                match byte {
+                    b'"' => in_string = true,
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' if depth == 0 => return at,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return at + 1;
+                        }
+                    }
+                    b',' if depth == 0 => return at,
+                    _ => {}
+                }
+            }
+            at += 1;
+        }
+        at
+    }
+    let skip = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        at
+    };
+    let mut at = skip(json.find('{')? + 1);
+    while bytes.get(at) == Some(&b'"') {
+        let name_end = end(bytes, at);
+        let name = &json[at + 1..name_end - 1];
+        let value = skip(skip(name_end) + 1);
+        let value_end = end(bytes, value);
+        if name == key {
+            return Some(json[value..value_end].trim_end());
+        }
+        at = skip(value_end);
+        if bytes.get(at) == Some(&b',') {
+            at = skip(at + 1);
+        }
+    }
+    None
+}
+
+/// Runs an action of A's Rex file for a session on B, as Rex for Mac does
+/// when the session in front is on another host: A's server runs the action
+/// and names B in its context, and every call it makes there reaches B
+/// through this stand-in for the app. Gives the action's result or error.
+fn run_on_other_host(a: &Host, b: &Host, action: &str, session: &str, block: &str) -> Result<String, String> {
+    let mut there = Control::open(b);
+    there.call("session.attach", &format!(r#"{{"session_id":"{session}"}}"#)).unwrap();
+    let mut here = Control::open(a);
+    here.send(&format!(
+        r#"{{"type":"request","id":"action","method":"client.action","payload":{{"action":"{action}","session_id":"{session}","block_id":"{block}","origin":"palette","servers":[{{"name":"host-b","id":"host-b"}}],"server":"host-b"}}}}"#
+    ));
+    let mut replies = 0;
+    loop {
+        let message = here.receive();
+        if member(&message, "id") == Some("\"action\"") {
+            return answer(&message);
+        }
+        let Some(event) = member(&message, "payload").filter(|_| member(&message, "type") == Some("\"event\"")) else {
+            continue;
+        };
+        let (Some(kind), Some(request)) = (member(event, "type"), member(event, "payload")) else { continue };
+        let call_id = member(request, "call_id").unwrap_or("null");
+        let reply = match kind {
+            "\"client_call_requested\"" => {
+                let method = member(request, "method").unwrap().trim_matches('"');
+                match there.call(method, member(request, "args").unwrap_or("{}")) {
+                    Ok(result) => format!(r#"{{"call_id":{call_id},"result":{result}}}"#),
+                    Err(error) => format!(r#"{{"call_id":{call_id},"error":{error}}}"#),
+                }
+            }
+            // No one is there to answer a question.
+            "\"client_prompt_requested\"" => {
+                format!(r#"{{"call_id":{call_id},"error":{{"code":"not_supported","message":"no app"}}}}"#)
+            }
+            _ => continue,
+        };
+        replies += 1;
+        here.send(&format!(r#"{{"type":"request","id":"reply-{replies}","method":"client.reply","payload":{reply}}}"#));
+    }
+}
+
+/// Readies the lab for Milo's actions across hosts: A's Rex file holds the
+/// shipped actions, and B has a Milo of its own on its search path and a
+/// session in its copy of the project. Gives B's Milo, that session and its shell.
+fn actions_on_other_host(lab: &Lab) -> (PathBuf, String, String) {
+    let (a, b) = (&lab.a, &lab.b);
+    // B's Milo is a file of B's own, so a pane started from it is told apart from one started from A's.
+    let b_milo = b.root.join("bin/milo");
+    fs::remove_file(&b_milo).unwrap();
+    fs::copy(&b.milo, &b_milo).unwrap();
+    // A's Rex file holds the shipped actions under the values a save writes above them.
+    let above = format!(
+        "local column_width, outline_share, usage_rows, arrange_new_tabs = 0.2, 0.7, 2, false\n\
+         local chosen = {{ outline = true, history = true, usage = true }}\nlocal milo = \"{}\"\n",
+        a.root.join("bin/milo").display()
+    );
+    fs::write(a.home().join(".config/rex/init.lua"), above + include_str!("../src/setup/actions.lua")).unwrap();
+    a.rex(&["config", "reload"]);
+
+    let made = b.rex(&["new", "work", "-c", lab.project_b.to_str().unwrap(), "--json"]);
+    let field = |key: &str| {
+        let start = made.find(&format!("\"{key}\"")).unwrap();
+        let id = &made[made[start..].find(':').unwrap() + start..];
+        let id = &id[id.find('"').unwrap() + 1..];
+        id[..id.find('"').unwrap()].to_owned()
+    };
+    let (session, shell) = (field("session_id"), {
+        let at = made.find("\"block:").unwrap() + 1;
+        made[at..at + made[at..].find('"').unwrap()].to_owned()
+    });
+    let view_script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex_lab/view.lua");
+    let started = || b.rex(&["do", view_script, "milo=/nowhere"]).contains("|shell|");
+    assert!(soon(started), "B's shell did not start");
+    (b_milo, session, shell)
+}
+
+/// Whether the Rex that runs A's actions can run a command on a session's host.
+fn runs_on_session_host(lab: &Lab) -> bool {
+    let probe = lab.root.join("probe.lua");
+    fs::write(&probe, "print(type(rex.exec) == 'table' and type(rex.exec.session) or 'nil')\n").unwrap();
+    lab.a.rex(&["do", probe.to_str().unwrap()]).trim() == "function"
+}
+
+#[test]
+#[ignore = "needs an installed Rex; run with --ignored"]
+fn an_action_in_a_session_on_the_other_host_runs_that_hosts_milo_or_does_nothing() {
+    let lab = Lab::start();
+    let (a, b) = (&lab.a, &lab.b);
+    let (b_milo, session, shell) = actions_on_other_host(&lab);
+    // On B, the layout saved for every project puts Outline and History on the right.
+    b.milo(&b.home(), &["layout-profile", "save", "global", "", "v1 r 0.380000 0.7 2 ohu 110"]);
+    let saved_b = b.files();
+
+    let view_script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rex_lab/view.lua");
+    let milo_arg = format!("milo={}", b_milo.canonicalize().unwrap().display());
+    let tab = || {
+        let view = b.rex(&["do", view_script, &milo_arg]);
+        view.lines().find(|line| line.starts_with("window\t")).unwrap().to_owned()
+    };
+    assert!(soon(|| tab().contains("|shell|")), "B's shell did not start: {}", tab());
+    let before = tab();
+
+    // Rex 1.0.1 cannot run a command on the session's host: every action does nothing there.
+    if !runs_on_session_host(&lab) {
+        let said = run_on_other_host(a, b, "milo_layout", &session, &shell).unwrap_err();
+        assert!(said.contains("this computer's Rex cannot run Milo there, so Milo did nothing."), "{said}");
+        assert!(said.contains("Update Rex on this computer"), "{said}");
+        assert_eq!(tab(), before, "B's tab changed");
+        assert!(a.files().is_empty() && b.files() == saved_b);
+        eprintln!("Rex on host A has no rex.exec.session: checked that each action refuses");
+        return;
+    }
+
+    // With Milo on B, Arrange runs B's Milo: B's saved layout, and B's file in each new pane.
+    let arranged = run_on_other_host(a, b, "milo_layout", &session, &shell);
+    assert!(arranged.is_ok(), "{arranged:?}");
+    assert!(soon(|| tab().matches("|milo|").count() == 2), "{}", tab());
+    let after = tab();
+    let panes: Vec<&str> = after.split('\t').skip(5).collect();
+    assert!(panes[0].contains("|shell|"), "{after}");
+    assert!(panes[1].contains("|milo:outline|milo|") && panes[2].contains("|milo:history|milo|"), "{after}");
+    assert_eq!(after.split('\t').nth(4), Some("0.620000"), "the rail is not B's saved one: {after}");
+    // Naming the session asks B's Milo, about B's folder.
+    let named = run_on_other_host(a, b, "milo_name_session", &session, &shell);
+    assert!(named.as_deref().is_ok_and(|said| said.contains("Named this session app-copy")), "{named:?}");
+    assert!(a.files().is_empty() && b.files() == saved_b, "an action changed Milo's settings");
+
+    // Without Milo on B's search path, the actions do nothing at all.
+    fs::remove_file(&b_milo).unwrap();
+    let arranged = tab();
+    for action in ["milo_layout", "milo_peek_outline", "milo_close", "milo_name_session"] {
+        let said = run_on_other_host(a, b, action, &session, &shell).unwrap_err();
+        assert!(said.contains("where Milo could not run milo"), "{action}: {said}");
+        assert!(said.contains("on the search path of its login shell"), "{action}: {said}");
+    }
+    assert_eq!(tab(), arranged, "B's tab changed");
+    // Nor did a session of B's own outlast a command run there: one session and the heading.
+    assert!(b.rex(&["ls"]).lines().count() == 2, "{}", b.rex(&["ls"]));
+}
+
+#[test]
+#[ignore = "needs an installed Rex; run with --ignored"]
+fn a_host_that_floods_or_stalls_its_answer_is_refused_quickly() {
+    let lab = Lab::start();
+    let (a, b) = (&lab.a, &lab.b);
+    let (b_milo, session, shell) = actions_on_other_host(&lab);
+    if !runs_on_session_host(&lab) {
+        eprintln!("Rex on host A has no rex.exec.session: nothing is asked of host B");
+        return;
+    }
+    // In front of B's own copy of Milo stands a script that says what each case below needs.
+    let real = b.root.join("bin/milo-real");
+    fs::rename(&b_milo, &real).unwrap();
+    let hex = |path: &Path| path.as_os_str().as_encoded_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+    let (real_hex, stand_in_hex): (String, String) = (hex(&real), hex(&b_milo));
+    let stand_in = |script: &str| {
+        fs::write(&b_milo, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&b_milo, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let long_line = |bytes: u32| format!("head -c {bytes} /dev/zero | tr '\\0' x; echo");
+    // Every action of the local server waits while one runs, so each must end soon.
+    let timed = |action: &str, within: u64| {
+        let began = Instant::now();
+        let said = run_on_other_host(a, b, action, &session, &shell);
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(within), "{action} took {took:?}: {said:?}");
+        eprintln!("{action} ended in {took:.2?}");
+        said
+    };
+
+    // A long line before a well-formed first answer.
+    stand_in(&format!("{}\nprintf 'milo-host ready %s\\n' {real_hex}", long_line(120_000)));
+    let said = timed("milo_close", 5).unwrap_err();
+    assert!(said.contains("gave an answer Milo could not read, so Milo did nothing"), "{said}");
+
+    // A long line before each helper's answer is passed over, as a login message would be.
+    let helpers_after = |bytes: u32| {
+        format!(
+            "if [ $# -le 2 ]; then printf 'milo-host ready %s\\n' {stand_in_hex}; exit; fi\n{}\nexec {} \"$@\"",
+            long_line(bytes),
+            real.display()
+        )
+    };
+    stand_in(&helpers_after(120_000));
+    let named = timed("milo_name_session", 5);
+    assert!(named.as_deref().is_ok_and(|said| said.contains("Named this session app-copy")), "{named:?}");
+    // Output longer than any helper's answer is not read at all.
+    stand_in(&helpers_after(2_000_000));
+    let said = timed("milo_name_session", 5).unwrap_err();
+    assert!(said.contains("gave an answer Milo could not read"), "{said}");
+
+    // A host that does not answer in time is not told to install Milo.
+    stand_in("sleep 30");
+    let said = timed("milo_close", 12).unwrap_err();
+    assert!(said.contains("did not answer in time, so Milo did nothing"), "{said}");
+    assert!(!said.contains("Install"), "{said}");
 }
