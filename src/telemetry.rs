@@ -10,12 +10,13 @@ mod platform;
 #[cfg(test)]
 mod tests;
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Child;
 
-use crate::{fs_ops, paths, preferences};
+use crate::fs_ops::{self, UnlockOnDrop};
+use crate::{paths, preferences};
 
 const PREFERENCE: &str = "anonymous-counts.conf";
 const HIGH_WATER: &str = "anonymous-counts.state";
@@ -81,7 +82,7 @@ pub(crate) fn set_enabled(config: &Path, value: bool) -> io::Result<()> {
     file.lock()?;
     #[cfg(windows)]
     fs_ops::lock_dir(&file)?;
-    let _lock = Held(file);
+    let _lock = UnlockOnDrop(file);
     save(config, PREFERENCE, if value { "on\n" } else { "off\n" })
 }
 
@@ -92,16 +93,6 @@ fn saved_day(text: &str) -> Option<i64> {
     }
     let day = value.parse::<i64>().ok()?;
     utc_date(day).map(|_| day)
-}
-
-struct Held(File);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        // A concurrent fork can still hold our open file description before its exec
-        // closes CLOEXEC descriptors. Release the lock even while that copy exists.
-        let _ = self.0.unlock();
-    }
 }
 
 fn save(dir: &Path, name: &str, value: &str) -> io::Result<()> {
@@ -121,7 +112,7 @@ fn save(dir: &Path, name: &str, value: &str) -> io::Result<()> {
 struct Visit {
     config: PathBuf,
     state: PathBuf,
-    _guard: Held,
+    _guard: UnlockOnDrop,
 }
 
 impl Visit {
@@ -133,13 +124,13 @@ impl Visit {
         // for the entire lifetime of the first eligible interactive session.
         let guard = platform::lock_file(&state, c"anonymous-counts-session.lock")?;
         guard.try_lock()?;
-        Ok(Self { config, state, _guard: Held(guard) })
+        Ok(Self { config, state, _guard: UnlockOnDrop(guard) })
     }
 
-    fn settings_when_enabled(&self) -> io::Result<Held> {
+    fn settings_when_enabled(&self) -> io::Result<UnlockOnDrop> {
         let lock = platform::lock_file(&self.config, c"anonymous-counts-settings.lock")?;
         lock.try_lock()?;
-        let settings = Held(lock);
+        let settings = UnlockOnDrop(lock);
         if !enabled(&self.config)? {
             return Err(ErrorKind::PermissionDenied.into());
         }
