@@ -107,6 +107,14 @@ local function view(ctx)
   return result
 end
 
+-- Rex for Mac's quick terminal shows one tab of a session it names
+-- quick-terminal. Rex tells programs nothing else about it.
+local quick_terminal = "quick-terminal"
+local function in_quick_terminal(ctx)
+  local session = view(ctx)
+  return session ~= nil and session.label == quick_terminal
+end
+
 local function find_block(window, id)
   for _, layer in ipairs(window.layers or {}) do
     for _, block in ipairs(layer.blocks or {}) do
@@ -1440,6 +1448,8 @@ action{ name = "milo_tab_sets", title = "Milo: Open a Reader Tab Set…",
 -- The only place Milo names a session: the one this action was run in, and
 -- only when someone runs it. It makes no session and shows none.
 local function name_session(ctx)
+  -- A new name would show nowhere in the quick terminal, and Milo could no longer tell it is one.
+  if in_quick_terminal(ctx) then raise("The quick terminal's session keeps its name, so Milo did not rename it.") end
   local window = tab(ctx)
   if not window then raise("no_tab") end
   local _, cwd = anchor(ctx, window, true)
@@ -1791,6 +1801,10 @@ do
   local function open_worktree(ctx)
     if not (rex.ui and rex.ui.pick and rex.session.new_window) then
       raise("This Rex version cannot open worktrees from the palette.")
+    end
+    -- The new tab would open where nothing shows it.
+    if in_quick_terminal(ctx) then
+      raise("The quick terminal shows only one tab, so Milo opened no worktree tab. Open it from a Rex window.")
     end
     local before = source_shell(ctx)
     local reply = host_of(ctx).run({ "worktree-options", before.cwd }, 10)
