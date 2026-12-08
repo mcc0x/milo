@@ -64,6 +64,9 @@ pub enum Key {
     Focus(bool),
     /// The terminal reported its default background colour.
     Background([u8; 3]),
+    /// The terminal switched between its light and dark appearance, so its
+    /// background may have changed.
+    Appearance,
     /// The terminal said whether it can show pictures.
     Pictures(bool),
     /// The terminal reported the size of one cell in pixels: width, height.
@@ -508,6 +511,8 @@ fn csi(params: &[u8], fin: u8) -> Option<Key> {
         }
         // The terminal describing itself: asked for last, so it ends the answers.
         b'c' if params.starts_with(b"?") => Key::Answered,
+        // A colour scheme report, "?997;1n" for dark or "?997;2n" for light.
+        b'n' if matches!(params, b"?997;1" | b"?997;2") => Key::Appearance,
         b'~' => match params.split(|&c| c == b';').next()? {
             b"1" | b"7" => Key::Home,
             b"3" => Key::Delete,
@@ -731,6 +736,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_colour_scheme_report_is_an_appearance_change_and_nothing_else_is() {
+        let mut input = Input::default();
+        let mut keys = Vec::new();
+        input.feed(b"\x1b[?997;1na\x1b[?997;2nb\x1b[?997;3nc\x1b[997;1nd\x1b[?996ne", &mut keys);
+        input.finish(&mut keys);
+        assert_eq!(
+            keys,
+            [
+                Key::Appearance,
+                Key::Char('a'),
+                Key::Appearance,
+                Key::Char('b'),
+                Key::Char('c'),
+                Key::Char('d'),
+                Key::Char('e')
+            ]
+        );
     }
 
     #[test]
