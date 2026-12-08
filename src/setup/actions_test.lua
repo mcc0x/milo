@@ -1035,6 +1035,10 @@ local asked_before = #commands
 ok, why = pcall(actions.milo_name_session, ctx)
 assert(not ok and why == "The quick terminal's session keeps its name, so Milo did not rename it.")
 assert(#named == 3 and #commands == asked_before)
+-- Only the quick terminal's own name counts: a session named like it is named as usual.
+session.label, rename_reply, rename_error = "quick-terminal notes", { revision = 3 }, nil
+assert(actions.milo_name_session(ctx) == "Named this session milo.")
+assert(#named == 4 and named[4].label == "milo" and #commands == asked_before + 1)
 session.label = nil
 
 -- A new agent task asks for what is missing and hands every answer to one
@@ -1785,7 +1789,7 @@ do
   session.label = "quick-terminal"
   refuses("The quick terminal shows only one tab, so Milo opened no worktree tab. Open it from a Rex window.")
   assert(called == before)
-  session.label = "quick terminal notes"
+  session.label = "quick-terminal notes"
 
   pick_answer = function(args)
     window.focused_block_id = editor.block_id
