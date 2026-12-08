@@ -31,6 +31,8 @@ local session = { active_window_id = window.window_id, windows = { window }, rev
 local ctx = { session_id = "session:1", block_id = shell.block_id }
 local actions, commands, closed, focus, floats, splits = {}, {}, {}, {}, {}, {}
 local sizes, profile_reply = {}, { stdout = "", ok = true }
+-- A block's resume records, or false for a Rex that has no such method.
+local resume_records = {}
 local relabeled = {}
 local named, title_reply, rename_reply, rename_error = {}, { ok = true, stdout = "" }, { revision = 2 }, nil
 local running = { child = { path = "/test/bin/milo", pid = 80 } }
@@ -76,6 +78,10 @@ rex = {
       error("an action typed into a terminal")
     elseif name == terminal .. ".size" then
       return sizes[args.block_id]
+    elseif name == terminal .. ".program_resume_records" then
+      local records = resume_records[args.block_id]
+      if records == false then error("unknown method " .. name) end
+      return { records = records or {} }
     elseif name == "block.close" then
       assert(args.keep_last)
       closed[#closed + 1] = args.block_id
@@ -256,15 +262,28 @@ end
 tiled.layout, tiled.blocks = sidebar(0.05), { shell, usage, outline }
 sizes[shell.block_id] = { rows = 40, columns = 80, owner = "client:1" }
 sizes[usage.block_id] = { rows = 3, columns = 22, owner = "client:1" }
-assert(observe() == "ok r 0.32 3 2 ok") -- One row of rounding.
+assert(observe() == "ok r 0.32 3 2 ok none") -- One row of rounding.
 sizes[usage.block_id].rows = 5
-assert(observe() == "ok r 0.32 5 2 ok") -- A different font, same divider.
+assert(observe() == "ok r 0.32 5 2 ok none") -- A different font, same divider.
 tiled.layout = sidebar(0.25)
 sizes[usage.block_id].rows = 10
-assert(observe() == "ok r 0.32 10 2 different")
-assert(observe("v1 r 0.32 0.7 2 ohu 101 750000 0 250000") == "ok r 0.32 10 10 ok")
+assert(observe() == "ok r 0.32 10 2 different none")
+assert(observe("v1 r 0.32 0.7 2 ohu 101 750000 0 250000") == "ok r 0.32 10 10 ok none")
 sizes[shell.block_id], sizes[usage.block_id] = nil, { rows = 24 }
-assert(observe() == "ok r 0.32 - - ok") -- The fallback PTY dimensions aren't live.
+assert(observe() == "ok r 0.32 - - ok none") -- The fallback PTY dimensions aren't live.
+-- Doctor says what a server restart would do to the panes.
+local trusted = { { chosen = true, trusted = true, rule = "milo" } }
+resume_records[usage.block_id], resume_records[outline.block_id] = trusted, trusted
+assert(observe() == "ok r 0.32 - - ok trusted")
+resume_records[outline.block_id] = { { chosen = false, trusted = true }, { chosen = true, untrusted_reason = "no_rule" } }
+assert(observe() == "ok r 0.32 - - ok no_rule")
+resume_records[outline.block_id] = { { chosen = true, untrusted_reason = "not a reason" } }
+assert(observe() == "ok r 0.32 - - ok untrusted")
+resume_records[outline.block_id] = {}
+assert(observe() == "ok r 0.32 - - ok none")
+resume_records[usage.block_id] = false
+assert(observe() == "ok r 0.32 - - ok -")
+resume_records = {}
 window.zoomed_block_id = shell.block_id
 assert(observe() == "zoomed")
 window.zoomed_block_id = nil

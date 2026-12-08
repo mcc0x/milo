@@ -106,7 +106,7 @@ impl Signals {
 
     fn wait(&self, remaining: Option<Duration>) -> io::Result<()> {
         let timeout = remaining.map(|wait| libc::timespec {
-            tv_sec: wait.as_secs().try_into().unwrap_or(libc::time_t::MAX),
+            tv_sec: wait.as_secs().try_into().unwrap_or(i32::MAX.into()),
             tv_nsec: wait.subsec_nanos() as _,
         });
         // SAFETY: No descriptors are watched; the timeout and mask are
