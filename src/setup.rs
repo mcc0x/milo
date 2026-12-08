@@ -4,6 +4,7 @@ mod claude;
 pub(crate) mod doctor;
 mod draw;
 mod files;
+mod host_call;
 mod install;
 mod layout;
 #[cfg(unix)]
@@ -20,6 +21,7 @@ pub(crate) mod web;
 mod welcome;
 
 pub(crate) use draw::wrap;
+pub use host_call::host_call;
 pub use profiles::{layout_profile, return_from_peek};
 pub use welcome::{Welcome, needs_welcome, skip_welcome};
 

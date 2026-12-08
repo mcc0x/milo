@@ -135,25 +135,226 @@ rex = {
 assert(loadstring(prefix .. code))()
 
 -- Rex for Mac runs an action on the Mac even when its session is on another
--- host, and names that host's server in the context. Every action refuses
--- such a session before it reads, asks, makes or closes anything there.
-do
-  local reached = { call = rex.call, exec = rex.exec, ui = rex.ui, session = rex.session }
-  local function reach() error("an action reached Rex for a session on another host") end
-  local nothing = setmetatable({}, { __index = function() return reach end })
-  rex.call, rex.exec, rex.ui, rex.session = reach, reach, nothing, nothing
-  local refused = 0
+-- host, and names that host's server in the context. With rex.exec.session an
+-- action runs that host's own Milo; without it, or without a Milo there that
+-- matches this one, every action refuses before it reads, asks, makes or
+-- closes anything there.
+local reached = { call = rex.call, exec = rex.exec, ui = rex.ui, session = rex.session }
+local function reach() error("an action reached Rex for a session on another host") end
+local nothing = setmetatable({}, { __index = function() return reach end })
+local function refused_everywhere(message)
+  local count = 0
   for name, run in pairs(actions) do
     for _, server in ipairs{ "ssh://studio", { host_id = "host:remote" } } do
       local done, err = pcall(run, { session_id = ctx.session_id, block_id = ctx.block_id, server = server },
         { scope = "global", choice = "src/disk.rs", agent = "claude", worktree = "/my project", prompt = "x" })
-      assert(not done and err == "This session is on another Rex host, so Milo did nothing. "
-        .. "Milo's actions work only in sessions on this computer.", name .. ": " .. tostring(err))
+      assert(not done and err == message, name .. ": " .. tostring(err))
     end
-    refused = refused + 1
+    count = count + 1
   end
-  assert(refused == 15, refused .. " actions")
+  assert(count == 15, count .. " actions")
+end
+
+-- Rex 1.0.1 has rex.exec and rex.exec.start, but no rex.exec.session.
+do
+  rex.call, rex.exec, rex.ui, rex.session = reach, reach, nothing, nothing
+  local old_rex = "This session is on another Rex host, and this computer's Rex cannot run Milo there, so Milo did "
+    .. "nothing. Update Rex on this computer to use Milo's actions in sessions on other hosts."
+  refused_everywhere(old_rex)
+  rex.exec = setmetatable({ start = reach }, { __call = reach })
+  refused_everywhere(old_rex)
   rex.call, rex.exec, rex.ui, rex.session = reached.call, reached.exec, reached.ui, reached.session
+end
+
+-- A stand-in for the other host, which Rex reaches with rex.exec.session.
+-- `there` lists every command run there. On this computer the only command
+-- an action may run for it is this computer's Milo, asked for its version.
+local studio_milo = "/studio/bin/milo"
+local studio = { installed = true, version = "9.9.9", helpers = {} }
+local there = {}
+local function hexed(text)
+  if text == "" then return "-" end
+  return (text:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
+end
+local function run_there(argv, options)
+  options = options or {}
+  there[#there + 1] = { argv = argv, options = options }
+  -- A terminal shows what was printed without its last newline, and tabs as spaces.
+  if argv[1] == "/bin/ps" then return { code = 0, ok = true, output = (ps_reply.stdout:gsub("\n$", "")) } end
+  if (argv[1] ~= "milo" and argv[1] ~= studio_milo) or not studio.installed then
+    return { code = 127, ok = false, output = "rex-run: 1: exec: " .. argv[1] .. ": not found" }
+  end
+  assert(argv[2] == "host-call")
+  if argv[3] ~= studio.version then return { code = 1, ok = false, output = "milo-host version " .. studio.version } end
+  if #argv == 3 then
+    return { code = 0, ok = true, output = "Last login: today\nmilo-host ready " .. hexed(studio.path or studio_milo) }
+  end
+  assert(argv[1] == studio_milo, "a helper ran from the search path, not from the Milo that answered")
+  local out, err, code = assert(studio.helpers[argv[4]], argv[4])(argv, options)
+  if code == "timeout" then return { code = -1, ok = false, output = "", timed_out = true } end
+  if code == "garbled" then return { code = 0, ok = true, output = "milo-host done 0 6\t1 -" } end
+  return { code = 0, ok = true, output = "milo-host done " .. (code or 0) .. " " .. hexed(out or "") .. " " .. hexed(err or "") }
+end
+local function on_studio()
+  rex.exec = setmetatable({ session = run_there }, { __call = function(_, argv)
+    if argv[1] == "/test/bin/milo" and argv[2] == "--version" and #argv == 2 then
+      return { ok = true, stdout = "milo 9.9.9\n" }
+    end
+    error("an action ran " .. tostring(argv[1]) .. " on this computer for a session on another host")
+  end })
+  return function() rex.exec = reached.exec end
+end
+local remote = { session_id = ctx.session_id, block_id = ctx.block_id, server = "studio" }
+
+-- Without a Milo there, or with another version of it, nothing is run but the question.
+do
+  local back = on_studio()
+  rex.call, rex.ui, rex.session = reach, nothing, nothing
+  local no_milo = "This session is on another Rex host where Milo could not run milo 9.9.9, so Milo did nothing. "
+    .. "Install milo 9.9.9 on that host, on the search path of its login shell."
+  studio.installed = false
+  refused_everywhere(no_milo)
+  assert(#there == 30)
+  for _, ran in ipairs(there) do
+    assert(#ran.argv == 3 and ran.argv[1] == "milo" and ran.argv[2] == "host-call" and ran.argv[3] == "9.9.9")
+    assert(ran.options.env == nil and ran.options.block == nil and ran.options.cwd == nil)
+  end
+  studio.installed = true
+  studio.version = "1.4.0"
+  refused_everywhere("This session is on another Rex host whose Milo is 1.4.0, so Milo did nothing. "
+    .. "Install milo 9.9.9 there, the version this computer has.")
+  -- What the other host says is shown only as a plain version word.
+  studio.version = "1.4.0\27]52;c;aGk=\7"
+  refused_everywhere(no_milo)
+  -- A Milo there must name its own file in full.
+  studio.version = "9.9.9"
+  for _, path in ipairs{ "milo", "/studio/bin/mi\nlo", "" } do
+    studio.path = path
+    refused_everywhere(no_milo)
+  end
+  studio.path = nil
+  rex.call, rex.ui, rex.session = reached.call, reached.ui, reached.session
+  back()
+end
+
+-- With a Milo there of this version, every command runs there, with that
+-- host's Milo and that host's own folders, and every pane starts that Milo.
+do
+  local back = on_studio()
+  local before = { splits = #splits, floats = #floats, closed = #closed, focus = #focus, named = #named }
+  local helpers = studio.helpers
+  local function last(kind)
+    for i = #there, 1, -1 do
+      if there[i].argv[4] == kind then return there[i] end
+    end
+  end
+  local function each_command(node, found)
+    if node.options then
+      found[#found + 1] = node.options.command
+    else
+      each_command(node.before, found)
+      each_command(node.after, found)
+    end
+    return found
+  end
+  helpers["layout-profile"] = function(argv)
+    if argv[5] == "read" then return "" end
+    if argv[5] == "worktree" then return "", "milo: not a worktree", 1 end
+    return ""
+  end
+
+  -- A new sidebar reads that host's saved layout and runs that host's Milo in each pane.
+  local saved_layout, saved_blocks = tiled.layout, tiled.blocks
+  tiled.layout = tree("vertical", 0.6, leaf(shell, {0, 0, 1, 0.6}), leaf(editor))
+  tiled.blocks = { shell, editor }
+  actions.milo_layout(remote)
+  local read = last("layout-profile")
+  assert(read.argv[1] == studio_milo and read.argv[5] == "read" and read.argv[6] == "/my project" and #read.argv == 6)
+  assert(read.options.timeout == 5 and read.options.env == nil)
+  local made = each_command(splits[#splits].layout, {})
+  assert(#made == 3)
+  for _, command in ipairs(made) do assert(command[1] == studio_milo and command[2]) end
+  tiled.layout, tiled.blocks = saved_layout, saved_blocks
+
+  -- A sidebar whose panes run this computer's Milo is not that host's: nothing is closed or added.
+  local done, err = pcall(actions.milo_layout, remote)
+  assert(not done and err:find("Milo could not verify what is running in this sidebar", 1, true), tostring(err))
+  running.child.path = studio_milo
+  actions.milo_layout(remote)
+  running.child.path = "/test/bin/milo"
+  assert(#splits == before.splits + 1 and #closed == before.closed)
+
+  -- Peek Outline and the Reader tab lists start that host's Milo.
+  actions.milo_peek_outline(remote)
+  local peeked = floats[#floats].layout.options
+  assert(peeked.command[1] == studio_milo and peeked.command[2] == "outline" and peeked.cwd == "/my project")
+  actions.milo_close_peek(remote)
+  assert(#closed == before.closed + 1 and closed[#closed] == "block:peek")
+  window.layers[2] = nil
+  actions.milo_reopen_tabs(remote)
+  local tabs = floats[#floats].layout.options
+  assert(tabs.command[1] == studio_milo and tabs.command[2] == "tabs" and tabs.command[3] == "--last")
+
+  -- Naming a session asks that host's Milo, and passes on only a line of plain text from it.
+  helpers["tab-title"] = function() return "studio project\n" end
+  assert(actions.milo_name_session(remote) == "Named this session studio project.")
+  assert(named[#named].label == "studio project" and last("tab-title").argv[5] == "name")
+  helpers["tab-title"] = function() return "", "milo: Not in a Git project\27[31m\tred\nmore", 1 end
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == "milo: Not in a Git project[31mred", tostring(err))
+  helpers["tab-title"] = function() return "", "", "garbled" end
+  done, err = pcall(actions.milo_name_session, remote)
+  assert(not done and err == "Milo on this session's host gave an answer Milo could not read.", tostring(err))
+
+  -- A layout is remembered by that host's Milo, which is asked whether the folder is a worktree there.
+  assert(actions.milo_remember_layout(remote, { scope = "global" }) == "Milo layout remembered.")
+  local saved = last("layout-profile")
+  assert(saved.argv[5] == "save" and saved.argv[6] == "global" and saved.argv[7] == "/my project")
+  assert(saved.argv[8]:match("^v1 r "))
+  pick_answer = function(prompt)
+    assert(#prompt.items == 1 and prompt.items[1].id == "global")
+    return nil, "cancelled"
+  end
+  assert(actions.milo_remember_layout(remote, {}) == nil and last("layout-profile").argv[5] == "worktree")
+  pick_answer = nil
+
+  -- A task starts on that host, with each answer an argument of its own.
+  helpers["task-options"] = function(argv)
+    assert(argv[5] == "/my project")
+    return "agent claude Claude Code\n"
+  end
+  helpers.task = function(argv)
+    assert(argv[5] == "new")
+    return "worktree /studio/work tree\nsession session:0a-1b\n"
+  end
+  local started = actions.milo_new_agent_task(remote, { agent = "claude", worktree = "/my project", prompt = "x" })
+  assert(started.worktree == "/studio/work tree" and started.session_id == "session:0a-1b")
+  local task = last("task")
+  local expected = { studio_milo, "host-call", "9.9.9", "task", "new", "--project", "/my project", "--agent", "claude",
+    "--worktree", "/my project", "--prompt", "x" }
+  assert(#task.argv == #expected and task.options.timeout == 23)
+  for i, word in ipairs(expected) do assert(task.argv[i] == word, i .. ": " .. tostring(task.argv[i])) end
+  helpers.task = function() return nil, nil, "timeout" end
+  done, err = pcall(actions.milo_new_agent_task, remote, { agent = "claude", worktree = "/my project", prompt = "x" })
+  assert(not done and err:find("Milo did not finish in time", 1, true), tostring(err))
+
+  -- Closing Milo's panes needs nothing of that host's Milo but its answer.
+  local asked = #there
+  actions.milo_close(remote)
+  assert(#closed == before.closed + 4 and #there == asked + 1)
+
+  -- Nothing of this computer's reached that host: no path of it, and no setting of it.
+  for _, ran in ipairs(there) do
+    for _, word in ipairs(ran.argv) do assert(not word:find("/test/", 1, true), word) end
+    assert(ran.options.env == nil or (ran.options.env.XDG_CONFIG_HOME == nil and ran.options.env.XDG_STATE_HOME == nil))
+  end
+  for i = #splits, before.splits + 1, -1 do splits[i] = nil end
+  for i = #floats, before.floats + 1, -1 do floats[i] = nil end
+  for i = #closed, before.closed + 1, -1 do closed[i] = nil end
+  for i = #focus, before.focus + 1, -1 do focus[i] = nil end
+  for i = #named, before.named + 1, -1 do named[i] = nil end
+  for i = #commands, 1, -1 do commands[i] = nil end
+  back()
 end
 
 -- What a question does for each reason Rex gives when it gets no answer.
@@ -723,6 +924,24 @@ local asked = picked
 aborted("Run Milo: Arrange This Tab to rebuild", "milo_outline")
 assert(picked == asked)
 
+-- In a session on another host, the restored shells are checked with that host's ps.
+do
+  local back, ran = on_studio(), #there
+  pick_answer = function(prompt) inspect_prompt(prompt); return "keep" end
+  actions.milo_layout(remote)
+  local ps = there[#there]
+  assert(#there == ran + 3 and there[ran + 2].argv[5] == "read" and ps.argv[1] == "/bin/ps" and ps.argv[2] == "-A" and ps.options.env.LC_ALL == "C")
+  -- Output that host's ps did not give is not read as a quiet shell.
+  local idle = ps_reply
+  ps_reply = { stdout = "10 1 ttys000\n11 10 ttys000\nps: unknown option\n" }
+  local done, err = pcall(actions.milo_layout, remote)
+  assert(not done and err:find("could not verify that the restored shells are idle", 1, true), tostring(err))
+  ps_reply = idle
+  assert(#closed == close_count and #splits == add_count)
+  back()
+  picked = asked
+end
+
 -- A busy, nested, unreadable, or mixed rail does not ask to close anything.
 local idle_outline = processes[outline.block_id]
 local function unsupported(process)
@@ -1123,6 +1342,30 @@ assert(#sent < 262144 and #sent > 262144 - 10 and sent:sub(1, 9) == "old line\n"
 assert(#output.reads == reads + 4 and output.reads[reads + 2].args.offset == #long - 262144)
 opening(opened_before + 1)
 opened_before, reads = #floats, #output.reads
+
+-- In a session on another host, that host's Milo is given the end of the
+-- output, which must fit in an environment variable, and opens the reader.
+do
+  local back = on_studio()
+  local given
+  studio.helpers["output-files"] = function(argv, options)
+    if argv[5] == "list" then
+      assert(argv[6] == "/my project/crate" and #argv == 6)
+      given = options.env.MILO_HOST_INPUT
+      return "found 1 outside 0\nsrc/disk.rs:3\tsrc/disk.rs:3: recent\n"
+    end
+    assert(argv[5] == "open" and argv[6] == "/my project/crate" and argv[7] == "src/disk.rs:3")
+    return "view\t/my project\t/my project/src/disk.rs\t3\tdisk.rs\n"
+  end
+  long = string.rep("old line\n", 40000) .. "src/disk.rs:3: re\0cent\n"
+  actions.milo_open_output(remote, {})
+  assert(#given <= 96 * 1024 and #given > 96 * 1024 - 10)
+  assert(given:sub(1, 9) == "old line\n" and given:sub(-22) == "src/disk.rs:3: recent\n" and not given:find("%z"))
+  local command = opening(opened_before + 1).options.command
+  assert(command[1] == "/usr/bin/env" and command[3] == studio_milo and command[4] == "view")
+  opened_before, reads = #floats, #output.reads
+  back()
+end
 -- A read that stops short of the end would hide what was printed last.
 output.blob_read = function() return { data = "", eof = false } end
 assert(refused("Milo could not read this pane's recent output.") == 0)

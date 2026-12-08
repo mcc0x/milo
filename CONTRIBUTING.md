@@ -131,8 +131,16 @@ was left alone. `listener_0_1_2.lua` is the listener of releases 0.1.1 and
 Register every action with `action` in `actions.lua`, never with `rex.action`
 directly. Rex for Mac and Rex for Windows run an action on the app's computer
 even when its session is on another host, and name that host's server in
-`ctx.server`; `action` refuses such a session before the action's own code
-runs. The Lua fixtures count the actions and check each one.
+`ctx.server`. `action` gives every action a `ctx.host`: this computer, or for
+such a session that host, reached with `rex.exec.session` (feature-detected,
+never by version). Run every command and name every Milo path through it
+(`host_of(ctx)`), never through `milo` or `rex.exec` directly, so that nothing
+of this computer's reaches the other host. That host's Milo answers through
+`milo host-call` (`src/setup/host_call.rs`), only when it is the same version,
+in one line of hex: a terminal turns tabs into spaces, trims lines and mixes
+in standard error. Without `rex.exec.session`, or without a matching Milo
+there, `action` refuses before the action's own code runs. The Lua fixtures
+count the actions and check each one on both sides.
 
 The task launcher (`src/task.rs`) is the only code that creates a session, and
 only when someone starts a task. It shows, selects and renames none.
@@ -256,7 +264,7 @@ Lifecycle notice consent is bound to the exact provider credential and, for Tele
 
 `src/setup/transfer.rs` writes and reads bundles. A key travels only if a `Group` lists it. Never list an account, a token, a destination, an integration switch or anything from the state folder, and keep the test that seeds those and searches the bundle for them. An import changes files only through `files::install`, so that it is all or nothing and stops when a file is not what the preview read; its undo record may name only files below the settings folder. A project is matched by `git::root_commit` or by the person, never by a name or a path.
 
-Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
+Use `cargo test --bin milo FILTER` with `host::`, `rex::server`, `transfer::`, or `web::remote` to run the corresponding unit tests. With Rex installed, `cargo test --test rex_hosts -- --ignored` starts two disposable Rex servers with a home, settings and socket each, and follows Doctor, the forward and its cleanup, and a bundle from one to the other. It also runs Milo's actions from A's Rex file in a session on B, with a stand-in for the Rex app that relays the action's calls to B, as Rex for Mac does: with `MILO_TEST_REX` naming a Rex whose Lua has `rex.exec.session` it checks that B's Milo does the work and that an action does nothing once B has no Milo, and with an older Rex that every action refuses. `rex server stop` and `rex hosts` do not follow `REX_SERVER`, so that test names each socket with `-S` and never runs `rex hosts`. A development build takes the computer's name from `MILO_TEST_HOST_NAME`, for a test or a screenshot; a release build does not read it.
 
 ### Asking a Rex server that may not be running
 
@@ -563,6 +571,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/setup/doctor.rs` | Inspects the installation without starting Rex, and repairs or removes the integration with setup's ownership checks. |
 | `src/setup/draw.rs` | Draws setup in a full tab or a narrow rail. |
 | `src/setup/files.rs` | Checks, replaces, and restores files changed by setup. |
+| `src/setup/host_call.rs` | Runs the Rex actions' helpers for an action on another host and answers in one line of hex. |
 | `src/setup/install.rs` | Coordinates setup saves, Rex reloads, and listener changes. |
 | `src/setup/layout.rs` | Reads and writes layout choices and generates Lua files. |
 | `src/setup/listener.lua` | Remembers divider changes on managed rails and optionally arranges new shell tabs and titles unnamed ones. |
@@ -671,7 +680,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `tests/reader_bench.rs` | Times the reader's first frame and scrolling on generated files. |
 | `tests/reader_bench/baseline-6199085.tsv` | Records those times for one revision on the machine named in its header. |
 | `tests/relay-container.sh` | Runs the relay image without a network: no start without its volume, no root, and pairing only for the canonical host. |
-| `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor and a settings bundle across two disposable Rex servers, and checks the first host's files stay as they were. |
+| `tests/rex_hosts.rs` | Follows Doctor, a forwarded settings editor, a settings bundle and Milo's Rex actions across two disposable Rex servers, and checks the first host's files stay as they were. |
 | `tests/rex_lab.rs` | Exercises Rex layouts and presence on a disposable server, edits files in floating reader tabs, opens a floating review of an agent-supplied patch, copies review notes without touching other panes, starts agent tasks from the command line and the Rex action, and opens files named in a pane's output. |
 | `tests/settings_cli.rs` | Runs `milo settings` in a home of its own: a worktree export refused, with no bundle written, while its layer is one the panes ignore, and a fresh undo that takes back an import or finishes an undo a stopped Milo left part way, keeping a file someone changed since. |
 | `tests/settings-bench.py` | Times settings requests, a competing save and first state beside a responding Rex stand-in. |

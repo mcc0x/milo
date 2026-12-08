@@ -197,7 +197,7 @@ The agent runs with the environment of a new shell tab: your login shell's, with
 
 **From the command palette.** **Milo: New Agent Task…** asks the same questions in Rex's own prompts and then runs the same `milo task new`. It uses the project of the shell you run it from. It lists the agents installed on that host and skips the question when only one is; it offers the project's worktrees and **New worktree…**, which asks for a branch and where it starts; then it asks for the task. Closing any question ends the action with nothing created. From `rex do` or a key binding, pass any of `agent`, `worktree`, `branch`, `base` and `prompt` to skip that question: `rex do milo_new_agent_task agent=codex branch=fix/typo base=main prompt="Fix the typo in the README"`. The action answers with the worktree and the session ID. Rex starts actions with a short system search path, so here the agents are looked for on the path your login shell sets up, including what `~/.zshrc` or its like adds.
 
-**On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`.
+**On another Rex host.** `--host HOST` starts the task on another host: a label from `rex hosts` or a server address, as for `rex -S`. The project, its worktree and the agent are all on that host, so write `--project`, and `--worktree` or `--path` if you pass them, in full as they are there. The host runs its own `milo task new`, so it needs this version of milo on the search path of its login shell, and the agent installed there. The result adds a third line, `host HOST`. In a session on that host, **Milo: New Agent Task…** runs the host’s own `milo task new` in the same way; see [Milo’s actions in a session on another host](#milos-actions-in-a-session-on-another-host).
 
 ## Browser editor
 
@@ -271,13 +271,22 @@ The computer’s name stays on that computer and in the pages its editor serves.
 
 ### Milo’s actions in a session on another host
 
-Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. The Milo that action would start, its saved layouts and the folders it knows are your computer’s, not that host’s. So in such a session every **Milo:** action stops before it asks, opens or closes anything, and says:
+Rex for Mac and Rex for Windows run a command-palette action on your own computer, from your own computer’s Rex file, even when the session in front is on another host. Since Rex Server 1.0.2-preview.1, Rex can run a command on the session’s own host for such an action, and the **Milo:** actions use that to do their work with that host’s Milo: its saved layouts, its folders and its programs. Panes they open there start that host’s `milo`, **Milo: Open File from Terminal Output…** opens the file in that host’s reader, and **Milo: New Agent Task…** runs that host’s `milo task new`. Nothing of your own computer’s, no path and no setting, is sent to that host, and what it answers is read only as plain text.
+
+Each action first asks that host’s Milo for its version. It must be the same version as on your computer, on the search path of that host’s login shell, as for [`milo task new --host`](#start-an-agent-task). Otherwise the action stops before it asks, opens or closes anything, and says one of:
 
 ```
-This session is on another Rex host, so Milo did nothing. Milo's actions work only in sessions on this computer.
+This session is on another Rex host where Milo could not run milo 0.2.1, so Milo did nothing. Install milo 0.2.1 on that host, on the search path of its login shell.
+This session is on another Rex host whose Milo is 0.2.0, so Milo did nothing. Install milo 0.2.1 there, the version this computer has.
 ```
 
-This holds whether or not Milo is installed on that host. To start an agent task there, use `milo task new --host HOST` as [described above](#start-an-agent-task).
+Only the Rex on your own computer needs to be that new: the host’s server may be older. With an older Rex on your computer, such as Rex Server 1.0.1, every **Milo:** action in a session on another host stops the same way and says:
+
+```
+This session is on another Rex host, and this computer's Rex cannot run Milo there, so Milo did nothing. Update Rex on this computer to use Milo's actions in sessions on other hosts.
+```
+
+Each command runs in a terminal Rex opens in that session and closes again, which you don’t see. Every one adds a few round trips to that host, so an action there takes a little longer than at home. **Milo: Open File from Terminal Output…** gives that host’s Milo at most the last 96 KB of the pane’s output, rather than 256 KB, because Rex passes it as an environment variable.
 
 ### Open another host’s settings
 

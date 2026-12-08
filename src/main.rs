@@ -935,6 +935,9 @@ fn main() {
     if first.as_deref() == Some(OsStr::new("worktree-options")) {
         exit(git::worktrees::options(&args.collect::<Vec<_>>()));
     }
+    if first.as_deref() == Some(OsStr::new("host-call")) {
+        exit(setup::host_call(&args.collect::<Vec<_>>()));
+    }
     if first.as_deref() == Some(OsStr::new(presence::HELPER_COMMAND)) {
         exit(presence::helper(&args.collect::<Vec<_>>()));
     }
