@@ -631,7 +631,7 @@ By contributing you agree that your work is released under the MIT licence that 
 | `src/usage/time.rs` | Parses reported timestamps with enough precision to order them. |
 | `src/walk.rs` | Lists files and folders outside Git. |
 | `src/watch.rs` | Delivers macOS file-change notifications to the pane loop. |
-| `src/web.rs`, `src/web/` | Serves the embedded settings editor on loopback and authenticates its requests. `remote.rs` opens another host's editor here through a Rex forward and ends both. |
+| `src/web.rs`, `src/web/` | Serves the embedded settings editor on loopback and authenticates its requests. `launch.rs` hands the browser its link through an owner-only page, or a one-time link that only this user's loopback connection can redeem for a Snap or Flatpak browser. `remote.rs` opens another host's editor here through a Rex forward and ends both. |
 | `dashboard/app/`, `dashboard/components/` | Next.js App Router entry point and React settings sections. Run `bun run build` in `dashboard/` after changing the UI, and commit its generated `dashboard/bundle/` alongside the source. Cargo embeds that bundle without installing frontend tooling. |
 | `src/when.rs` | Works out local dates and wording for ages and durations. |
 | `src/width.rs` | Measures and shortens text in terminal columns. |

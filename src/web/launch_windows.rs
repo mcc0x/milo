@@ -30,7 +30,7 @@ impl Launch {
     /// Like Unix, which keeps the page in the system's own temporary folder whatever TMPDIR says, the
     /// page goes under the local application data folder the system records for this user, not one
     /// the environment names, so its folder's parents are the user's own.
-    pub(super) fn start(url: &str) -> io::Result<Self> {
+    pub(super) fn start(url: &str, _served_here: bool) -> io::Result<Self> {
         let milo = crate::sys::local_app_data()?.join("milo");
         fs::create_dir_all(&milo)?;
         crate::fs_ops::open_dir(&milo)?;
@@ -65,6 +65,21 @@ impl Launch {
         let expires = Instant::now() + LIFETIME;
         let opener = std::thread::Builder::new().name("browser opener".into()).spawn(move || open(&page))?;
         Ok(Self { opener: Some(opener), handoff: Some((handoff, expires)), _folder: folder })
+    }
+
+    /// Windows browsers read the private page, so Milo never sends a one-time link there.
+    pub(super) fn confined(&self) -> Option<std::convert::Infallible> {
+        None
+    }
+
+    pub(super) fn redeem(
+        &mut self,
+        _: &super::http::Nonce,
+        _: std::net::SocketAddr,
+        _: std::net::SocketAddr,
+        _: Instant,
+    ) -> Option<String> {
+        None
     }
 
     pub(super) fn connected(&mut self) {

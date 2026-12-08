@@ -1,8 +1,14 @@
 //! Hands the session URL to the browser without putting its bearer in process arguments.
+//!
+//! Usually the browser is given a private page that redirects to the session URL. A Snap or
+//! Flatpak browser cannot read that page, so it is given a one-time loopback link instead: the
+//! link's code may show in process listings, but only this user's first request can exchange it,
+//! and only while it lasts.
 
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{self, Write as _};
+use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt as _;
@@ -12,6 +18,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::http::{HANDOFF_PATH, Nonce};
 use crate::fs_ops::Temp;
 
 // A cold browser on a slow machine can take far longer than a few seconds to read the file.
@@ -20,23 +27,70 @@ const LIFETIME: Duration = Duration::from_secs(120);
 const CHILD_CHECK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const QUERY_LIMIT: Duration = Duration::from_secs(2);
+#[cfg(target_os = "linux")]
+const ENTRY_LIMIT: u64 = 64 * 1024;
 
 pub(super) struct Launch {
     child: Option<Child>,
-    handoff: Option<(Temp, Instant)>,
+    handoff: Option<(Handoff, Instant)>,
+    confined: Option<Confinement>,
+}
+
+enum Handoff {
+    /// An owner-only page that redirects to the session URL, removed when dropped.
+    Page { _file: Temp },
+    /// A code the browser's first loopback request exchanges for `location`, the session URL.
+    Link { nonce: Nonce, location: String },
+}
+
+/// How the default browser is sandboxed, when it cannot read a page Milo writes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Confinement {
+    Snap,
+    Flatpak,
+}
+
+impl fmt::Display for Confinement {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Snap => "Snap",
+            Self::Flatpak => "Flatpak",
+        })
+    }
 }
 
 impl Launch {
-    pub(super) fn start(url: &str) -> io::Result<Self> {
+    /// `served_here` is true when this process answers the URL's loopback address itself, so it
+    /// can exchange a one-time link. A forwarded editor cannot, and a confined browser is then
+    /// left to the printed link.
+    pub(super) fn start(url: &str, served_here: bool) -> io::Result<Self> {
         #[cfg(target_os = "macos")]
         let program = "/usr/bin/open";
         #[cfg(not(target_os = "macos"))]
         let program = "xdg-open";
 
         #[cfg(target_os = "linux")]
-        if let Some((root, command)) = snap_firefox_route() {
-            return Self::spawn(&root, command, url);
+        if std::env::var_os("BROWSER").is_none()
+            && let Some(html) = gio_default("text/html")
+        {
+            if let Some((root, command)) = snap_firefox_route(&html) {
+                return Self::spawn(&root, command, url);
+            }
+            if let Some(confined) = confined_default(&html) {
+                if !served_here {
+                    return Err(io::Error::other(format!(
+                        "your default browser is a {confined} app, which can't read Milo's private page"
+                    )));
+                }
+                // GIO opens it with the desktop's handler for web links. Any browser that can
+                // reach this computer's loopback can follow it, confined or not.
+                let mut command = Command::new("gio");
+                command.arg("open");
+                return Self::link(command, url, confined);
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = served_here;
         // Do not put a bearer under an environment-selected TMPDIR. In the system
         // temp directory, only the owner or root should be able to remove our file.
         let root = Path::new("/tmp");
@@ -69,7 +123,52 @@ impl Launch {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        Ok(Self { child: Some(child), handoff: Some((handoff, expires)) })
+        Ok(Self { child: Some(child), handoff: Some((Handoff::Page { _file: handoff }, expires)), confined: None })
+    }
+
+    /// Opens `origin/open/CODE` with `command`, for a browser that cannot read the private page.
+    /// Only the code, never the session token, is in the opener's arguments.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) fn link(mut command: Command, url: &str, confined: Confinement) -> io::Result<Self> {
+        let (origin, _) = url.split_once("/#").ok_or_else(|| io::Error::other("the editor URL has no session"))?;
+        let code = super::random_token()?;
+        let nonce = Nonce::try_from(code.as_bytes()).map_err(|_| io::Error::other("unexpected code length"))?;
+        let expires = Instant::now() + LIFETIME;
+        let child = command
+            .arg(format!("{origin}{HANDOFF_PATH}{code}"))
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let link = Handoff::Link { nonce, location: url.to_owned() };
+        Ok(Self { child: Some(child), handoff: Some((link, expires)), confined: Some(confined) })
+    }
+
+    /// The sandbox that made Milo open a one-time link instead of its private page.
+    pub(super) fn confined(&self) -> Option<Confinement> {
+        self.confined
+    }
+
+    /// The session URL for the one-time link, given once: for the code Milo opened, before it
+    /// expires, and only over a loopback connection that `peer`'s owner, this user, made to
+    /// `server`. Any other request leaves the link for the browser.
+    pub(super) fn redeem(
+        &mut self,
+        nonce: &Nonce,
+        peer: SocketAddr,
+        server: SocketAddr,
+        now: Instant,
+    ) -> Option<String> {
+        let Some((Handoff::Link { nonce: expected, .. }, expires)) = &self.handoff else { return None };
+        let same = expected.iter().zip(nonce).fold(0, |difference, (a, b)| difference | (a ^ b)) == 0;
+        if *expires <= now || !same || !peer_is_this_user(peer, server) {
+            return None;
+        }
+        match self.handoff.take() {
+            Some((Handoff::Link { location, .. }, _)) => Some(location),
+            _ => None,
+        }
     }
 
     pub(super) fn connected(&mut self) {
@@ -113,16 +212,12 @@ impl Launch {
 /// handoff. The directory is a real owner-only one under our own owner-only runtime directory,
 /// on a per-user tmpfs and never in the home.
 #[cfg(target_os = "linux")]
-fn snap_firefox_route() -> Option<(PathBuf, Command)> {
-    let html = gio_default("text/html")?;
+fn snap_firefox_route(html: &[u8]) -> Option<(PathBuf, Command)> {
     let file_scheme = gio_default("x-scheme-handler/file")?;
     let desktop = fs::read_to_string("/var/lib/snapd/desktop/applications/firefox_firefox.desktop").unwrap_or_default();
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
-    let shadowed = fs::symlink_metadata(data_home.join("applications/firefox_firefox.desktop")).is_ok();
+    let shadowed = fs::symlink_metadata(data_home()?.join("applications/firefox_firefox.desktop")).is_ok();
     let browser = std::env::var_os("BROWSER");
-    if !is_firefox_snap_default(browser.as_deref(), &html, &file_scheme, &desktop, shadowed) {
+    if !is_firefox_snap_default(browser.as_deref(), html, &file_scheme, &desktop, shadowed) {
         return None;
     }
     // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
@@ -131,6 +226,116 @@ fn snap_firefox_route() -> Option<(PathBuf, Command)> {
     let mut command = Command::new("gio");
     command.arg("open");
     Some((root, command))
+}
+
+#[cfg(target_os = "linux")]
+fn data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+}
+
+/// Whether the desktop entry GIO names as the default for HTML, the handler of Milo's page,
+/// launches a Snap or Flatpak app. The entry is the first `applications/ID` in the user's data
+/// folder and then `XDG_DATA_DIRS`, the order GIO looks in. An entry Milo cannot find or read,
+/// or one that starts anything else, keeps the ordinary handoff.
+#[cfg(target_os = "linux")]
+fn confined_default(html_default: &[u8]) -> Option<Confinement> {
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    entry_confinement(
+        parse_gio_default(html_default)??,
+        std::iter::once(data_home()?).chain(std::env::split_paths(&dirs)),
+    )
+}
+
+/// The confinement of the first readable `applications/ID` entry under `data_dirs`.
+#[cfg(target_os = "linux")]
+fn entry_confinement(id: &str, data_dirs: impl IntoIterator<Item = PathBuf>) -> Option<Confinement> {
+    if !id.ends_with(".desktop") || id.starts_with('.') || id.contains('/') {
+        return None;
+    }
+    data_dirs.into_iter().find_map(|dir| {
+        let path = dir.join("applications").join(id);
+        let file = fs::File::open(&path).ok().filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))?;
+        let mut entry = String::new();
+        io::Read::read_to_string(&mut io::Read::take(file, ENTRY_LIMIT), &mut entry).ok()?;
+        Some(confinement(&path, &entry))
+    })?
+}
+
+/// How the app a desktop entry launches is confined: by the keys snapd and Flatpak add to the
+/// entries they export, by `Exec` (`/snap/bin/NAME`, `snap run`, or `flatpak run`, optionally
+/// behind `env NAME=value`), or by the folder those tools export entries to.
+#[cfg(target_os = "linux")]
+fn confinement(path: &Path, entry: &str) -> Option<Confinement> {
+    let mut group = "";
+    let (mut snap_key, mut flatpak_key, mut exec) = (false, false, None);
+    for line in entry.lines().map(str::trim) {
+        if line.starts_with('[') {
+            group = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| group == "[Desktop Entry]") else { continue };
+        match key.trim_end() {
+            "X-SnapInstanceName" => snap_key = true,
+            "X-Flatpak" => flatpak_key = true,
+            "Exec" => exec = exec.or(Some(value.trim())),
+            _ => {}
+        }
+    }
+    let mut words = exec.unwrap_or("").split_whitespace().skip_while(|word| *word == "env" || word.contains('='));
+    let program = words.next().unwrap_or("");
+    let runs = |tool: &str| program.rsplit('/').next() == Some(tool) && words.clone().next() == Some("run");
+    if flatpak_key || runs("flatpak") || path.to_string_lossy().contains("/flatpak/exports/share/applications/") {
+        Some(Confinement::Flatpak)
+    } else if snap_key
+        || program.starts_with("/snap/bin/")
+        || runs("snap")
+        || path.starts_with("/var/lib/snapd/desktop/")
+    {
+        Some(Confinement::Snap)
+    } else {
+        None
+    }
+}
+
+/// Whether the loopback connection from `peer` to `server` belongs to this user. The kernel's
+/// table of IPv4 sockets records each one's owner, so a browser of another account that read the
+/// link from a process listing cannot use it.
+#[cfg(target_os = "linux")]
+fn peer_is_this_user(peer: SocketAddr, server: SocketAddr) -> bool {
+    let (SocketAddr::V4(peer), SocketAddr::V4(server)) = (peer, server) else { return false };
+    let Ok(table) = fs::read_to_string("/proc/net/tcp") else { return false };
+    // SAFETY: `geteuid` takes no arguments and only reads this process's user ID.
+    let user = unsafe { libc::geteuid() };
+    tcp_owner(&table, peer, server) == Some(user)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_is_this_user(_: SocketAddr, _: SocketAddr) -> bool {
+    false
+}
+
+/// The owner of the one established socket from `local` to `remote` in a `/proc/net/tcp` table.
+/// Addresses there are the network-order word printed as a native integer, ports in hex.
+#[cfg(target_os = "linux")]
+fn tcp_owner(table: &str, local: std::net::SocketAddrV4, remote: std::net::SocketAddrV4) -> Option<u32> {
+    let endpoint =
+        |at: std::net::SocketAddrV4| format!("{:08X}:{:04X}", u32::from_ne_bytes(at.ip().octets()), at.port());
+    let (local, remote) = (endpoint(local), endpoint(remote));
+    let mut owners = table.lines().skip(1).filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let matches = fields.get(1..4) == Some(&[local.as_str(), remote.as_str(), "01"][..]);
+        matches.then(|| fields.get(7).and_then(|uid| uid.parse().ok()))
+    });
+    let owner = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    owner
 }
 
 /// `gio mime TYPE`'s first line, or `None` if it cannot be read within `QUERY_LIMIT`. Home
@@ -240,6 +445,16 @@ fn file_url(path: &Path) -> String {
         }
     }
     url
+}
+
+#[cfg(test)]
+impl Handoff {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Page { _file } => _file.path(),
+            Self::Link { .. } => panic!("a one-time link has no page"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -369,6 +584,155 @@ mod tests {
         assert!(!decide(None, snap, none, "", false), "no Snap entry installed");
         assert!(!decide(None, snap, none, "Exec=/opt/firefox/firefox %u\n", false));
         assert!(!decide(None, snap, none, "Exec=env /opt/x /snap/bin/firefox %u\n", false));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn snap_and_flatpak_browsers_are_told_apart_from_ordinary_ones() {
+        let anywhere = Path::new("/usr/share/applications/browser.desktop");
+        let kind = |entry: &str| confinement(anywhere, entry);
+        let flatpak = "[Desktop Entry]\nName=Firefox\nExec=/usr/bin/flatpak run --branch=stable --arch=x86_64 \
+            --command=firefox --file-forwarding org.mozilla.firefox @@u %u @@\nX-Flatpak=org.mozilla.firefox\n";
+        assert_eq!(kind(flatpak), Some(Confinement::Flatpak));
+        assert_eq!(kind("[Desktop Entry]\nExec=flatpak run com.brave.Browser %U\n"), Some(Confinement::Flatpak));
+        assert_eq!(
+            kind("[Desktop Entry]\nX-Flatpak = org.chromium.Chromium\nExec=chromium\n"),
+            Some(Confinement::Flatpak)
+        );
+        let chromium = "[Desktop Entry]\nX-SnapInstanceName=chromium\nExec=env \
+            BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/chromium_chromium.desktop /snap/bin/chromium %U\n";
+        assert_eq!(kind(chromium), Some(Confinement::Snap));
+        assert_eq!(kind("[Desktop Entry]\nExec=/snap/bin/brave %U\n"), Some(Confinement::Snap));
+        assert_eq!(kind("[Desktop Entry]\nExec=/usr/bin/snap run firefox %u\n"), Some(Confinement::Snap));
+        assert_eq!(kind("[Desktop Entry]\nX-SnapInstanceName=opera\nExec=opera %U\n"), Some(Confinement::Snap));
+
+        assert_eq!(kind("[Desktop Entry]\nExec=/usr/lib/firefox/firefox %u\n"), None, "a deb Firefox");
+        assert_eq!(kind("[Desktop Entry]\nExec=google-chrome-stable %U\n"), None);
+        assert_eq!(kind("[Desktop Entry]\nExec=/usr/bin/flatpak-helper %u\n"), None);
+        assert_eq!(kind("[Desktop Entry]\nExec=flatpak --version\n"), None);
+        assert_eq!(kind("[Desktop Entry]\nExec=/opt/snap/bin/browser %u\n"), None);
+        assert_eq!(
+            kind("[Desktop Entry]\nExec=env /usr/bin/browser /snap/bin/x\n"),
+            None,
+            "a Snap path as an argument"
+        );
+        assert_eq!(kind("[Desktop Entry]\nExec=env A=1 /usr/bin/browser --x=/snap/bin/y\n"), None);
+        let action = "[Desktop Entry]\nExec=/usr/bin/browser %u\n\n[Desktop Action other]\n\
+            Exec=flatpak run org.example.Other\nX-Flatpak=org.example.Other\nX-SnapInstanceName=other\n";
+        assert_eq!(kind(action), None, "only the main group says what the entry launches");
+        assert_eq!(kind(""), None);
+
+        let ordinary = "[Desktop Entry]\nExec=browser %u\n";
+        let exported = Path::new("/var/lib/flatpak/exports/share/applications/org.example.Browser.desktop");
+        assert_eq!(confinement(exported, ordinary), Some(Confinement::Flatpak));
+        let user_exported = Path::new("/home/a/.local/share/flatpak/exports/share/applications/b.desktop");
+        assert_eq!(confinement(user_exported, ordinary), Some(Confinement::Flatpak));
+        let snapd = Path::new("/var/lib/snapd/desktop/applications/b_b.desktop");
+        assert_eq!(confinement(snapd, ordinary), Some(Confinement::Snap));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_default_entry_is_the_first_one_found_as_gio_searches() {
+        let folder = Fixture::folder();
+        let dir = |name: &str| {
+            let dir = folder.root.join(name);
+            fs::create_dir_all(dir.join("applications")).unwrap();
+            dir
+        };
+        let (user, flatpak, system) = (dir("home"), dir("flatpak/exports/share"), dir("usr"));
+        let write = |dir: &Path, id: &str, entry: &str| fs::write(dir.join("applications").join(id), entry).unwrap();
+        write(
+            &flatpak,
+            "org.mozilla.firefox.desktop",
+            "[Desktop Entry]\nExec=/usr/bin/flatpak run org.mozilla.firefox %u\n",
+        );
+        write(&system, "org.mozilla.firefox.desktop", "[Desktop Entry]\nExec=/usr/bin/firefox %u\n");
+        write(&system, "chromium_chromium.desktop", "[Desktop Entry]\nExec=/snap/bin/chromium %U\n");
+        let search = |id: &str| entry_confinement(id, [user.clone(), flatpak.clone(), system.clone()]);
+
+        assert_eq!(search("org.mozilla.firefox.desktop"), Some(Confinement::Flatpak));
+        assert_eq!(search("chromium_chromium.desktop"), Some(Confinement::Snap));
+        assert_eq!(search("missing.desktop"), None);
+
+        write(&user, "chromium_chromium.desktop", "[Desktop Entry]\nExec=/usr/local/bin/chromium %U\n");
+        assert_eq!(search("chromium_chromium.desktop"), None, "the user's own entry comes first");
+        fs::create_dir(user.join("applications/org.mozilla.firefox.desktop")).unwrap();
+        assert_eq!(search("org.mozilla.firefox.desktop"), Some(Confinement::Flatpak), "a folder is not an entry");
+
+        for unsafe_id in ["../usr/applications/chromium_chromium.desktop", ".hidden.desktop", "chromium_chromium"] {
+            assert_eq!(search(unsafe_id), None, "{unsafe_id}");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    #[test]
+    fn a_connection_owner_is_read_from_the_one_established_socket() {
+        use std::net::{Ipv4Addr, SocketAddrV4};
+
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:17DE 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 11 1 0 100 0 0 10 0
+   1: 0100007F:A1B2 0100007F:17DE 01 00000000:00000000 00:00000000 00000000  1000        0 12 1 0 20 4 30 10 -1
+   2: 0100007F:17DE 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1000        0 13 1 0 20 4 30 10 -1
+   3: 0100007F:C3D4 0100007F:17DE 01 00000000:00000000 00:00000000 00000000  1001        0 14 1 0 20 4 30 10 -1
+   4: 0100007F:E5F6 0100007F:17DE 06 00000000:00000000 03:00000000 00000000     0        0 0 3 0
+   5: 0100007F:0102 0100007F:17DE 01 00000000:00000000 00:00000000 00000000  1000        0 15 1 0 20 4 30 10 -1
+   6: 0100007F:0102 0100007F:17DE 01 00000000:00000000 00:00000000 00000000  1001        0 16 1 0 20 4 30 10 -1
+   7: 0100007F:0304 0100007F:17DE 01 00000000:00000000 00:00000000 00000000  x        0 17 1 0 20 4 30 10 -1
+";
+        let server = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6110);
+        let peer = |port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        assert_eq!(tcp_owner(table, peer(0xA1B2), server), Some(1000));
+        assert_eq!(tcp_owner(table, peer(0xC3D4), server), Some(1001), "another account's browser");
+        assert_eq!(tcp_owner(table, peer(0xE5F6), server), None, "a closed socket has no owner");
+        assert_eq!(tcp_owner(table, peer(0x0102), server), None, "an ambiguous answer");
+        assert_eq!(tcp_owner(table, peer(0x0304), server), None, "an unreadable owner");
+        assert_eq!(tcp_owner(table, peer(0x0506), server), None, "no such connection");
+        assert_eq!(tcp_owner(table, server, peer(0xA1B2)), Some(1000), "the server's own end, asked the other way");
+        assert_eq!(tcp_owner(table, peer(0xA1B2), SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 6110)), None);
+    }
+
+    #[test]
+    fn a_confined_browser_is_given_a_one_time_link_and_never_the_token() {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+        let folder = Fixture::folder();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let server = listener.local_addr().unwrap();
+        let url = format!("http://{server}/#0123456789abcdef");
+        let opener = shell(&folder, r#"printf '%s\n' "$@" > argv"#);
+        let mut launch = Launch::link(opener, &url, Confinement::Flatpak).unwrap();
+        assert_eq!(launch.confined(), Some(Confinement::Flatpak));
+        let expires = launch.handoff.as_ref().unwrap().1;
+        assert!(launch.child.as_mut().unwrap().wait().unwrap().success());
+        assert_eq!(fs::read_dir(&folder.root).unwrap().count(), 1, "no page is written for a confined browser");
+
+        let argv = fs::read_to_string(folder.root.join("argv")).unwrap();
+        assert_eq!(argv.lines().count(), 1);
+        assert!(!argv.contains("0123456789abcdef"), "the session token stays out of the opener's arguments");
+        let code = argv.trim_end().strip_prefix(&format!("http://{server}/open/")).unwrap();
+        let nonce = Nonce::try_from(code.as_bytes()).unwrap();
+        assert!(code.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+
+        let _browser = TcpStream::connect(server).unwrap();
+        let (_accepted, peer) = listener.accept().unwrap();
+        let now = expires - LIFETIME;
+        assert_eq!(launch.redeem(&[b'0'; 64], peer, server, now), None, "another code");
+        assert_eq!(launch.redeem(&nonce, peer, server, expires), None, "an expired link");
+        let unknown = (Ipv4Addr::LOCALHOST, 1).into();
+        assert_eq!(launch.redeem(&nonce, unknown, server, now), None, "a connection with no known owner");
+        if cfg!(target_os = "linux") {
+            assert_eq!(launch.redeem(&nonce, peer, server, now), Some(url.clone()));
+            assert_eq!(launch.redeem(&nonce, peer, server, now), None, "the link works once");
+            assert_eq!(launch.poll(now), None, "nothing is left to hand over");
+        } else {
+            assert_eq!(launch.redeem(&nonce, peer, server, now), None, "only Linux can name a connection's owner");
+        }
+
+        let mut connected = Launch::link(shell(&folder, "exit 0"), &url, Confinement::Snap).unwrap();
+        connected.connected();
+        assert_eq!(connected.redeem(&nonce, peer, server, now), None, "the printed link was used first");
+        assert!(Launch::link(shell(&folder, "exit 0"), "http://127.0.0.1:1/", Confinement::Snap).is_err());
     }
 
     #[test]
