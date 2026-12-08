@@ -679,6 +679,12 @@ assert(made.direction == "vertical" and made.anchor_id == shell.block_id and mad
 near(made.ratio, 0.6)
 assert(made.layout.before.label == outline.label and made.layout.after.label == usage.label)
 near(1 - made.layout.ratio, 2 / 12)
+-- Before any client measures the tab, the rail has its share of the 35 rows
+-- that setup's preview assumes, as the preview shows it.
+sizes[shell.block_id] = nil
+actions.milo_layout(ctx)
+near(1 - splits[#splits].layout.ratio, 2 / 14)
+sizes[shell.block_id] = { owner = "client:phone", columns = 45, rows = 30 }
 profile_reply.stdout = "v1 b 0.40 0.70 2 ohu 100"
 actions.milo_layout(ctx)
 assert(splits[#splits].layout.label == outline.label and splits[#splits].direction == "vertical")

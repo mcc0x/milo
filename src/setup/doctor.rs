@@ -809,7 +809,7 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
     }
     out.push('\n');
 
-    let (live_width, usage_differs) = match live {
+    let (live_side, live_width, usage_differs) = match live {
         LiveSidebar::NotObserved(reason) => {
             writeln!(out, "Live sidebar: not observed ({reason})").unwrap();
             return false;
@@ -831,9 +831,18 @@ fn write_sidebar(out: &mut String, saved: &Layout, scope: Scope, live: LiveSideb
                 }
             }
             resume.report(out);
-            (width, usage_differs)
+            (side, width, usage_differs)
         }
     };
+    // A rail below the shell is sized by height and one beside it by width, so
+    // their sizes are not compared: the rail is simply not where it was saved.
+    if has_saved_sidebar && live_side.below() != saved.geometry.side.below() {
+        out.push_str(
+            "The live sidebar is not where the saved layout puts it.\n\
+             Run Milo: Arrange This Tab in Rex to rebuild it as saved.\n",
+        );
+        return true;
+    }
     // Ignore tiny changes in the width fraction that are beneath display precision.
     if has_saved_sidebar && ((width - live_width).abs() > 0.0005 || usage_differs) {
         out.push_str(
@@ -1302,6 +1311,13 @@ mod tests {
         assert!(below.contains("  Panes: outline\n"));
         assert!(below.contains("Live sidebar: 40.0% high, below the shell"));
         assert!(!below.contains("Autobalance"));
+        // A saved rail below the shell and a live one beside it, or the reverse,
+        // differ in where they are, not in size, whatever their shares.
+        for (saved, reply) in [(&phone, "ok l 0.4 absent - ok -"), (&phone, "ok r 0.2 absent - ok -")] {
+            let moved = sidebar(saved, Scope::Global, reply);
+            assert!(moved.contains("not where the saved layout puts it"), "{moved}");
+            assert!(!moved.contains("Autobalance"), "{moved}");
+        }
 
         for reply in ["ok r 0.33 2 2 ok -", "ok l 0.2 10 2 different -"] {
             let different = sidebar(&saved, Scope::Global, reply);

@@ -235,8 +235,10 @@ end
 
 -- The terminal rows a rail has, from the tab's: a rail below the shell has
 -- its share of them, a rail beside it all of them.
+-- Without a measured tab, a rail below has its share of the 35 rows setup's
+-- preview assumes. Doctor measures, and does not assume.
 local function rail_rows(side, width, rows)
-  if rows and side == "b" then return rows * width end
+  if side == "b" then return (rows or 35) * width end
   return rows
 end
 
@@ -1069,7 +1071,7 @@ local function diagnose(ctx, window, layer)
   local expected, different
   if selected.wanted.usage and (selected.wanted.outline or selected.wanted.history) then
     local _, tab_rows = tab_cells(ctx, layer, ctx.block_id, true)
-    local rows_in_rail = rail_rows(live.side, live.width, tab_rows)
+    local rows_in_rail = tab_rows and rail_rows(live.side, live.width, tab_rows)
     if rows_in_rail and rows_in_rail > 0 then
       local share = weights(selected, rows_in_rail)
       local target = rows_in_rail * share.usage / (share.usage + (share.outline or 0) + (share.history or 0))
