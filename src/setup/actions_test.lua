@@ -284,7 +284,7 @@ end
 -- host's Milo and that host's own folders, and every pane starts that Milo.
 do
   local back = on_studio()
-  local before = { splits = #splits, floats = #floats, closed = #closed, focus = #focus, named = #named }
+  local before = { splits = #splits, floats = #floats, closed = #closed, focus = #focus, named = #named, help_calls = help_calls }
   local helpers = studio.helpers
   local function last(kind)
     for i = #there, 1, -1 do
@@ -425,10 +425,11 @@ do
   end
   for i = #splits, before.splits + 1, -1 do splits[i] = nil end
   for i = #floats, before.floats + 1, -1 do floats[i] = nil end
-  for i = #closed, before.closed + 1, -1 do closed[i] = nil end
+  for i = #closed, before.closed + 1, -1 do closed[i], held[i] = nil, nil end
   for i = #focus, before.focus + 1, -1 do focus[i] = nil end
   for i = #named, before.named + 1, -1 do named[i] = nil end
   for i = #commands, 1, -1 do commands[i] = nil end
+  help_calls = before.help_calls
   back()
 end
 
