@@ -468,37 +468,47 @@ assert(#splits == 1 and math.abs(splits[1].layout.ratio - .6) < .000001 and #sav
 -- back each divider it finds at an even split. Then the tab as it is becomes
 -- the starting point, and the next change is remembered as usual.
 local kept_saves, kept_profile, kept_windows = saves, remembered, windows
-local function arrange_auto(profile)
-  splits, timers, saves, remembered, resizes = {}, {}, {}, profile, {}
-  windows = { tab("auto", "auto") }
-  processes = { auto = project }
+-- Arranges a new tab "auto", alone, or with `id` another one beside the tabs there are.
+local split_hook
+local function arrange_auto(profile, id)
+  if id then
+    splits = {}
+    windows[#windows + 1], processes[id] = tab(id, id), project
+  else
+    id = "auto"
+    splits, timers, saves, remembered, resizes = {}, {}, {}, profile, {}
+    windows = { tab("auto", "auto") }
+    processes = { auto = project }
+  end
+  local window = windows[#windows]
   on_split = function(args)
     -- Rex lays out the rail as asked; the stand-in's layout is { before, after, ratio = share }.
-    local layer = windows[1].layers[1]
-    local split_ids = { "auto-width" }
+    local layer = window.layers[1]
+    local split_ids = { id .. "-width" }
     local function grow(node)
       if node.ratio then
-        split_ids[#split_ids + 1] = "auto-" .. node.ratio
-        return { split = { split_id = "auto-" .. node.ratio, direction = "vertical", ratio = node.ratio,
+        split_ids[#split_ids + 1] = id .. "-" .. node.ratio
+        return { split = { split_id = id .. "-" .. node.ratio, direction = "vertical", ratio = node.ratio,
           before = grow(node[1]), after = grow(node[2]) } }
       end
-      local block = { block_id = "auto-" .. node.label, label = node.label, creator_name = "com.superlogical.terminal",
+      local block = { block_id = id .. "-" .. node.label, label = node.label, creator_name = "com.superlogical.terminal",
         flavor = "com.superlogical.terminal.shell", host_id = "host:local" }
       layer.blocks[#layer.blocks + 1] = block
       processes[block.block_id] = { child = { path = executable, cwd = "/my project" } }
       return { block_id = block.block_id }
     end
-    local rail, shell = grow(args.layout), { block_id = "auto" }
-    layer.layout = { split = { split_id = "auto-width", direction = "horizontal", ratio = args.ratio,
+    local rail, shell = grow(args.layout), { block_id = id }
+    layer.layout = { split = { split_id = id .. "-width", direction = "horizontal", ratio = args.ratio,
       before = args.side == "before" and rail or shell, after = args.side == "before" and shell or rail } }
     local ids = {}
     for i = 2, #layer.blocks do ids[#ids + 1] = layer.blocks[i].block_id end
+    if split_hook then split_hook() end
     return { block_ids = ids, split_ids = split_ids }
   end
-  created("auto")
+  created(id)
   on_split = nil
   assert(#splits == 1 and splits[1].ratio == 0.20)
-  return windows[1].layers[1].layout.split
+  return window.layers[1].layout.split
 end
 -- What the app makes of the rail: half the tab, and Outline, History and Usage in equal rows.
 local function evened(width)
@@ -522,6 +532,15 @@ local function saved_rows(width)
   local share, inner = rows(width)
   return math.abs(share - column) < 0.000001 and math.abs(inner - outline_rows) < 0.000001
 end
+-- The listener's tabs waiting for a view to take as their starting point.
+local function upvalue(fn, name)
+  for i = 1, math.huge do
+    local found, value = debug.getupvalue(fn, i)
+    if not found then return end
+    if found == name then return value end
+  end
+end
+local rebaselines = assert(upvalue(assert(upvalue(handlers.session_view_changed, "observe")), "rebaseline"))
 local function only_width_changed(save)
   return save[4]:gsub("^v1 l %S+", "") == save[5]:gsub("^v1 l %S+", "")
 end
@@ -767,14 +786,6 @@ assert(#resizes == 0 and #saves == 0)
 
 -- A session that ends without closing its tabs one by one leaves nothing
 -- behind for them, also when Rex could not show a tab as its two seconds ended.
-local function upvalue(fn, name)
-  for i = 1, math.huge do
-    local found, value = debug.getupvalue(fn, i)
-    if not found then return end
-    if found == name then return value end
-  end
-end
-local rebaselines = assert(upvalue(assert(upvalue(handlers.session_view_changed, "observe")), "rebaseline"))
 width = arrange_auto()
 changed()
 failing_views = 1
@@ -783,6 +794,73 @@ assert(next(rebaselines), "a tab Rex could not show waits for its next view")
 windows = {}
 handlers.session_destroyed({}, { session_id = "project" })
 assert(next(rebaselines) == nil, "an ended session keeps no tab waiting")
+
+-- The two seconds end after the tab's session has ended: nothing is left
+-- waiting for a view.
+width = arrange_auto()
+changed()
+windows = {}
+handlers.session_destroyed({}, { session_id = "project" })
+flush_saves()
+assert(next(rebaselines) == nil, "a tab of an ended session waits for no view")
+
+-- The two seconds end after the tab closed, while Rex cannot show the
+-- session: nothing is left waiting for a view.
+width = arrange_auto()
+changed()
+table.remove(windows, 1)
+handlers.window_closed({ session_id = "project" }, { window_id = "auto" })
+failing_views = 1
+flush_saves()
+failing_views = 0
+assert(next(rebaselines) == nil, "a closed tab waits for no view")
+
+-- Rex cannot show the tab just after Milo adds the sidebar, and another
+-- client swaps Outline and Usage meanwhile. Milo knows where it put each pane
+-- from the split it sent, so the tab is left alone.
+split_hook = function() failing_views = 1 end
+width = arrange_auto()
+split_hook, failing_views = nil, 0
+local outline_leaf2, usage_leaf2 = width.before.split.before.split.before, width.before.split.after
+outline_leaf2.block_id, usage_leaf2.block_id = usage_leaf2.block_id, outline_leaf2.block_id
+evened(width)
+changed()
+changed()
+close_auto()
+assert(#resizes == 0 and #saves == 0, "swapped panes do not get each other's sizes")
+
+-- Another client swaps the new tab's shell with the shell of a tab Milo
+-- arranged earlier. Neither tab holds Milo's new panes any more, so the
+-- watch ends: nothing is put back, and the earlier tab's drags are
+-- remembered as usual, also when the two seconds end.
+local earlier = arrange_auto()
+changed()
+flush_saves()
+local newer = arrange_auto(nil, "auto2")
+changed()
+local function leaf_of(node, id)
+  if node.block_id == id then return node end
+  return node.split and (leaf_of(node.split.before, id) or leaf_of(node.split.after, id))
+end
+local a, b = leaf_of(windows[1].layers[1].layout, "auto"), leaf_of(windows[2].layers[1].layout, "auto2")
+a.block_id, b.block_id = "auto2", "auto"
+local blocks_a, blocks_b = windows[1].layers[1].blocks, windows[2].layers[1].blocks
+blocks_a[1], blocks_b[1] = blocks_b[1], blocks_a[1]
+changed()
+earlier.ratio = 0.3
+changed()
+assert(#resizes == 0, "neither tab is Milo's to put back")
+flush_saves()
+assert(#saves == 1 and saves[1][4]:match("^v1 l 0%.200000 ") and saves[1][5]:match("^v1 l 0%.300000 "),
+  "a drag in the earlier tab is remembered")
+earlier.ratio = 0.35
+changed()
+flush_saves()
+assert(#saves == 2 and saves[2][4]:match("^v1 l 0%.300000 ") and saves[2][5]:match("^v1 l 0%.350000 "))
+assert(newer.ratio == 0.20 and next(rebaselines) == nil)
+table.remove(windows, 2)
+handlers.window_closed({ session_id = "project" }, { window_id = "auto2" })
+close_auto()
 
 saves, remembered, windows, timers = kept_saves, kept_profile, kept_windows, {}
 

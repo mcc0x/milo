@@ -572,7 +572,7 @@ local function make_rail(ctx, selected, cwd, shell, root, rows, trial)
   local before = selected.side == "l"
   local made, err = split(ctx, root, direction, before, selected.width, rail)
   local asked = { direction = direction, ratio = before and selected.width or 1 - selected.width,
-    before = before and sizes or {}, after = before and {} or sizes }
+    before = before and sizes or { shell = true }, after = before and { shell = true } or sizes }
   return made, ordered, err, asked
 end
 
@@ -887,13 +887,13 @@ if ... == "listener" then
   -- then "b" or "a" per side), the ratio asked for, whether it sits where an
   -- even split puts it (within 1e-9: Rex reports 0.5 and 2/3 as exact doubles),
   -- and the blocks on each side for a session.resize_pane request. Nil if the
-  -- tab no longer holds the panes Milo made (`asked.blocks`) in that shape,
-  -- each where it was the first time this was asked (`asked.leaves`).
+  -- tab no longer holds the panes Milo made in that shape, each in the place
+  -- Milo put it (`asked.leaves`, by path).
   local function drifted(window, asked)
     if window.zoomed_block_id or #(window.layers or {}) ~= 1 then return end
     local layer = tiled(window)
     if not layer then return end
-    local dividers, pinning = {}, false
+    local dividers = {}
     local function first(node)
       while node.split do node = node.split.before end
       return node.block_id
@@ -908,12 +908,7 @@ if ... == "listener" then
     end
     local function walk(node, want, path)
       if not node then return false end
-      if not want.direction then
-        local id = node.block_id
-        if not id or not asked.blocks[id] then return false end
-        if pinning then asked.leaves[path] = id end
-        return asked.leaves[path] == id
-      end
+      if not want.direction then return node.block_id ~= nil and asked.leaves[path] == node.block_id end
       local split = node.split
       if not split or split.direction ~= want.direction or not fraction(split.ratio) then return false end
       if split.ratio ~= want.ratio then
@@ -925,11 +920,7 @@ if ... == "listener" then
       end
       return walk(split.before, want.before, path .. "b") and walk(split.after, want.after, path .. "a")
     end
-    -- The first call pins which pane sits at each place; later ones need the same.
-    pinning = not asked.leaves
-    if pinning then asked.leaves = {} end
     if walk(layer.layout, asked, "") then return dividers end
-    if pinning then asked.leaves = nil end
   end
 
   local memory = { snapshot = snapshot, directories = directories, save = save, drifted = drifted }
@@ -1089,10 +1080,23 @@ if ... == "listener" then
         if current then
           local made, _, _, sizes = make_rail(ctx, selected, cwd, ctx.block_id, ctx.block_id, rows)
           if made and made.block_ids and made.block_ids[1] then
-            -- Only these panes, the shell and the rail Milo made, are Milo's to put back.
+            -- Only these panes, the shell and the rail Milo made, are Milo's to put
+            -- back, each in the place Milo put it. Rex lists the new blocks in
+            -- the order of the layout sent, top to bottom.
             asked = sizes
-            asked.blocks = { [ctx.block_id] = true }
-            for _, id in ipairs(made.block_ids) do asked.blocks[id] = true end
+            asked.blocks, asked.leaves = { [ctx.block_id] = true }, {}
+            local next_block = 1
+            local function place(node, path)
+              if node.direction then return place(node.before, path .. "b") and place(node.after, path .. "a") end
+              local id = ctx.block_id
+              if not node.shell then
+                id, next_block = made.block_ids[next_block], next_block + 1
+                if not id then return false end
+              end
+              asked.blocks[id], asked.leaves[path] = true, id
+              return true
+            end
+            if not place(asked, "") or made.block_ids[next_block] then asked = nil end
           end
         end
         return true, asked

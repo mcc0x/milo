@@ -194,32 +194,41 @@ local function pane_changed(ctx, event)
   retitle(window_id)
 end
 
--- Tabs the listener has just arranged, with the sizes it asked for, found by
--- the panes Milo made: a tab moved to another session keeps them and its
--- watch. Rex for Mac's Autobalance splits evens out new panes right after they
--- open. That is not a resize anyone chose, so for two seconds after Milo adds
--- the sidebar nothing in the tab is remembered, and each divider found at an
--- even split is put back, as the app then keeps it. A drag in those two
--- seconds is not remembered either. When they are over, the tab as it then is
--- becomes the starting point, and the next change is remembered as usual. A
--- listener that restarts in between forgets the tab, so the app's balancing is
--- then remembered as on Rex without this.
-local watched, rebaseline = {}, {}
+-- Tabs the listener has just arranged, with the sizes it asked for. A tab is
+-- found by the panes Milo made: the one that holds every one of them, so a tab
+-- moved to another session keeps its watch. Rex for Mac's Autobalance splits
+-- evens out new panes right after they open. That is not a resize anyone
+-- chose, so for two seconds after Milo adds the sidebar nothing in the tab is
+-- remembered, and each divider found at an even split is put back, as the app
+-- then keeps it. A drag in those two seconds is not remembered either. When
+-- they are over, the tab as it then is becomes the starting point, and the
+-- next change is remembered as usual. A tab that holds only some of the panes
+-- ends the watch: no tab is Milo's to put back then. A listener that restarts
+-- in between forgets the tab, so the app's balancing is then remembered as on
+-- Rex without this.
+local watches, rebaseline = {}, {}
 local settle_seconds = 2
 
--- The watch on a window, if it holds panes Milo arranged and is still watched.
+-- The watch on a window that holds all of its panes. A window that holds only
+-- some of a watch's panes ends that watch.
 local function watch_of(window)
+  local present = {}
   for _, layer in ipairs(window.layers or {}) do
-    for _, block in ipairs(layer.blocks or {}) do
-      local entry = watched[block.block_id]
-      if entry then return entry end
+    for _, block in ipairs(layer.blocks or {}) do present[block.block_id] = true end
+  end
+  for entry in pairs(watches) do
+    local all, some = true, false
+    for block_id in pairs(entry.asked.blocks) do
+      if present[block_id] then some = true else all = false end
     end
+    if all then return entry end
+    if some then watches[entry] = nil end
   end
 end
 
 -- Take the window as it is now as the baseline, without comparing it with
 -- anything. If Rex cannot show the session now, the next view that has the
--- window does. A window that is gone needs no baseline.
+-- window does.
 local function take_baseline(session_id, window_id)
   local view = rex.session.view{ session_id = session_id }
   local last = sessions[session_id]
@@ -234,17 +243,26 @@ end
 local function watch(session_id, window_id, asked)
   if not rex.after or not memory.drifted then return end
   local entry = { asked = asked, restored = {}, session_id = session_id, window_id = window_id }
-  for block_id in pairs(asked.blocks) do watched[block_id] = entry end
-  -- Pin which pane sits where now, before anyone could swap them.
-  local view = rex.session.view{ session_id = session_id }
-  local window = view and find_window(view, window_id)
-  if window then memory.drifted(window, asked) end
+  watches[entry] = true
   rex.after(settle_seconds, function()
-    for block_id, found in pairs(watched) do
-      if found == entry then watched[block_id] = nil end
+    -- A tab that closed, and that no view has found since, needs no baseline.
+    if not watches[entry] or entry.closed then
+      watches[entry] = nil
+      return
     end
+    watches[entry] = nil
     take_baseline(entry.session_id, entry.window_id)
   end)
+end
+
+-- A watched tab closed or its session ended: a move to another session
+-- opens it again there, and the next view of it picks the watch up.
+local function watched_tab_closed(session_id, window_id)
+  for entry in pairs(watches) do
+    if (not session_id or entry.session_id == session_id) and (not window_id or entry.window_id == window_id) then
+      entry.closed = true
+    end
+  end
 end
 
 -- One divider at a time, each read afresh just before it moves, so that a
@@ -292,7 +310,7 @@ local function observe(session_id, revision)
     local after = memory.snapshot(window)
     local entry = watch_of(window)
     if entry then
-      entry.session_id, entry.window_id = session_id, id
+      entry.session_id, entry.window_id, entry.closed = session_id, id, nil
       restore(session_id, id, entry)
     end
     local fresh = rebaseline[id]
@@ -474,8 +492,8 @@ rex.on("window_closed", function(ctx, event)
   for block, tab in pairs(waiting[ctx.session_id] or {}) do
     if tab.window_id == event.window_id then forget(ctx.session_id, block) end
   end
-  -- A tab moved to another session is closed here and keeps its watch there.
   rebaseline[event.window_id] = nil
+  watched_tab_closed(ctx.session_id, event.window_id)
   if pending[event.window_id] then flush() end
 end)
 
@@ -486,6 +504,7 @@ rex.on("session_destroyed", function(_, event)
     for window_id, session_id in pairs(rebaseline) do
       if session_id == id then rebaseline[window_id] = nil end
     end
+    watched_tab_closed(id)
     drop_titles(id)
   end
   if next(pending) then flush() end
