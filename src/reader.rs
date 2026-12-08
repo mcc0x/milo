@@ -35,6 +35,7 @@ use crate::diff::{Line, LineKind};
 use crate::git::{Commit, CommitVersion, Kind, PendingFile, Repo};
 use crate::help::{self, Page};
 use crate::keys::{Direction, Key};
+use crate::link::Openable;
 use crate::native::{self, Action};
 use crate::pane::{After, Pane};
 use crate::picture::Picture;
@@ -120,6 +121,8 @@ pub struct Reader {
     icons: IconMode,
     /// Whether the heading names the file as a link that Rex can open.
     file_links: bool,
+    /// Whether Open would open the file, as last checked.
+    openable: Openable,
     preference_note: Option<&'static str>,
     /// What happened to the working file.
     kind: Kind,
@@ -618,6 +621,7 @@ impl Reader {
             path,
             icons: look.icons,
             file_links: look.file_links,
+            openable: Openable::default(),
             preference_note,
             kind: Kind::None,
             body: Body::Note("Git did not answer."),
@@ -1002,6 +1006,7 @@ impl Pane for Reader {
     }
 
     fn filesystem_changed(&mut self) {
+        self.openable.forget();
         if self.editor.is_none()
             && let Source::Working(work) = &mut self.source
         {
@@ -1011,6 +1016,7 @@ impl Pane for Reader {
     }
 
     fn check(&mut self) -> bool {
+        self.openable.forget();
         // Nothing on disk changes the draft view. Saving checks the held file
         // independently, and closing the editor refreshes the diff.
         if self.editor.is_some() {
@@ -1026,6 +1032,7 @@ impl Pane for Reader {
     }
 
     fn check_with_watcher(&mut self, _watching: bool, _started: Instant) -> bool {
+        self.openable.forget();
         match self.start_text_refresh() {
             Some(settled) => settled,
             None => self.check(),

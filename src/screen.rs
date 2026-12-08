@@ -410,13 +410,14 @@ impl Screen {
 
     pub fn clear(&mut self) {
         self.cur.fill(BLANK);
-        if let Some(links) = &mut self.links
-            && links.full()
-        {
-            // The numbers on the terminal's cells stop meaning anything, so every cell is written again.
-            links.forget();
-            for cell in &mut self.prev {
-                cell.link = UNKNOWN_LINK;
+        if let Some(links) = &mut self.links {
+            links.start_frame();
+            if links.full() {
+                // The numbers on the terminal's cells stop meaning anything, so every cell is written again.
+                links.forget();
+                for cell in &mut self.prev {
+                    cell.link = UNKNOWN_LINK;
+                }
             }
         }
         if std::mem::take(&mut self.marks_flushed) {
@@ -425,6 +426,22 @@ impl Screen {
         self.marks.clear();
         self.pictures.wanted.clear();
         self.pictures.data.clear();
+    }
+
+    /// Whether files in the project at `root` may be links now: this screen
+    /// draws links, and what shows it is known to be allowed to follow them.
+    pub(crate) fn links_allowed_in(&mut self, root: &std::path::Path) -> bool {
+        self.links.as_mut().is_some_and(|links| links.allowed_in(root))
+    }
+
+    /// Takes one of this frame's few file checks; false when none is left.
+    pub(crate) fn take_link_check(&mut self) -> bool {
+        self.links.as_mut().is_some_and(Links::take_check)
+    }
+
+    /// When the links drawn may next be wrong, and the frame should be drawn again.
+    pub(crate) fn links_due(&mut self, now: Instant) -> Option<Instant> {
+        self.links.as_mut()?.due(now)
     }
 
     /// Makes the cells of a span a link to `file`, an absolute path, without

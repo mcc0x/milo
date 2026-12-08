@@ -614,6 +614,34 @@ fn a_commit_names_its_files_as_links_to_the_worktree_but_not_a_removed_one() {
     assert!(links_on(&screen, "new name.txt").iter().all(Option::is_none), "turned off");
 }
 
+/// A past commit links only the files that Open would open in the worktree
+/// now: not a script, a link, or a file whose folder has since become a link.
+#[cfg(unix)]
+#[test]
+fn a_past_commit_links_only_files_open_would_open_now() {
+    let f = Fixture::new();
+    crate::link::tests::write_refused_and_notes(&f);
+    f.write("docs/inner.md", "kept\n");
+    f.commit("everything");
+    std::fs::rename(f.root.join("docs"), f.root.join("kept")).unwrap();
+    std::os::unix::fs::symlink("kept", f.root.join("docs")).unwrap();
+    f.commit("docs become a link");
+    let mut history = open(&f).with_appearance(&Preferences { icons: IconMode::Plain, ..Preferences::default() });
+    history.key(Key::Down);
+    history.key(Key::Enter);
+    let mut screen = Screen::linked(40, 14);
+    history.draw(&mut screen);
+    let rows = screen.text();
+    let names = ["docs/inner.md", "link.md", "linked", "notes.md", "passwd.md", "real/inner.md", "run.command"];
+    let root = Repo::open(&f.root).unwrap().root;
+    for name in names {
+        let shown = name.rsplit_once('/').map_or(name.to_owned(), |(dir, file)| format!("{file} {dir}"));
+        let links = links_on(&screen, &shown);
+        let expected = matches!(name, "notes.md" | "real/inner.md").then(|| link_to(&root.join(name)));
+        assert_eq!(links.into_iter().find(Option::is_some).flatten(), expected, "{name}: {rows:?}");
+    }
+}
+
 #[test]
 fn a_file_in_the_first_commit_has_only_additions() {
     let f = Fixture::new();

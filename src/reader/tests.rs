@@ -452,6 +452,36 @@ fn the_heading_names_the_working_file_as_a_link_and_a_commit_version_as_none() {
     assert!((0..screen.w).all(|x| screen.link_at(x, 0).is_none()), "a commit's version is not on disk");
 }
 
+/// The heading of a file the Reader opens is a link only where Open would open it.
+#[cfg(unix)]
+#[test]
+fn the_heading_links_no_script_link_or_file_through_a_linked_folder() {
+    let f = Fixture::new();
+    crate::link::tests::write_refused_and_notes(&f);
+    f.commit("first");
+    let heading_link = |reader: &mut Reader| {
+        let mut screen = Screen::linked(40, 6);
+        reader.draw(&mut screen);
+        (0..screen.w).find_map(|x| screen.link_at(x, 0).map(str::to_owned))
+    };
+    let mut shown = Vec::new();
+    for name in crate::link::tests::REFUSED {
+        if let Some(mut reader) = Reader::open(&f.root.join(name)) {
+            assert_eq!(heading_link(&mut reader), None, "{name}");
+            shown.push(name);
+        }
+    }
+    assert_eq!(shown, crate::link::tests::REFUSED, "each is shown, or a notice is");
+    let mut reader = Reader::open(&f.root.join("notes.md")).unwrap();
+    assert!(heading_link(&mut reader).is_some_and(|url| url.ends_with("/notes.md")));
+
+    // Replaced by a link to a script, the file stops being a link once the reader looks again.
+    std::fs::remove_file(f.root.join("notes.md")).unwrap();
+    std::os::unix::fs::symlink("run.command", f.root.join("notes.md")).unwrap();
+    reader.check();
+    assert_eq!(heading_link(&mut reader), None);
+}
+
 #[test]
 fn a_long_run_of_combining_marks_does_not_hide_later_text_on_the_same_line() {
     let f = Fixture::folder();

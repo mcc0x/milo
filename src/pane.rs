@@ -706,6 +706,8 @@ fn pane_loop(start: Start<'_>, open: &Open<'_>, terminal: &mut Session, screen: 
         } else if screen.picture_redraw_due().is_some_and(|due| due <= Instant::now()) {
             screen.resume_pictures();
             redraw = true;
+        } else if screen.links_due(Instant::now()).is_some_and(|due| due <= Instant::now()) {
+            redraw = true;
         }
         if std::mem::take(&mut redraw) {
             let want_motion = pane.tracks_hover() || help.is_some();
@@ -753,6 +755,7 @@ fn pane_loop(start: Start<'_>, open: &Open<'_>, terminal: &mut Session, screen: 
             .into_iter()
             .chain(frame_due.map(|due: Instant| due.saturating_duration_since(now)))
             .chain(screen.picture_redraw_due().map(|due| due.saturating_duration_since(now)))
+            .chain(screen.links_due(now).map(|due| due.saturating_duration_since(now)))
             .min();
         let timeout_ms = wait.map_or(-1, milliseconds);
         terminal.keep_pastes(help.is_none() && pane.editing());

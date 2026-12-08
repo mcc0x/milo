@@ -1,7 +1,7 @@
 //! Draws the file, its patch marks and its headings.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Instant;
 
 use super::changes::{Fold, Row};
@@ -647,17 +647,18 @@ impl Reader {
         }
         x += s.put_middle(x, 0, room.saturating_sub(x), name, Style::PLAIN.bold());
         let dir_width = s.put_fit(x + 2, 0, room.saturating_sub(x + 2), dir, FAINT);
-        if let Some(file) = self.linked_file() {
+        if let Some((root, relative)) = self.linked_file() {
             let end = if dir_width > 0 { x + 2 + dir_width } else { x };
-            s.link_file(start, 0, end - start, &file);
+            self.openable.link(s, start, 0, end - start, root, relative);
         }
     }
 
-    /// The file on disk the heading names, as a link: a working file that is
-    /// still there, never a commit's version or a name a patch gave.
-    fn linked_file(&self) -> Option<PathBuf> {
+    /// The file on disk the heading names, as a link, in its project: a
+    /// working file that is still there and that Open would open, never a
+    /// commit's version or a name a patch gave.
+    fn linked_file(&self) -> Option<(&Path, &Path)> {
         let Source::Working(work) = &self.source else { return None };
-        (self.file_links && self.kind != Kind::Deleted).then(|| work.repo.root.join(&work.relative))
+        (self.file_links && self.kind != Kind::Deleted).then_some((work.repo.root.as_path(), work.relative.as_path()))
     }
 
     fn draw_details(&self, s: &mut Screen) -> usize {

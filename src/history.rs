@@ -24,6 +24,7 @@ use crate::actions::CopyText;
 use crate::git::{Commit, CommitFilesError, DiffFiles, HistoryVersion, Repo};
 use crate::help::{HintHits, Page};
 use crate::keys::Key;
+use crate::link::Openable;
 use crate::pane::{After, Pane};
 use crate::preferences::{IconMode, Preferences, ProjectMode};
 use crate::reader::{OpenReader, Reader};
@@ -193,6 +194,8 @@ pub struct History {
     text_git_marks: bool,
     /// Whether file rows are links that Rex can open.
     file_links: bool,
+    /// Which of the files drawn Open would open in the worktree now, as last checked.
+    openable: Openable,
     promotion: Option<(ProjectMode, Option<&'static str>)>,
     opener: OpenReader,
     reading: Option<Reader>,
@@ -232,6 +235,7 @@ impl History {
             icons: if cfg!(test) { IconMode::Plain } else { IconMode::Nerd },
             text_git_marks: false,
             file_links: true,
+            openable: Openable::default(),
             promotion: None,
             opener: OpenReader::new(inside_rex),
             reading: None,
@@ -302,6 +306,7 @@ impl History {
     /// Shows the repository as just read: its commits if they moved, or else
     /// the same ones with the uncommitted work and the open commit's files of now.
     fn take_in(&mut self, commits: Option<Vec<Commit>>, patience: Duration) {
+        self.openable.forget();
         let selected = self.selected();
         let uncommitted = self.repo.uncommitted_count();
         if let Some(commits) = commits {
@@ -562,6 +567,7 @@ impl Pane for History {
     }
 
     fn check(&mut self) -> bool {
+        self.openable.forget();
         if self.reading.is_some() {
             return true;
         }
@@ -578,6 +584,11 @@ impl Pane for History {
 
     fn unfinished_check(&self) -> Option<RawFd> {
         self.refresh.as_ref().map(refresh::Running::fd)
+    }
+
+    fn filesystem_changed(&mut self) {
+        // A file a past commit names may since have been replaced or removed.
+        self.openable.forget();
     }
 
     fn finish_check(&mut self) -> Option<bool> {

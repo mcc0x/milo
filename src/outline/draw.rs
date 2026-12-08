@@ -403,7 +403,7 @@ impl Outline {
             if let Some(root) = self.link_root()
                 && node.kind != Kind::Deleted
             {
-                s.link_file(start, y, x + used - start, &root.join(&*node.path));
+                self.openable.link(s, start, y, x + used - start, root, std::path::Path::new(&*node.path));
             }
         }
     }
@@ -461,7 +461,7 @@ impl Outline {
                 }
                 let left = x + 1;
                 let used = ui::file_name(s, left, y0 + row, width - 2, &files[i], self.icons, self.text_git_marks);
-                ui::link_file_name(s, left, y0 + row, used, &files[i], self.link_root());
+                ui::link_file_name(s, (left, y0 + row, used), &files[i], &self.openable, self.link_root());
                 layout.strip_hits.push(StripHit { x: left..left + used, file: i });
             }
             x += width;
