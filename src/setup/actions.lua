@@ -742,7 +742,7 @@ local function choose_panes(ctx, args)
     if not (rex.ui and rex.ui.pick) then
       raise("This Rex version cannot ask which panes to show. Run Milo: Add the Outline, Add the History or Add the Usage instead.")
     end
-    local ticked = live and live.present or effective(cwd).wanted
+    local ticked = live and live.present or effective(host_of(ctx), cwd).wanted
     local items = {}
     for i, item in ipairs(pane_items) do
       items[i] = { id = item.id, title = item.title, subtitle = item.subtitle, icon = item.icon,
@@ -781,13 +781,15 @@ local function choose_panes(ctx, args)
     end
     return rail
   end
+  -- The person asked for these panes to close, so Undo Close can bring them back.
+  local hold = live and undo_close_hold() or nil
   live = unchanged_rail(true)
   if live then
     for _, role in ipairs(roles) do
       local block = live.present[role]
       if block and not wanted[role] then
         unchanged_rail()
-        if not close_block(ctx, block) then raise("Rex could not close the " .. role .. " pane.") end
+        if not close_block(ctx, block, hold) then raise("Rex could not close the " .. role .. " pane.") end
         asked.present[role] = nil
       end
     end

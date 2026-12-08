@@ -258,7 +258,7 @@ do
     .. "Install milo 9.9.9 on that host, on the search path of its login shell."
   studio.installed = false
   refused_everywhere(no_milo)
-  assert(#there == 30)
+  assert(#there == 32)
   for _, ran in ipairs(there) do
     assert(#ran.argv == 3 and ran.argv[1] == "milo" and ran.argv[2] == "host-call" and ran.argv[3] == "9.9.9")
     assert(ran.options.env == nil and ran.options.block == nil and ran.options.cwd == nil)
@@ -728,10 +728,14 @@ local full_rail = tree("horizontal", 0.8, leaf(shell),
   tree("vertical", 0.6, leaf(outline), tree("vertical", 0.8, leaf(history), leaf(usage))))
 tiled.layout, tiled.blocks = full_rail, { shell, outline, history, usage }
 answer_panes{ "outline" }
+-- The person asked for those panes to close, so Undo Close can bring them back.
+help_reply = preview_help
 actions.milo_choose_panes(ctx)
+help_reply = nil
 assert(ticked() == "outline,history,usage")
 assert(#closed == close_before + 2 and closed[close_before + 1] == history.block_id
   and closed[close_before + 2] == usage.block_id and #splits == split_before + 1)
+assert(held[close_before + 1] == 60 and held[close_before + 2] == 60)
 close_before = #closed
 tiled.layout = tree("horizontal", 0.8, leaf(shell), tree("vertical", 0.96, leaf(outline), leaf(usage)))
 tiled.blocks = { shell, outline, usage }
