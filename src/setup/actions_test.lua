@@ -323,6 +323,11 @@ do
   helpers["tab-title"] = function() return "studio project\n" end
   assert(actions.milo_name_session(remote) == "Named this session studio project.")
   assert(named[#named].label == "studio project" and last("tab-title").argv[5] == "name")
+  for _, said in ipairs({ "studio\27]52;c;aGk=\7\n", "studio\rproject\n", string.rep("x", 201) .. "\n" }) do
+    helpers["tab-title"] = function() return said end
+    done = pcall(actions.milo_name_session, remote)
+    assert(not done and named[#named].label == "studio project", said)
+  end
   helpers["tab-title"] = function() return "", "milo: Not in a Git project\27[31m\tred\nmore", 1 end
   done, err = pcall(actions.milo_name_session, remote)
   assert(not done and err == "milo: Not in a Git project[31mred", tostring(err))

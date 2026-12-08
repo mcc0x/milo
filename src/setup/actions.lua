@@ -1300,7 +1300,9 @@ local function name_session(ctx)
   local _, cwd = anchor(ctx, window, true)
   if not cwd then raise("no_shell") end
   local reply = host_of(ctx).run({ "tab-title", "name", cwd }, 3)
-  local label = (reply and reply.ok and reply.stdout or ""):match("^([^\n]+)\n$")
+  -- A line of plain text, as a session's label is: no control characters, and short.
+  local label = (reply and reply.ok and reply.stdout or ""):match("^([^%c]+)\n$")
+  if label and #label > 200 then label = nil end
   if not label then
     raise(reply and reply.stderr and reply.stderr:match("[^\r\n]+") or "Could not name this session.")
   end
