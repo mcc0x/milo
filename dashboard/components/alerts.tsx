@@ -220,7 +220,7 @@ export default function Alerts() {
 
   function forgetTelegramLocally() {
     confirm(`Forget Telegram on ${forgetHost}?`,
-      `This removes the saved Telegram connection and stops its forwarding on ${forgetHost}. Discord is not changed. ` +
+      `This removes the saved Telegram connection and stops its forwarding on ${forgetHost}. Other destinations are not changed. ` +
       "It does not revoke the connection on the relay. If the original relay is still available, send /stop to Milo’s bot " +
       "in the original chat to revoke all Milo connections to that chat.",
       localForgetLabel, () => {
