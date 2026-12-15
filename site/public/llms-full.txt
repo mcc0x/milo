@@ -19,16 +19,16 @@ Source: https://github.com/mcc0x/milo/blob/main/README.md
   <a href="https://github.com/mcc0x/milo/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4178a6"></a>
 </p>
 
-Review agent edits in your terminal: a live Git file tree, diffs, commit history and usage limits. Milo runs on Apple Silicon macOS, Linux x86-64 and native Windows x64, on its own or inside [Rex](https://www.superlogical.com/rex). Saved pane layouts, alert forwarding and Discord presence need a supported Rex session.
+Review agent edits in your terminal: a live Git file tree, diffs, commit history and usage limits. Milo runs on Apple Silicon macOS, Linux x86-64 and ARM64, and native Windows x64, on its own or inside [Rex](https://www.superlogical.com/rex). Saved pane layouts, alert forwarding and Discord presence need a supported Rex session.
 
 ## Install
 
-The [v0.2.1 release](https://github.com/mcc0x/milo/releases/tag/v0.2.1) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
+The [v0.2.2 release](https://github.com/mcc0x/milo/releases/tag/v0.2.2) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
 
 | Platform | Install |
 | --- | --- |
 | Apple Silicon, macOS 13 or later | `brew install mcc0x/milo/milo` or the [release installer](https://github.com/mcc0x/milo/blob/main/docs/setup.md#macos) |
-| Linux x86-64, glibc 2.35 or later | [Linux binary and shell installer](https://github.com/mcc0x/milo/blob/main/docs/setup.md#linux) |
+| Linux x86-64 or ARM64 | [Linux binary and shell installer](https://github.com/mcc0x/milo/blob/main/docs/setup.md#linux) |
 | Native Windows x64 | [Windows executable and PowerShell installer](https://github.com/mcc0x/milo/blob/main/docs/setup.md#windows) |
 
 The installers verify the binary against a pinned SHA-256 checksum. The same steps are on the [install page](https://usemilo.net/install/). See [setup and removal](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) for verification, upgrades, uninstalling and source builds, or [Homebrew troubleshooting](https://github.com/mcc0x/milo/blob/main/docs/setup.md#when-homebrew-and-milo-disagree) if your shell still runs an old copy.
@@ -43,7 +43,7 @@ Run `milo web` in your project to open the [settings dashboard](https://github.c
 
 Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord, Telegram or ntfy, or show Discord presence. To configure [another Rex host](https://github.com/mcc0x/milo/blob/main/docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
 
-**[Anonymous usage counts](https://github.com/mcc0x/milo/blob/main/docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.1 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
+**[Anonymous usage counts](https://github.com/mcc0x/milo/blob/main/docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.2 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
 
 [Alert forwarding](https://github.com/mcc0x/milo/blob/main/docs/setup.md#mirror-rex-alerts) reconnects when Rex returns, but an explicit pause stays paused. Lifecycle notices are optional for each destination. A separate opt-in adds a verified Rex session label to ordinary alerts. Both choices are off by default.
 
@@ -153,7 +153,7 @@ Source: https://github.com/mcc0x/milo/blob/main/docs/setup.md
 
 ## Install
 
-Use the [v0.2.1 release](https://github.com/mcc0x/milo/releases/tag/v0.2.1) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.2.1/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
+Use the [v0.2.2 release](https://github.com/mcc0x/milo/releases/tag/v0.2.2) for the files below. Download from that release and compare each downloaded file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/mcc0x/milo/releases/download/v0.2.2/SHA256SUMS) before running the installer. These checks detect a mismatched download; they don’t replace getting the files from the official release.
 
 ### macOS
 
@@ -163,7 +163,7 @@ On Apple Silicon with macOS 13 or later, install from the Homebrew tap:
 brew install mcc0x/milo/milo
 ```
 
-Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.2.1/install.sh), check its hash and run it:
+Or download [install.sh](https://github.com/mcc0x/milo/releases/download/v0.2.2/install.sh), check its hash and run it:
 
 ```sh
 shasum -a 256 install.sh
@@ -186,24 +186,22 @@ If Brew lists the expected version but the shell still finds a script- or source
 
 ### Linux
 
-On x86-64 Linux with glibc 2.35 or later, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.2.1/install-linux.sh) and [milo-x86_64-unknown-linux-gnu](https://github.com/mcc0x/milo/releases/download/v0.2.1/milo-x86_64-unknown-linux-gnu) in the same directory. Check both hashes, then run the script there:
+On x86-64 or ARM64 Linux, save [install-linux.sh](https://github.com/mcc0x/milo/releases/download/v0.2.2/install-linux.sh) and the executable for your machine in the same directory: [milo-x86_64-unknown-linux-musl](https://github.com/mcc0x/milo/releases/download/v0.2.2/milo-x86_64-unknown-linux-musl) for x86-64 or [milo-aarch64-unknown-linux-musl](https://github.com/mcc0x/milo/releases/download/v0.2.2/milo-aarch64-unknown-linux-musl) for ARM64. Check both hashes, then run the script there:
 
 ```sh
-sha256sum install-linux.sh milo-x86_64-unknown-linux-gnu
+sha256sum install-linux.sh milo-$(uname -m)-unknown-linux-musl
 sh install-linux.sh
 ```
 
 The installer verifies the adjacent binary before placing it in `~/.local/bin` by default. To upgrade, repeat the steps with both files from the newer release. If `milo` isn’t on your PATH, run `~/.local/bin/milo`.
 
-The release is qualified for standalone use on glibc x86-64, not musl, WSL or other architectures. It does not qualify Linux-hosted Rex.
+Both executables are static: they need no particular C library or version, so they run on older glibc distributions and on musl ones such as Alpine. `install-linux.sh` picks the one for your machine and upgrades an existing install in place, including one of the earlier glibc build. The release is qualified for standalone use on x86-64 and ARM64, not WSL. It does not qualify Linux-hosted Rex.
 
-The next release replaces that binary with two static ones, `milo-x86_64-unknown-linux-musl` for x86-64 and `milo-aarch64-unknown-linux-musl` for ARM64. They need no particular C library or version, so they run on older glibc distributions and on musl ones such as Alpine. Its `install-linux.sh` picks the one for your machine and upgrades an existing install in place.
-
-Milo also runs programs it doesn’t ship. History, change marks and branch review need Git 2.31 or later. OpenCode and OMP usage need SQLite 3.37 or later at `/usr/bin/sqlite3`. Alerts and account usage need `/usr/bin/curl`, and video in the Reader needs `ffprobe` and `ffmpeg` in `/usr/bin`. Ubuntu 22.04, Debian 12, Fedora, Arch, openSUSE Leap 15.6, Alpine 3.16 and their later releases package new enough versions. Ubuntu 20.04 and Debian 11 ship an older Git, and RHEL 8 and 9 and their rebuilds an older SQLite. NixOS keeps none of them at those paths. From the next release, `milo doctor` names the Git, SQLite and curl it finds and says what a missing or older one turns off.
+Milo also runs programs it doesn’t ship. History, change marks and branch review need Git 2.31 or later. OpenCode and OMP usage need SQLite 3.37 or later at `/usr/bin/sqlite3`. Alerts and account usage need `/usr/bin/curl`, and video in the Reader needs `ffprobe` and `ffmpeg` in `/usr/bin`. Ubuntu 22.04, Debian 12, Fedora, Arch, openSUSE Leap 15.6, Alpine 3.16 and their later releases package new enough versions. Ubuntu 20.04 and Debian 11 ship an older Git, and RHEL 8 and 9 and their rebuilds an older SQLite. NixOS keeps none of them at those paths. `milo doctor` names the Git, SQLite and curl it finds and says what a missing or older one turns off.
 
 ### Windows
 
-On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.2.1/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.2.1/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
+On native Windows x64, save [install-windows.ps1](https://github.com/mcc0x/milo/releases/download/v0.2.2/install-windows.ps1) and [milo-x86_64-pc-windows-msvc.exe](https://github.com/mcc0x/milo/releases/download/v0.2.2/milo-x86_64-pc-windows-msvc.exe) in the same folder. In PowerShell, open that folder, check both hashes, then run the verified script:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -Path .\install-windows.ps1, .\milo-x86_64-pc-windows-msvc.exe
@@ -238,7 +236,7 @@ Choose **Terminal settings** for local preferences; you do not need to arrange a
 
 ## Anonymous usage counts
 
-Counts are on by default in the v0.2.1 release binaries, including Homebrew. Ordinary source builds have no reporting endpoint. The first eligible interactive launch records only that Milo has opened on this installation and sends nothing. A later launch can report. To opt out before opening Milo, use `export MILO_TELEMETRY=0` in a macOS or Linux shell or `$env:MILO_TELEMETRY = '0'` in PowerShell before launching it from that shell. This overrides a saved On preference for that process. To save a choice for all your projects, run `milo web` and open **Integrations → Anonymous usage counts**. Neither a worktree preference nor a settings import can change this choice.
+Counts are on by default in the v0.2.2 release binaries, including Homebrew. Ordinary source builds have no reporting endpoint. The first eligible interactive launch records only that Milo has opened on this installation and sends nothing. A later launch can report. To opt out before opening Milo, use `export MILO_TELEMETRY=0` in a macOS or Linux shell or `$env:MILO_TELEMETRY = '0'` in PowerShell before launching it from that shell. This overrides a saved On preference for that process. To save a choice for all your projects, run `milo web` and open **Integrations → Anonymous usage counts**. Neither a worktree preference nor a settings import can change this choice.
 
 An active installation is a user-level Milo installation that opens an eligible interactive pane. Standalone pane launches count; in Rex only opening Home or terminal Settings counts, so automatically started sidebars don't. Milo can report once per UTC day; the report contains the date and two yes/no values: first reporting install, and first active day this calendar month. It contains no identifier, version, OS, repository, account, prompt or agent usage. CI, background helpers and noninteractive commands don't report. Leaving a pane open overnight doesn't count another day. The receiver keeps daily new and active totals and calendar-month active totals. Monthly active is **not** the sum of daily active.
 
@@ -446,8 +444,8 @@ Rex for Mac and Rex for Windows run a command-palette action on your own compute
 Each action first asks that host’s Milo for its version. It must be the same version as on your computer, on the search path of that host’s login shell, as for [`milo task new --host`](https://github.com/mcc0x/milo/blob/main/docs/setup.md#start-an-agent-task). Otherwise the action stops before it asks, opens or closes anything, and says one of:
 
 ```
-This session is on another Rex host where Milo could not run milo 0.2.1, so Milo did nothing. Install milo 0.2.1 on that host, on the search path of its login shell.
-This session is on another Rex host whose Milo is 0.2.0, so Milo did nothing. Install milo 0.2.1 there, the version this computer has.
+This session is on another Rex host where Milo could not run milo 0.2.2, so Milo did nothing. Install milo 0.2.2 on that host, on the search path of its login shell.
+This session is on another Rex host whose Milo is 0.2.1, so Milo did nothing. Install milo 0.2.2 there, the version this computer has.
 ```
 
 If that host does not answer within a few seconds, the action stops the same way and says `This session is on another Rex host that did not answer in time, so Milo did nothing. Try again.` An answer that is not in Milo’s form, or longer than any of its answers, is not read at all: the action says `Milo on this session's host gave an answer Milo could not read, so Milo did nothing.`
@@ -1878,7 +1876,7 @@ description: Use milo in a user's terminal to show a Git file tree, recent commi
   usage sources without changing anything. In a supported Rex session,
   `rex actions` (without `-C` or `REX_CLIENT`) lists server actions such as
   `milo_layout`.
-- See [installation and platform limits](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) for v0.2.1.
+- See [installation and platform limits](https://github.com/mcc0x/milo/blob/main/docs/setup.md#install) for v0.2.2.
   The Linux and native Windows releases are for standalone use; use local pane
   commands, not Rex actions, on these targets. Use the command-specific
   `--help` and press `?` for pane keys. For the reporting default and opt-out, see

@@ -11,16 +11,16 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4178a6"></a>
 </p>
 
-Review agent edits in your terminal: a live Git file tree, diffs, commit history and usage limits. Milo runs on Apple Silicon macOS, Linux x86-64 and native Windows x64, on its own or inside [Rex](https://www.superlogical.com/rex). Saved pane layouts, alert forwarding and Discord presence need a supported Rex session.
+Review agent edits in your terminal: a live Git file tree, diffs, commit history and usage limits. Milo runs on Apple Silicon macOS, Linux x86-64 and ARM64, and native Windows x64, on its own or inside [Rex](https://www.superlogical.com/rex). Saved pane layouts, alert forwarding and Discord presence need a supported Rex session.
 
 ## Install
 
-The [v0.2.1 release](https://github.com/mcc0x/milo/releases/tag/v0.2.1) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
+The [v0.2.2 release](https://github.com/mcc0x/milo/releases/tag/v0.2.2) has standalone binaries for three platforms. Choose the installer and binary for your platform from the same release.
 
 | Platform | Install |
 | --- | --- |
 | Apple Silicon, macOS 13 or later | `brew install mcc0x/milo/milo` or the [release installer](docs/setup.md#macos) |
-| Linux x86-64, glibc 2.35 or later | [Linux binary and shell installer](docs/setup.md#linux) |
+| Linux x86-64 or ARM64 | [Linux binary and shell installer](docs/setup.md#linux) |
 | Native Windows x64 | [Windows executable and PowerShell installer](docs/setup.md#windows) |
 
 The installers verify the binary against a pinned SHA-256 checksum. The same steps are on the [install page](https://usemilo.net/install/). See [setup and removal](docs/setup.md#install) for verification, upgrades, uninstalling and source builds, or [Homebrew troubleshooting](docs/setup.md#when-homebrew-and-milo-disagree) if your shell still runs an old copy.
@@ -35,7 +35,7 @@ Run `milo web` in your project to open the [settings dashboard](docs/setup.md#br
 
 Choose a pane layout for one worktree or set a global default. Under **Integrations**, you can have Rex arrange new shell tabs, forward alerts to Discord, Telegram or ntfy, or show Discord presence. To configure [another Rex host](docs/setup.md#several-rex-hosts), run `milo web --host HOST`.
 
-**[Anonymous usage counts](docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.1 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
+**[Anonymous usage counts](docs/setup.md#anonymous-usage-counts)** estimate active installations, not people or agent usage. Counts are on by default in the v0.2.2 release binaries, including Homebrew, but ordinary source builds have no reporting endpoint. The first eligible interactive launch sends nothing. To opt out before opening Milo, set `MILO_TELEMETRY=0`. To save the choice, open **Integrations → Anonymous usage counts** in Milo’s settings.
 
 [Alert forwarding](docs/setup.md#mirror-rex-alerts) reconnects when Rex returns, but an explicit pause stays paused. Lifecycle notices are optional for each destination. A separate opt-in adds a verified Rex session label to ordinary alerts. Both choices are off by default.
 

@@ -24,7 +24,7 @@ function FeatureIcon({ name }: { name: string }) {
 const title = 'Milo — Review Git diffs and agent edits in your terminal';
 const description = 'Review agent edits in your terminal with a live Git file tree, diffs, commit history and usage limits. For macOS, Linux and Windows; standalone or in Rex.';
 const subtext = 'Review changes, edit files, and check agent usage in your terminal. In Rex, Milo can also remember your layout and send alerts to Discord or Telegram.';
-const assets = 'https://github.com/mcc0x/milo/releases/download/v0.2.1';
+const assets = 'https://github.com/mcc0x/milo/releases/download/v0.2.2';
 const preview = {
   url: 'https://usemilo.net/milo-social.jpg',
   alt: 'Milo: review agent edits in your terminal. A file tree, commit history and agent session beside the Milo and Rex mascots.',
@@ -116,11 +116,12 @@ export default function Home() {
             </article>
             <article className="feature platform" id="install-linux" tabIndex={-1}>
               <FeatureIcon name="linux" />
-              <h3>Linux <small>x86-64</small></h3>
-              <p>glibc 2.35 or later.</p>
+              <h3>Linux <small>x86-64 · ARM64</small></h3>
+              <p>Static builds, no glibc needed.</p>
               <div className="platform-get">
-                <code translate="no">milo-x86_64-unknown-linux-gnu</code>
-                <a className="download" href={`${assets}/milo-x86_64-unknown-linux-gnu`}>Download<span className="visually-hidden"> the Linux binary</span></a>
+                <code translate="no">milo-*-unknown-linux-musl</code>
+                <a className="download" href={`${assets}/milo-x86_64-unknown-linux-musl`}>x86-64<span className="visually-hidden"> Linux binary download</span></a>
+                <a className="download" href={`${assets}/milo-aarch64-unknown-linux-musl`}>ARM64<span className="visually-hidden"> Linux binary download</span></a>
               </div>
             </article>
             <article className="feature platform" id="install-windows" tabIndex={-1}>
